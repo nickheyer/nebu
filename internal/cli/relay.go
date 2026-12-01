@@ -18,12 +18,8 @@ import (
 	"github.com/nickheyer/nebu/internal/gateway"
 )
 
-const (
-	// Bytes of a request body the relay reads, the gateway's own bound
-	relayMaxBody = 64 << 20
-	// Bytes of an answer read before passing them on
-	relayChunk = 32 << 10
-)
+// Bytes of an answer read before passing them on
+const relayChunk = 32 << 10
 
 // Headers that belong to one connection and never cross the relay
 var relayHop = map[string]bool{
@@ -120,12 +116,9 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Sends the request on and streams the answer back as it arrives, an upstream 401 answered as 502, answering the status
 // written and the one the provider gave, zero when it was never reached
 func (s *relayServer) forward(w http.ResponseWriter, r *http.Request) (int, int, error) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, relayMaxBody+1))
+	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return s.fail(w, http.StatusBadRequest, err)
-	}
-	if len(body) > relayMaxBody {
-		return s.fail(w, http.StatusRequestEntityTooLarge, fmt.Errorf("request body is over %d bytes", relayMaxBody))
 	}
 	body, contentType := s.renamed(body, r.Header.Get("Content-Type"))
 	target := *s.upstream

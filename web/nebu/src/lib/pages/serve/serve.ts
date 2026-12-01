@@ -1,4 +1,4 @@
-import { InstanceState } from '#lib/proto/nebu/v1/instance_pb.js';
+import { InstanceState, type Instance } from '#lib/proto/nebu/v1/instance_pb.js';
 import type { Slot } from '#lib/proto/nebu/v1/slot_pb.js';
 import type { Placement } from '#lib/proto/nebu/v1/estimate_pb.js';
 import type { Policy } from '#lib/proto/nebu/v1/gateway_pb.js';
@@ -37,10 +37,12 @@ export function burstFallback(policy: Policy | undefined, gateway: Policy | unde
 // A numeric param's slider span, the plan's where it has room, else the runtime's own, none when unbounded
 export function sliderSpan(p: Param, state?: ParamState): Span | undefined {
 	if (p.type !== ParamType.INT && p.type !== ParamType.FLOAT) return undefined;
-	const min = state?.min ?? p.min;
-	const max = state && state.max > min ? state.max : p.max;
+	// A state that only says why its param is locked carries no span, so the runtime's own stands
+	const plan = state && (state.min !== 0 || state.max !== 0 || state.step !== 0) ? state : undefined;
+	const min = plan?.min ?? p.min;
+	const max = plan && plan.max > min ? plan.max : p.max;
 	if (max <= 0 || max <= min) return undefined;
-	const step = state?.step || p.step || (p.type === ParamType.FLOAT ? 0.01 : 1);
+	const step = plan?.step || p.step || (p.type === ParamType.FLOAT ? 0.01 : 1);
 	return { min, max, step, curve: curveOf(min, max, step) };
 }
 
@@ -79,6 +81,11 @@ export function slotHref(id: string): string {
 
 export function terminal(s: InstanceState): boolean {
 	return s === InstanceState.STOPPED || s === InstanceState.FAILED;
+}
+
+// Whether an instance starts again in place by itself, a stopped or failed one outside any slot or formation
+export function startable(i: Instance): boolean {
+	return terminal(i.state) && i.slotId === '' && !i.seat && !!i.request;
 }
 
 // Percent of the slot's traffic the incoming occupant takes, the last target of a split route

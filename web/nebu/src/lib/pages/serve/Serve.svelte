@@ -54,10 +54,10 @@
 	const slotById = $derived(new Map(slots.map((s) => [s.id, s])));
 
 	const dismissed = $derived(new Set(prefs.serveDismissed));
-	// Loose instances, the stopped and failed ones kept a day until dismissed
+	// Loose instances, the stopped and failed ones kept a day until dismissed, a dismissed one showing again once it is started in place
 	const loose = $derived(
 		[...live.instances.values()]
-			.filter((i) => i.slotId === '' && !dismissed.has(i.id))
+			.filter((i) => i.slotId === '' && !(terminal(i.state) && dismissed.has(i.id)))
 			.filter((i) => !terminal(i.state) || clockTick.now - (date(i.stoppedAt ?? i.createdAt)?.getTime() ?? 0) < 86_400_000)
 			.sort((a, b) => Number(terminal(a.state)) - Number(terminal(b.state)) || a.name.localeCompare(b.name))
 	);
@@ -97,10 +97,13 @@
 	const shownSlots = $derived(new Set(slots.filter((s) => passes('slot', slotPhase(s))).map((s) => s.id)));
 	const shownLoose = $derived(loose.filter((i) => passes('standalone', instancePhase(i))));
 
-	// Forgets dismissed ids the daemon no longer holds
+	// Forgets dismissed ids the daemon no longer holds and the ones of instances started again, whose next stop shows as any other
 	$effect(() => {
 		if (!live.ready) return;
-		const kept = prefs.serveDismissed.filter((id) => live.instances.has(id));
+		const kept = prefs.serveDismissed.filter((id) => {
+			const i = live.instances.get(id);
+			return i !== undefined && terminal(i.state);
+		});
 		if (kept.length !== prefs.serveDismissed.length) prefs.serveDismissed = kept;
 	});
 

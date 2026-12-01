@@ -63,7 +63,7 @@ type Routes interface {
 	Route(name string) (*v1.Route, bool)
 }
 
-// Manages slots and swaps, run and swap setting request and desire, evict and user stops clearing both
+// Manages slots and swaps, run and swap setting request and desire, a stop clearing the desire and keeping the request, evict clearing both
 type Manager struct {
 	DB        *db.DB
 	Instances *instances.Manager
@@ -163,7 +163,7 @@ func (m *Manager) Load(ctx context.Context) error {
 	return nil
 }
 
-// Takes up occupants the instances recovered, relaunches desired slots that lost theirs, and starts reconciling
+// Takes up occupants the instances recovered, relaunches desired slots that lost theirs, keeps stopped ones stopped, and starts reconciling
 func (m *Manager) Recover(ctx context.Context) error {
 	var relaunch []*v1.Slot
 	for _, s := range m.List() {
@@ -172,7 +172,7 @@ func (m *Manager) Recover(ctx context.Context) error {
 		}
 		live := m.liveInstance(s)
 		switch {
-		case s.GetFormationId() != "" && s.GetRequest() != nil && s.GetState() != v1.SlotState_SLOT_STATE_FAILED:
+		case s.GetFormationId() != "" && s.GetRequest() != nil && s.GetState() != v1.SlotState_SLOT_STATE_FAILED && s.GetState() != v1.SlotState_SLOT_STATE_STOPPED:
 			// The conductor adopts or relaunches the formation, and the slot follows its record
 			m.update(s.GetId(), func(sl *v1.Slot) { sl.InstanceId, sl.State, sl.Error = "", v1.SlotState_SLOT_STATE_STARTING, "" })
 		case live != nil:
@@ -193,6 +193,12 @@ func (m *Manager) Recover(ctx context.Context) error {
 				sl.InstanceId, sl.State, sl.Error = "", v1.SlotState_SLOT_STATE_STARTING, ""
 			})
 			relaunch = append(relaunch, s)
+		case s.GetRequest() != nil:
+			// A slot stopped by request, or whose stop the previous daemon left unfinished, keeps its request for the next start
+			m.update(s.GetId(), func(sl *v1.Slot) {
+				sl.InstanceId, sl.FormationId, sl.State, sl.Error = "", "", v1.SlotState_SLOT_STATE_STOPPED, ""
+			})
+			m.dropRoutes(ctx, s)
 		default:
 			m.update(s.GetId(), func(sl *v1.Slot) {
 				sl.InstanceId, sl.State, sl.Error, sl.TaskId, sl.Request, sl.DesiredRunning = "", v1.SlotState_SLOT_STATE_EMPTY, "", "", nil, false
@@ -240,9 +246,12 @@ func (m *Manager) reconcile(ctx context.Context, every time.Duration) {
 	}
 }
 
-// Recreates the occupant of a desired slot when its instance record is gone
+// Recreates the occupant of a desired slot when its instance record is gone, leaving stopped and failed slots alone
 func (m *Manager) reconcileSlot(ctx context.Context, s *v1.Slot) {
-	if !s.GetDesiredRunning() || s.GetRequest() == nil || s.GetState() == v1.SlotState_SLOT_STATE_SWAPPING || s.GetState() == v1.SlotState_SLOT_STATE_FAILED || m.isBusy(s.GetId()) {
+	switch {
+	case !s.GetDesiredRunning() || s.GetRequest() == nil || m.isBusy(s.GetId()):
+		return
+	case s.GetState() == v1.SlotState_SLOT_STATE_SWAPPING || s.GetState() == v1.SlotState_SLOT_STATE_FAILED || s.GetState() == v1.SlotState_SLOT_STATE_STOPPED:
 		return
 	}
 	if s.GetFormationId() != "" || m.meshRun(s, s.GetRequest()) {
@@ -270,8 +279,21 @@ func stateOf(in *v1.Instance) v1.SlotState {
 		return v1.SlotState_SLOT_STATE_DRAINING
 	case v1.InstanceState_INSTANCE_STATE_FAILED:
 		return v1.SlotState_SLOT_STATE_FAILED
+	case v1.InstanceState_INSTANCE_STATE_STOPPED:
+		// A stop by request leaves the slot stopped, the daemon closing leaves it to start again
+		if !in.GetDesiredRunning() {
+			return v1.SlotState_SLOT_STATE_STOPPED
+		}
 	}
 	return v1.SlotState_SLOT_STATE_STARTING
+}
+
+// The state a slot settles in once nothing runs in it by request, stopped while it holds a request to start again
+func stoppedState(sl *v1.Slot) v1.SlotState {
+	if sl.GetRequest() == nil {
+		return v1.SlotState_SLOT_STATE_EMPTY
+	}
+	return v1.SlotState_SLOT_STATE_STOPPED
 }
 
 func (m *Manager) liveInstance(s *v1.Slot) *v1.Instance {
@@ -469,6 +491,8 @@ func (m *Manager) statusLocked(s *v1.Slot) {
 		set(CondOccupied, true, "Instance", s.GetInstanceId())
 	case s.GetFormationId() != "":
 		set(CondOccupied, true, "Formation", s.GetFormationId())
+	case s.GetState() == v1.SlotState_SLOT_STATE_STOPPED:
+		set(CondOccupied, false, "Stopped", "")
 	default:
 		set(CondOccupied, false, "Empty", "")
 	}
@@ -495,6 +519,8 @@ func (m *Manager) statusLocked(s *v1.Slot) {
 		set(CondReady, false, "OccupantDraining", "")
 	case v1.SlotState_SLOT_STATE_FAILED:
 		set(CondReady, false, "OccupantFailed", s.GetError())
+	case v1.SlotState_SLOT_STATE_STOPPED:
+		set(CondReady, false, "Stopped", "")
 	default:
 		set(CondReady, false, "Empty", "")
 	}
@@ -1178,7 +1204,48 @@ func (m *Manager) Evict(ctx context.Context, id string) (*v1.Slot, error) {
 	}), nil
 }
 
-// Relaunches the slot's saved request and wants it running
+// Stops the occupant and clears the desire to run, the slot keeping its saved request for the next start
+func (m *Manager) Stop(ctx context.Context, id string) (*v1.Slot, error) {
+	s, err := m.find(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.GetState() == v1.SlotState_SLOT_STATE_EMPTY || s.GetState() == v1.SlotState_SLOT_STATE_STOPPED {
+		return s, nil
+	}
+	if err := m.claim(s.GetId()); err != nil {
+		return nil, err
+	}
+	defer m.release(s.GetId())
+	m.update(s.GetId(), func(sl *v1.Slot) { sl.DesiredRunning = false })
+	if err := m.retireAll(ctx, s); err != nil {
+		return nil, err
+	}
+	m.dropRoutes(ctx, s)
+	return m.update(s.GetId(), func(sl *v1.Slot) {
+		sl.InstanceId, sl.FormationId, sl.State, sl.Error, sl.DesiredRunning = "", "", stoppedState(sl), "", false
+	}), nil
+}
+
+// Restarts the occupant on the slot's saved request through a swap, starting the slot instead when nothing runs in it
+func (m *Manager) Restart(ctx context.Context, id string, drainFirst bool) (*v1.Slot, *v1.Task, error) {
+	s, err := m.find(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.GetRequest() == nil {
+		return nil, nil, fmt.Errorf("%w: slot %s has nothing to restart, run a model in it", ErrSlot, s.GetName())
+	}
+	if _, occupied := m.occupantOf(s); !occupied {
+		next, _, task, err := m.Relaunch(ctx, s.GetId())
+		return next, task, err
+	}
+	run := proto.Clone(s.GetRequest()).(*v1.RunRequest)
+	next, _, task, err := m.swap(ctx, &v1.SwapRequest{SlotId: s.GetId(), Run: run, DrainFirst: drainFirst}, "restart "+s.GetName())
+	return next, task, err
+}
+
+// Relaunches the slot's saved request and wants it running, waking an idle occupant instead
 func (m *Manager) Relaunch(ctx context.Context, id string) (*v1.Slot, *v1.Instance, *v1.Task, error) {
 	s, err := m.find(id)
 	if err != nil {
@@ -1192,10 +1259,16 @@ func (m *Manager) Relaunch(ctx context.Context, id string) (*v1.Slot, *v1.Instan
 	}
 	defer m.release(s.GetId())
 	if live := m.liveInstance(s); live != nil {
-		return nil, nil, nil, fmt.Errorf("%w: slot %s serves %s, swap or evict instead", ErrSlot, s.GetName(), live.GetName())
+		if live.GetState() != v1.InstanceState_INSTANCE_STATE_IDLE {
+			return nil, nil, nil, fmt.Errorf("%w: slot %s serves %s, restart, swap or evict instead", ErrSlot, s.GetName(), live.GetName())
+		}
+		if err := m.Instances.Wake(ctx, pools.OwnerRef{Kind: pools.OwnerInstance, ID: live.GetId()}); err != nil {
+			return nil, nil, nil, err
+		}
+		return m.update(s.GetId(), func(sl *v1.Slot) { sl.DesiredRunning = true }), live, nil, nil
 	}
 	if f := m.liveFormation(s); f != nil {
-		return nil, nil, nil, fmt.Errorf("%w: slot %s serves formation %s, swap or evict instead", ErrSlot, s.GetName(), f.GetName())
+		return nil, nil, nil, fmt.Errorf("%w: slot %s serves formation %s, restart, swap or evict instead", ErrSlot, s.GetName(), f.GetName())
 	}
 	run := proto.Clone(s.GetRequest()).(*v1.RunRequest)
 	run.SlotId, run.Name = s.GetId(), s.GetName()
@@ -1352,6 +1425,11 @@ func (m *Manager) retire(ctx context.Context, o occupant) error {
 
 // Swaps the model while keeping the slot's names, blue-green, drain first, or a canary shifting traffic in steps
 func (m *Manager) Swap(ctx context.Context, req *v1.SwapRequest) (*v1.Slot, *v1.Instance, *v1.Task, error) {
+	return m.swap(ctx, req, "")
+}
+
+// Swaps as Swap does, its task under the title given or one naming the incoming model when empty
+func (m *Manager) swap(ctx context.Context, req *v1.SwapRequest, title string) (*v1.Slot, *v1.Instance, *v1.Task, error) {
 	s, err := m.find(req.GetSlotId())
 	if err != nil {
 		return nil, nil, nil, err
@@ -1422,7 +1500,9 @@ func (m *Manager) Swap(ctx context.Context, req *v1.SwapRequest) (*v1.Slot, *v1.
 	if canary {
 		run.Name = fmt.Sprintf("%s~%d", s.GetName(), gen)
 	}
-	title := fmt.Sprintf("swap %s to %s %s", s.GetName(), run.GetRepo(), run.GetGroup())
+	if title == "" {
+		title = fmt.Sprintf("swap %s to %s %s", s.GetName(), run.GetRepo(), run.GetGroup())
+	}
 	task := m.Tasks.Start(kindSwap, title, map[string]string{"slot": s.GetId(), "name": s.GetName()}, func(ctx context.Context, h *tasks.Handle) error {
 		h.Logf("swap mode %s, plan %s: %s", mode, text.Enum(verdict), detail)
 		defer func() {
@@ -1624,7 +1704,7 @@ func (m *Manager) serving(o occupant) (bool, string) {
 	return in.GetState() == v1.InstanceState_INSTANCE_STATE_READY && in.GetHealthy(), "instance " + text.Enum(in.GetState())
 }
 
-// Tracks occupants outside swaps, user stops emptying the slot and failures keeping its request
+// Tracks occupants outside swaps, a stop by request leaving the slot stopped with its request and a failure leaving it failed
 func (m *Manager) OnInstance(rec *v1.Instance) {
 	if rec.GetSlotId() == "" {
 		return
@@ -1662,7 +1742,7 @@ func (m *Manager) OnInstance(rec *v1.Instance) {
 		}
 		m.dropRoutes(ctx, s)
 		m.update(s.GetId(), func(sl *v1.Slot) {
-			sl.InstanceId, sl.State, sl.Error, sl.TaskId, sl.Request, sl.DesiredRunning = "", v1.SlotState_SLOT_STATE_EMPTY, "", "", nil, false
+			sl.InstanceId, sl.State, sl.Error, sl.DesiredRunning = "", stoppedState(sl), "", false
 		})
 	case v1.InstanceState_INSTANCE_STATE_FAILED:
 		m.update(s.GetId(), func(sl *v1.Slot) { sl.State, sl.Error = v1.SlotState_SLOT_STATE_FAILED, rec.GetError() })
@@ -1699,6 +1779,8 @@ func (m *Manager) Wake(ctx context.Context, owner pools.OwnerRef) error {
 		return fmt.Errorf("%w: slot %s is swapping", ErrSlot, s.GetName())
 	case s.GetFormationId() != "":
 		return fmt.Errorf("%w: slot %s serves formation %s, which never unloads", ErrSlot, s.GetName(), s.GetFormationId())
+	case s.GetState() == v1.SlotState_SLOT_STATE_STOPPED:
+		return fmt.Errorf("%w: slot %s is stopped, start it to serve again", ErrSlot, s.GetName())
 	case !s.GetDesiredRunning() || s.GetRequest() == nil:
 		return fmt.Errorf("%w: slot %s wants nothing running", ErrSlot, s.GetName())
 	case s.GetState() == v1.SlotState_SLOT_STATE_FAILED:

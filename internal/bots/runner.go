@@ -695,9 +695,9 @@ func (r *runner) sendNow(ctx context.Context, req *v1.SendBotMessageRequest) (*v
 	return out, nil
 }
 
-// Checks the Discord upload limit.
+// Checks a file against the upload limit the bot was given, any size passing when it was given none
 func (r *runner) fits(f *file) error {
-	if limit := r.spec.GetMedia().GetMaxUploadBytes(); uint64(len(f.data)) > limit {
+	if limit := r.spec.GetMedia().GetMaxUploadBytes(); limit > 0 && uint64(len(f.data)) > limit {
 		return fmt.Errorf("%s is %d bytes, exceeding the %d byte upload limit. Request a smaller video or raise media.max_upload_bytes if your server allows it", f.name, len(f.data), limit)
 	}
 	return nil

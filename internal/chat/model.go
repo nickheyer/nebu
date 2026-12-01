@@ -142,12 +142,13 @@ type Tool struct {
 
 // A tool the gateway runs on the client's behalf, with the limits the client set
 type Provided struct {
-	Kind    v1.ToolServerKind
+	Kind v1.ToolServerKind
+	// Calls one request may make of the tool, zero for as many as the model makes
 	MaxUses int
 	// Domains results and pages are kept to, or kept from
 	Allowed, Blocked []string
 	Country          string
-	// Characters a fetched page is cut to, zero for the default
+	// Characters a fetched page is cut to, zero for the whole page
 	MaxChars int
 }
 

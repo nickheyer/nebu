@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -215,6 +216,169 @@ func TestReplicasDegradeOneSeat(t *testing.T) {
 	}
 	if back, ok := n.reg.Named("rep"); !ok || !slices.Equal(back.Spec.Seats, pools.SeatIDs(cur)) || slices.Equal(back.Spec.Seats, rt.Spec.Seats) || back.Spec.Shape != v1.Shape_SHAPE_REPLICAS {
 		t.Fatalf("route after the relaunch %+v, want the seats serving now %v and not %v", back, pools.SeatIDs(cur), rt.Spec.Seats)
+	}
+}
+
+// A replica's relaunch cancelled from outside keeps that seat out and stops what it started, the other serving on and the conductor trying no more
+func TestReplicaRelaunchCancelledStaysOut(t *testing.T) {
+	seatBackoffMin = 50 * time.Millisecond
+	t.Cleanup(func() { seatBackoffMin = time.Second })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newReplicasNode(t, ctx)
+	// The first launch takes the planner's params, a relaunch the request's, so only the relaunched replica is slow to answer
+	f, task, err := n.m.Run(ctx, &v1.RunRequest{SourceId: "src", Repo: "org/model", Group: "q4", RuntimeId: fake.RuntimeID, Name: "rep", Params: map[string]string{fake.ParamSlowRole: runtimes.RoleReplica}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.m.Tasks.WaitOK(ctx, task.GetId()); err != nil {
+		t.Fatalf("formation launch: %v", err)
+	}
+	owner := pools.OwnerRef{Kind: pools.OwnerFormation, ID: f.GetId()}
+	if !n.launcher.Crash("rep/replica1") {
+		t.Fatal("no replica1 process")
+	}
+	var reseat *v1.Task
+	eventually(t, "the replica's relaunch task", func() bool {
+		for _, tk := range n.m.Tasks.List(true) {
+			if tk.GetLabels()["formation"] == f.GetId() && tk.GetLabels()["seat"] != "" {
+				reseat = tk
+				return true
+			}
+		}
+		return false
+	})
+	eventually(t, "the relaunched replica's process", func() bool { return n.launcher.Launches("rep/replica1") == 2 })
+	if _, err := n.m.Tasks.Cancel(reseat.GetId()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the formation recording the seat kept out", func() bool {
+		cur, err := n.m.Get(f.GetId())
+		return err == nil && strings.Contains(cur.GetError(), "its relaunch was cancelled")
+	})
+	eventually(t, "the relaunched replica stopped", func() bool { return slices.Contains(n.launcher.StopOrder(), "rep/replica1") })
+	// Several relaunch delays pass without another try
+	time.Sleep(500 * time.Millisecond)
+	if got := n.launcher.Launches("rep/replica1"); got != 2 {
+		t.Fatalf("%d launches of replica1, want the cancelled relaunch to be the last", got)
+	}
+	cur, _ := n.m.Get(f.GetId())
+	if cur.GetState() != v1.FormationState_FORMATION_STATE_DEGRADED || !instances.ConditionTrue(cur.GetConditions(), CondDegraded) || !slices.Equal(ranks(n.reg.Endpoints(owner)), []uint32{0}) {
+		t.Fatalf("formation %s conditions %v published %v", cur.GetState(), cur.GetConditions(), ranks(n.reg.Endpoints(owner)))
+	}
+	if n.launcher.Launches("rep/replica0") != 1 {
+		t.Fatal("the serving replica was relaunched")
+	}
+}
+
+// A formation serving on without a seat kept out stays degraded when its other replica crashes, relaunches and
+// comes back, saying again which seat stays out instead of counting every seat ready
+func TestSeatKeptOutLeavesFormationDegraded(t *testing.T) {
+	seatBackoffMin = 50 * time.Millisecond
+	t.Cleanup(func() { seatBackoffMin = time.Second })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newReplicasNode(t, ctx)
+	f, task, err := n.m.Run(ctx, &v1.RunRequest{SourceId: "src", Repo: "org/model", Group: "q4", RuntimeId: fake.RuntimeID, Name: "rep", Params: map[string]string{fake.ParamSlowRole: runtimes.RoleReplica}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.m.Tasks.WaitOK(ctx, task.GetId()); err != nil {
+		t.Fatalf("formation launch: %v", err)
+	}
+	owner := pools.OwnerRef{Kind: pools.OwnerFormation, ID: f.GetId()}
+	if !n.launcher.Crash("rep/replica1") {
+		t.Fatal("no replica1 process")
+	}
+	var reseat *v1.Task
+	eventually(t, "the replica's relaunch task", func() bool {
+		for _, tk := range n.m.Tasks.List(true) {
+			if tk.GetLabels()["formation"] == f.GetId() && tk.GetLabels()["seat"] != "" {
+				reseat = tk
+				return true
+			}
+		}
+		return false
+	})
+	eventually(t, "the relaunched replica's process", func() bool { return n.launcher.Launches("rep/replica1") == 2 })
+	if _, err := n.m.Tasks.Cancel(reseat.GetId()); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the formation recording the seat kept out", func() bool {
+		cur, err := n.m.Get(f.GetId())
+		return err == nil && strings.Contains(cur.GetError(), "its relaunch was cancelled")
+	})
+	// The replica still serving crashes, leaves the pool, and relaunches alone
+	if !n.launcher.Crash("rep/replica0") {
+		t.Fatal("no replica0 process")
+	}
+	eventually(t, "the formation recording the second seat out", func() bool {
+		cur, err := n.m.Get(f.GetId())
+		return err == nil && strings.Contains(cur.GetError(), "replica0")
+	})
+	eventually(t, "the second replica back in the pool with the first still named as out", func() bool {
+		cur, err := n.m.Get(f.GetId())
+		return err == nil && slices.Equal(ranks(n.reg.Endpoints(owner)), []uint32{0}) && strings.Contains(cur.GetError(), "replica1") && strings.Contains(cur.GetError(), "its relaunch was cancelled")
+	})
+	cur, _ := n.m.Get(f.GetId())
+	if cur.GetState() != v1.FormationState_FORMATION_STATE_DEGRADED || !instances.ConditionTrue(cur.GetConditions(), CondDegraded) {
+		t.Fatalf("formation %s conditions %v with a seat kept out", cur.GetState(), cur.GetConditions())
+	}
+	if c := instances.ConditionOf(cur.GetConditions(), CondDegraded); c.GetReason() != ReasonSeatFailed || !strings.Contains(c.GetMessage(), "its relaunch was cancelled") {
+		t.Fatalf("degraded condition %v", c)
+	}
+	if got := n.launcher.Launches("rep/replica1"); got != 2 {
+		t.Fatalf("%d launches of the seat kept out, want the cancelled relaunch to be the last", got)
+	}
+	// A stop forgets the seats kept out with the relaunches
+	if _, err := n.m.Stop(ctx, f.GetId()); err != nil {
+		t.Fatal(err)
+	}
+	if out := n.m.stillOut(f.GetId()); out != "" {
+		t.Fatalf("a stopped formation keeps seats out: %q", out)
+	}
+}
+
+// A seat whose relaunch failed too often stays out too: the formation stays degraded and names it again when its
+// other replica crashes, relaunches and comes back
+func TestSeatFailedTooOftenLeavesFormationDegraded(t *testing.T) {
+	seatBackoffMin = 20 * time.Millisecond
+	t.Cleanup(func() { seatBackoffMin = time.Second })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newReplicasNode(t, ctx)
+	// The first launch takes the planner's params, a relaunch the request's, so every relaunch of a replica fails
+	f, task, err := n.m.Run(ctx, &v1.RunRequest{SourceId: "src", Repo: "org/model", Group: "q4", RuntimeId: fake.RuntimeID, Name: "rep", Params: map[string]string{fake.ParamFailRole: runtimes.RoleReplica}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := n.m.Tasks.WaitOK(ctx, task.GetId()); err != nil {
+		t.Fatalf("formation launch: %v", err)
+	}
+	owner := pools.OwnerRef{Kind: pools.OwnerFormation, ID: f.GetId()}
+	if !n.launcher.Crash("rep/replica1") {
+		t.Fatal("no replica1 process")
+	}
+	eventually(t, "the replica staying out after its tries", func() bool {
+		cur, err := n.m.Get(f.GetId())
+		return err == nil && strings.Contains(cur.GetError(), "replica1") && strings.Contains(cur.GetError(), "stays out after")
+	})
+	// Relaunches work from here on, and the replica still serving crashes
+	n.m.update(f.GetId(), func(r *v1.Formation) { r.Request.Params = nil })
+	if !n.launcher.Crash("rep/replica0") {
+		t.Fatal("no replica0 process")
+	}
+	eventually(t, "the formation recording the second seat out", func() bool {
+		cur, err := n.m.Get(f.GetId())
+		return err == nil && strings.Contains(cur.GetError(), "replica0")
+	})
+	eventually(t, "the second replica back in the pool with the first still named as out", func() bool {
+		cur, err := n.m.Get(f.GetId())
+		return err == nil && slices.Equal(ranks(n.reg.Endpoints(owner)), []uint32{0}) && strings.Contains(cur.GetError(), "replica1") && strings.Contains(cur.GetError(), "stays out after")
+	})
+	cur, _ := n.m.Get(f.GetId())
+	if cur.GetState() != v1.FormationState_FORMATION_STATE_DEGRADED || !instances.ConditionTrue(cur.GetConditions(), CondDegraded) {
+		t.Fatalf("formation %s conditions %v with a seat out", cur.GetState(), cur.GetConditions())
 	}
 }
 

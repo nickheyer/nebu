@@ -149,7 +149,7 @@ func (r *relayed) Warn(msg string, args ...any) { r.x.g.log.Warn(msg, args...) }
 // Reads a whole JSON answer, refusing any status past 2xx in the name of who answered
 func wholeAnswer(resp *http.Response, who string) ([]byte, error) {
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,7 @@ func (g *Gateway) post(ctx context.Context, ep datalayer.Endpoint, path string, 
 		return err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("%s answered %d: %s", ep.Address(), resp.StatusCode, raw)
 	}

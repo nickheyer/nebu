@@ -100,6 +100,20 @@ message Gateway {
   uint32 default_output_tokens = 10 [(buf.validate.field).uint32.gte = 1];
   // Path of a YAML document ordering the request control plugins, the built in chain when empty
   string request_chain = 11;
+  // Limits on spoken conversations
+  Realtime realtime = 12;
+}
+
+// Limits on spoken conversations held over the gateway's realtime path, each binding only when set
+message Realtime {
+  // The longest one conversation may run, such as 60m, any length when empty
+  string max_session = 1;
+  // Conversations held at once, any number at zero
+  uint32 max_sessions = 2;
+  // Audio a conversation may send before a turn takes it, such as 5m, any amount when empty
+  string max_buffer = 3;
+  // How long a conversation may sit with no audio and no event before it is closed, such as 10m, never closed for it when empty
+  string idle = 4;
 }
 
 // OpenTelemetry tracing of gateway requests

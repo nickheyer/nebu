@@ -262,7 +262,7 @@ func respTools(list []respTool, refuse func(error)) ([]Tool, []Source, error) {
 				return nil, nil, bad("a request takes one web search tool")
 			}
 			searched = true
-			limits := &Provided{Kind: v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH, MaxUses: ProvidedUses, Allowed: t.Domains, Country: t.Country}
+			limits := &Provided{Kind: v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH, Allowed: t.Domains, Country: t.Country}
 			out = append(out, Tool{Type: t.Type, Name: tools.SearchTool, Provided: limits, Extra: t.Extra})
 		case t.Type == "mcp":
 			if t.ServerLabel == "" || t.ServerURL == "" {
@@ -296,8 +296,8 @@ func capToolCalls(c *Request, limit int, refuse func(error)) {
 		refuse(bad("max_tool_calls caps mcp calls, which only a runtime serving the Responses API counts"))
 	}
 	for _, t := range c.Tools {
-		if t.Provided != nil {
-			t.Provided.MaxUses = min(t.Provided.MaxUses, limit)
+		if t.Provided != nil && (t.Provided.MaxUses == 0 || limit < t.Provided.MaxUses) {
+			t.Provided.MaxUses = limit
 		}
 	}
 }

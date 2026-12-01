@@ -16,6 +16,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/formats"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/store"
 	"github.com/nickheyer/nebu/pkg/transfer"
 	"google.golang.org/protobuf/proto"
@@ -116,13 +117,15 @@ func summaryMatches(s *v1.StoredSummary, req *v1.PullRequest) bool {
 }
 
 // Members holding the requested model, best link first, and the request completed from what they
-// hold: a request naming no group takes the one group members keep for the repo, and a repo held
-// as several groups or from several sources must be named
+// hold: a request naming no group takes the one group members keep for the repo, or the speech
+// checkpoint the others are parts of, and a repo held as several groups otherwise or from several
+// sources must be named
 func (p *Puller) meshHolders(ctx context.Context, req *v1.PullRequest) (*v1.PullRequest, []Holder, error) {
 	holders := p.Mesh.Holders(ctx, req.GetSourceId(), req.GetRepo(), req.GetGroup())
 	type key struct{ source, group string }
 	var keys []key
 	seen := map[key]bool{}
+	kinds := map[key]v1.ModelKind{}
 	for _, h := range holders {
 		for _, s := range h.Stored {
 			if !summaryMatches(s, req) {
@@ -132,11 +135,24 @@ func (p *Puller) meshHolders(ctx context.Context, req *v1.PullRequest) (*v1.Pull
 			if !seen[k] {
 				seen[k] = true
 				keys = append(keys, k)
+				kinds[k] = s.GetKind()
 			}
 		}
 	}
 	if len(keys) == 0 {
 		return req, nil, nil
+	}
+	// A speech checkpoint held with its parts is one model, and unnamed it is the checkpoint that is meant
+	if len(keys) > 1 && req.GetGroup() == "" {
+		names := make([]string, 0, len(keys))
+		one := true
+		for _, k := range keys {
+			names = append(names, k.group)
+			one = one && k.source == keys[0].source
+		}
+		if holder, ok := speech.Holder(names); ok && one && kinds[key{keys[0].source, holder}] == v1.ModelKind_MODEL_KIND_SPEECH {
+			keys = []key{{keys[0].source, holder}}
+		}
 	}
 	if len(keys) > 1 {
 		names := make([]string, 0, len(keys))

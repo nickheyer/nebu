@@ -845,27 +845,46 @@ func (sp *speaker) edit(messageID, text string) error {
 	return err
 }
 
+// One Discord message of an answer, its text and the files attached to it
+type parcel struct {
+	text  string
+	files []file
+}
+
+// Splits text and files into the messages Discord takes. The files ride with the last piece of text,
+// those past Discord's count per message following in messages of their own.
+func parcels(text string, files []file) []parcel {
+	var out []parcel
+	for _, piece := range chunk(text, discordMessageMax) {
+		out = append(out, parcel{text: piece})
+	}
+	if len(out) == 0 {
+		out = []parcel{{}}
+	}
+	for i := 0; i < len(files); i += discordFilesMax {
+		group := files[i:min(i+discordFilesMax, len(files))]
+		if i == 0 {
+			out[len(out)-1].files = group
+			continue
+		}
+		out = append(out, parcel{files: group})
+	}
+	return out
+}
+
 // Posts persona text and files for manual posts and automations.
 func (r *runner) speak(sess session, p *v1.Persona, channelID, text string, files []file, ref *discordgo.MessageReference) (*discordgo.Message, error) {
 	sp, err := r.speaker(sess, p, channelID)
 	if err != nil {
 		return nil, err
 	}
-	chunks := chunk(text, discordMessageMax)
-	if len(chunks) == 0 {
-		chunks = []string{""}
-	}
 	var first *discordgo.Message
-	for i, piece := range chunks {
-		var attached []file
-		if i == len(chunks)-1 {
-			attached = files
-		}
+	for i, pc := range parcels(text, files) {
 		var reference *discordgo.MessageReference
 		if i == 0 {
 			reference = ref
 		}
-		msg, err := sp.send(piece, attached, reference)
+		msg, err := sp.send(pc.text, pc.files, reference)
 		if err != nil {
 			return first, fmt.Errorf("message not sent: %s", describeREST(err))
 		}

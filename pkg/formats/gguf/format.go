@@ -162,6 +162,13 @@ func (Format) Params(raw *v1.RawModel) formats.Params {
 	m := raw.GetMetadata()
 	arch := formats.First(m, "general.architecture")
 	key := func(suffix string) string { return arch + "." + suffix }
+	// A header marks its window layers one by one or gives the period they repeat with, never both
+	sliding := formats.Marks(m[key("attention.sliding_window_pattern")])
+	var pattern float64
+	if sliding == nil {
+		pattern = formats.Num(m, key("attention.sliding_window_pattern"))
+	}
+	window, windowed := m[key("attention.sliding_window")]
 	return formats.Params{
 		Layers:            formats.Num(m, key("block_count")),
 		Embedding:         formats.Num(m, key("embedding_length")),
@@ -178,8 +185,15 @@ func (Format) Params(raw *v1.RawModel) formats.Params {
 		KVLoraRank:        formats.Num(m, key("attention.kv_lora_rank")),
 		RopeDim:           formats.Num(m, key("rope.dimension_count")),
 		SlidingWindow:     formats.Num(m, key("attention.sliding_window")),
-		SlidingPattern:    formats.Num(m, key("attention.sliding_window_pattern")),
+		SlidingPattern:    pattern,
+		NoSliding:         windowed && strings.TrimSpace(window) == "0",
+		HeadDimSWA:        formats.Num(m, key("attention.key_length_swa")),
+		HeadDimVSWA:       formats.Num(m, key("attention.value_length_swa")),
+		LoopStart:         formats.Num(m, key("loop.start")),
+		LoopEnd:           formats.Num(m, key("loop.end")),
+		LoopCount:         formats.Num(m, key("loop.count")),
 		HeadsKVLayers:     formats.PerLayer(m[key("attention.head_count_kv")]),
+		SlidingLayers:     sliding,
 	}
 }
 

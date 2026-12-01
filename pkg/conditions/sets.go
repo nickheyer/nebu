@@ -64,8 +64,8 @@ var sets = map[string]map[string][]string{
 	},
 	ResourceSlot: {
 		Accepted: {"Valid"},
-		Occupied: {"Instance", "Formation", "Empty"},
-		Ready:    {"OccupantReady", "SwapDraining", "OldOccupantServing", "OccupantStarting", "OccupantIdle", "OccupantDraining", "OccupantFailed", "Empty"},
+		Occupied: {"Instance", "Formation", "Empty", "Stopped"},
+		Ready:    {"OccupantReady", "SwapDraining", "OldOccupantServing", "OccupantStarting", "OccupantIdle", "OccupantDraining", "OccupantFailed", "Stopped", "Empty"},
 		Swapping: {"BlueGreen", "DrainFirst", "Canary", "Settled"},
 		Canary:   {"Launching", "Shifting", "Promoting", "Promoted", "RollingBack", "RolledBack", "Abandoned"},
 	},

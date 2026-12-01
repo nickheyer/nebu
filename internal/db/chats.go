@@ -145,7 +145,7 @@ func (d *DB) DeleteChatFiles(ctx context.Context, owner ChatOwner, ids []string)
 			return nil, err
 		}
 		var left int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_files WHERE digest = ?`, digest).Scan(&left); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM chat_files WHERE digest = ?) + (SELECT COUNT(*) FROM voices WHERE digest = ?)`, digest, digest).Scan(&left); err != nil {
 			return nil, err
 		}
 		if left == 0 && digest != "" && !slices.Contains(orphaned, digest) {

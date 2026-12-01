@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 
@@ -152,6 +153,9 @@ type Policy struct {
 	CacheBytes func(s *Scope) uint64
 	// Memory overhead excluding weights and cache.
 	OverheadBytes func(s *Scope) uint64
+	// Memory requests take while they run, over what the launch holds once it is loaded: planned with the overhead,
+	// and no part of what a measurement taken at readiness teaches. Nil when a launch holds all it will at readiness
+	ServingBytes func(s *Scope) uint64
 	// Share of every pool kept free
 	Margin float64
 	// Context length parameter, empty if not resolved by the planner.
@@ -188,6 +192,8 @@ type Policy struct {
 	Warning func(s *Scope) string
 	// The span each param's slider draws under resolved values, which limits no value
 	States func(s *Scope) []*v1.ParamState
+	// Params that take no value under the values set, each with why, as the ones the runtime decides itself
+	Locks func(s *Scope) map[string]string
 	// Host memory the run fills as it serves, given the host bytes its plan leaves
 	HostReserve func(params Params, plan *v1.MemoryPlan, room uint64) uint64
 	// Required companion slots left unresolved. Nil when the runtime has no companion files.
@@ -212,6 +218,10 @@ type Input struct {
 	OverheadDelta float64
 	// Learned factor on the policy's cache, zero or one leaving it as the policy sizes it
 	CacheRatio float64
+	// Whether OverheadDelta and CacheRatio are what the runtime's own tool sizes for this launch
+	// against the policy's formulas, instead of what past runs taught. The factor then scales the
+	// layers' cache alone, a cache beside them staying as the policy sizes it
+	Projected bool
 	// Allowed memory placement: shared, device only, or host only.
 	Placement v1.Placement
 	// Other stored models available as companions.
@@ -371,12 +381,31 @@ func (p *Policy) PlanWarning(in Input, plan *v1.MemoryPlan) string {
 	return p.Warning(p.solvedScope(in, plan))
 }
 
-// The span each param's slider draws under resolved values, which limits no value
+// The span each param's slider draws under resolved values, which limits no value, and why a
+// param takes no value under the values set
 func (p *Policy) ParamStates(in Input, plan *v1.MemoryPlan) []*v1.ParamState {
-	if p.States == nil {
-		return nil
+	var out []*v1.ParamState
+	if p.States != nil {
+		out = p.States(p.solvedScope(in, plan))
 	}
-	return p.States(p.solvedScope(in, plan))
+	if p.Locks == nil {
+		return out
+	}
+	locks := p.Locks(p.scope(in, in.Params.Clone()))
+	names := make([]string, 0, len(locks))
+	for name := range locks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		i := slices.IndexFunc(out, func(st *v1.ParamState) bool { return st.GetName() == name })
+		if i < 0 {
+			out = append(out, &v1.ParamState{Name: name})
+			i = len(out) - 1
+		}
+		out[i].Locked = locks[name]
+	}
+	return out
 }
 
 // Returns companion slots left unresolved by the plan.
@@ -387,13 +416,37 @@ func (p *Policy) MissingParts(in Input, plan *v1.MemoryPlan) []Missing {
 	return p.Missing(p.solvedScope(in, plan))
 }
 
+// The layers' cache and the overhead the policy's formulas give at a plan's resolved values with
+// some of them replaced, before any learned or projected correction
+func (p *Policy) Sized(in Input, plan *v1.MemoryPlan, replace Params) (cache, overhead uint64, err error) {
+	s := p.solvedScope(in, plan)
+	for k, v := range replace {
+		s.Params[k] = v
+	}
+	if p.CacheBytes != nil {
+		if err := p.perToken(in, s); err != nil {
+			return 0, 0, err
+		}
+		cache = p.CacheBytes(s)
+	}
+	if p.OverheadBytes != nil {
+		overhead = p.OverheadBytes(s)
+	}
+	return cache, overhead, nil
+}
+
 // Builds the scope with resolved parameter values.
 func (p *Policy) solvedScope(in Input, plan *v1.MemoryPlan) *Scope {
+	return p.scope(in, Resolved(in, plan))
+}
+
+// The params of a plan's input with every value the plan resolved in place of the one it was given
+func Resolved(in Input, plan *v1.MemoryPlan) Params {
 	params := in.Params.Clone()
 	for k, v := range plan.GetParams() {
 		params[k] = parsed(v)
 	}
-	return p.scope(in, params)
+	return params
 }
 
 // Converts a resolved value to its original parameter type.
@@ -641,6 +694,7 @@ func spread(plan *v1.MemoryPlan, groups [][]*v1.MemoryPool, host []*v1.MemoryPoo
 	plan.CacheBytes *= n
 	plan.OverheadBytes *= n
 	plan.OverheadDelta *= float64(ranks)
+	plan.ServingBytes *= n
 	for _, pl := range plan.GetPlacements() {
 		pl.Bytes *= n
 	}
@@ -662,6 +716,12 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 	}
 	if in.OverheadDelta != 0 {
 		overhead = uint64(max(float64(overhead)+in.OverheadDelta, 0))
+	}
+	// What requests take stands over the learned correction, which a launch measured before it served any
+	var serving uint64
+	if p.ServingBytes != nil {
+		serving = p.ServingBytes(s)
+		overhead += serving
 	}
 	loads := func(g *v1.TensorGroup) bool {
 		rule, known := p.rule(g.GetKind())
@@ -741,7 +801,10 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 			if err != nil {
 				return nil, err
 			}
-			it.cache = scaled(bytes, in.CacheRatio)
+			it.cache = bytes
+			if !in.Projected {
+				it.cache = scaled(bytes, in.CacheRatio)
+			}
 			sideCache += it.cache
 		}
 		rule, known := p.rule(g.GetKind())
@@ -769,7 +832,9 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 		CacheBytes:    cacheTotal + sideCache,
 		OverheadBytes: overhead,
 		OverheadDelta: in.OverheadDelta,
+		ServingBytes:  serving,
 		CacheRatio:    in.CacheRatio,
+		Projected:     in.Projected,
 		Params:        stringParams(s.Params),
 		Skipped:       skipped.list(),
 		AgainstFree:   in.Free,
@@ -1185,6 +1250,13 @@ func PlannedDevice(plan *v1.MemoryPlan) uint64 {
 		}
 	}
 	return total
+}
+
+// IdleDevice is the device memory a plan expects a launch to hold once loaded and before it serves, by the policy's
+// own formulas: the planned total less the learned correction and less what requests take while they run. It is what
+// a measurement taken at readiness is compared with
+func IdleDevice(plan *v1.MemoryPlan) uint64 {
+	return uint64(max(float64(PlannedDevice(plan))-plan.GetOverheadDelta()-float64(plan.GetServingBytes()), 0))
 }
 
 // Sums bytes planned into every pool

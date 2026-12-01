@@ -19,12 +19,6 @@ import (
 
 const (
 	fetchTimeout = 30 * time.Second
-	// Bytes read from a page at most
-	fetchBodyMax = 8 << 20
-	// Characters of a page handed to the model when the call sets no bound
-	fetchCharsDefault = 100_000
-	// Characters a URL may run to
-	fetchURLMax = 2048
 )
 
 var fetchSchema = json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","description":"The http or https URL of the page to read"}},"required":["url"]}`)
@@ -62,8 +56,6 @@ func (f *fetchServer) Call(ctx context.Context, c Call) (*Result, error) {
 	switch {
 	case raw == "" || err != nil || u.Host == "" || u.Scheme != "http" && u.Scheme != "https":
 		return fetchFailure("invalid_input"), nil
-	case len(raw) > fetchURLMax:
-		return fetchFailure("url_too_long"), nil
 	case len(c.Allowed) > 0 && !underDomains(raw, c.Allowed) || len(c.Blocked) > 0 && underDomains(raw, c.Blocked):
 		return fetchFailure("url_not_allowed"), nil
 	case c.Exhausted:
@@ -94,7 +86,7 @@ func (f *fetchServer) Call(ctx context.Context, c Call) (*Result, error) {
 		return asked("url_not_accessible"), fmt.Errorf("web_fetch %s: answered %d", raw, resp.StatusCode)
 	}
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	body, err := io.ReadAll(io.LimitReader(resp.Body, fetchBodyMax))
+	body, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return asked("url_not_accessible"), fmt.Errorf("web_fetch %s: %w", raw, err)
 	}
@@ -111,11 +103,11 @@ func (f *fetchServer) Call(ctx context.Context, c Call) (*Result, error) {
 	default:
 		return asked("unsupported_content_type"), nil
 	}
-	limit := c.MaxChars
-	if limit <= 0 {
-		limit = fetchCharsDefault
+	// A page goes to the model whole unless the call bounds it
+	page.Text = strings.TrimSpace(page.Text)
+	if c.MaxChars > 0 {
+		page.Text = cutRunes(page.Text, c.MaxChars)
 	}
-	page.Text = cutRunes(strings.TrimSpace(page.Text), limit)
 	return &Result{Parts: []Part{{Type: "text", Text: FetchText(page, "")}}, Page: page, Asked: true}, nil
 }
 
@@ -132,8 +124,6 @@ func FetchText(page *Page, code string) string {
 		return "No more pages may be fetched in this request. Answer with what you have."
 	case "invalid_input":
 		return "A web_fetch call needs an http or https URL."
-	case "url_too_long":
-		return "The URL is too long to fetch."
 	case "url_not_allowed":
 		return "That URL is outside the domains this request may read."
 	case "url_not_accessible":

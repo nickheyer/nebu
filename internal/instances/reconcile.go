@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -33,6 +35,8 @@ const (
 	drainPoll           = 100 * time.Millisecond
 	// A ready instance's latest health stamp reaches the database this often
 	healthRecordEvery = 30 * time.Second
+	// The most of a failing health answer a runtime is given to judge final
+	finalHealthMax = 4 << 10
 	// Longest a stop waits past the runtime's grace for the process tree to go
 	stopSlack = 30 * time.Second
 )
@@ -82,8 +86,9 @@ type instance struct {
 	backoff  time.Duration
 	delay    time.Duration
 	readyAt  time.Time
-	// Diffusion generation modes read at ready
-	modes []string
+	// Diffusion generation modes read at ready, and by mode what a request may give the model to work from
+	modes  []string
+	inputs map[string]map[string]bool
 	// Port spans reserved for the launch under way
 	held []reservation
 	// Health probes failed in a row per rank, and when the last health stamp was written
@@ -271,6 +276,12 @@ func (in *instance) modesOf() []string {
 	return append([]string(nil), in.modes...)
 }
 
+func (in *instance) inputsOf(mode string) map[string]bool {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return maps.Clone(in.inputs[mode])
+}
+
 func (in *instance) grace() time.Duration {
 	if in.rt != nil && in.rt.StopGrace() > 0 {
 		return in.rt.StopGrace()
@@ -323,23 +334,35 @@ type attempt struct {
 	err      error
 }
 
-// Starts a launch task running body, cancelled by a stop request or the daemon closing
+// Starts a launch task running body, cancelled by a stop request or the daemon closing, a cancel of the task itself stopping the instance
 func (in *instance) startAttempt(title string, body func(ctx context.Context, h *tasks.Handle) error) *attempt {
 	a := &attempt{finished: make(chan struct{})}
 	actx, cancel := context.WithCancel(context.Background())
 	in.mu.Lock()
 	in.cancelAttempt = cancel
+	// A stop asked for before this cancel was held found none to call, so the attempt ends before it begins
+	if !in.rec.GetDesiredRunning() || in.closing {
+		cancel()
+	}
 	rec := in.rec
 	labels := map[string]string{"instance": rec.GetId(), "name": rec.GetName()}
+	seat := rec.GetSeat() != nil
 	if s := rec.GetSeat(); s != nil {
 		labels["formation"], labels["role"] = s.GetFormationId(), s.GetRole()
 	}
 	in.mu.Unlock()
 	a.task = in.mgr.Tasks.Start(kindRun, title, labels, func(tctx context.Context, h *tasks.Handle) (err error) {
 		defer func() {
+			if err != nil && !seat && in.cancelledByTask(tctx, actx) {
+				h.Logf("launch task cancelled, %s stays stopped", in.snapshot().GetName())
+				in.update(func(r *v1.Instance) { r.DesiredRunning = false })
+			}
 			a.err = err
 			close(a.finished)
 		}()
+		if actx.Err() != nil {
+			return errStopped
+		}
 		ctx, stop := context.WithCancel(tctx)
 		defer stop()
 		unhook := context.AfterFunc(actx, stop)
@@ -348,6 +371,11 @@ func (in *instance) startAttempt(title string, body func(ctx context.Context, h 
 	})
 	in.update(func(r *v1.Instance) { r.TaskId = a.task.GetId() })
 	return a
+}
+
+// Whether a person cancelled the launch task, as against a stop, the daemon closing, or the task manager shutting down
+func (in *instance) cancelledByTask(tctx, actx context.Context) bool {
+	return tctx.Err() != nil && actx.Err() == nil && !in.mgr.Tasks.Closed() && !in.isClosing()
 }
 
 // A launch of the instance's request, prepared inputs reused when they match the generation
@@ -617,6 +645,9 @@ func (in *instance) serve() bool {
 			}
 		case <-tick.C:
 			in.probe()
+			if why := in.spent(); why != "" {
+				return in.recycle(h, exit, why)
+			}
 			if window <= 0 {
 				continue
 			}
@@ -771,6 +802,40 @@ func (in *instance) probe() {
 	}
 }
 
+// Why a process out of traffic will never serve again though it lives on, as its runtime reads its health answer,
+// empty while the instance is healthy, its runtime calls no answer final, or the answer is one a wait may cure.
+// A launch of several ranks is left to its probes, each rank being judged apart
+func (in *instance) spent() string {
+	final, ok := in.rt.(runtimes.HealthFinal)
+	if !ok {
+		return ""
+	}
+	rec := in.snapshot()
+	refs := rankRefs(rec)
+	health := in.healthOf()
+	if rec.GetHealthy() || len(refs) != 1 || health.Kind != runtimes.HealthHTTP {
+		return ""
+	}
+	client := &http.Client{Timeout: max(in.healthInterval()*2, probeTimeout)}
+	resp, err := client.Get(refs[0].endpoint + health.Path)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, finalHealthMax))
+	why, _ := final.FinalHealth(resp.StatusCode, string(body))
+	return why
+}
+
+// Stops a process that lives on but will never serve again, letting what it still has in flight finish, and
+// records it and schedules its restart as the crash it is to everything that reads the record, false once final
+func (in *instance) recycle(h launch.Handle, exit <-chan struct{}, why string) bool {
+	in.mgr.Log.Warn("instance stopped serving for good, restarting it", "instance", in.id(), "why", why)
+	in.stopProcess(h, exit, ReasonCrashed)
+	in.recordDrainCrash()
+	return in.gone(h, "stopped serving: "+why)
+}
+
 // Records one rank's health, the instance healthy while every rank is
 func setRankHealthy(r *v1.Instance, rank int, healthy bool) {
 	if len(r.GetRanks()) == 0 {
@@ -891,12 +956,19 @@ func (in *instance) stopProcess(h launch.Handle, exit <-chan struct{}, reason st
 
 // Records a crash of a running process and schedules its restart, false once final
 func (in *instance) crashed(h launch.Handle) bool {
-	m := in.mgr
 	err := h.Err()
 	detail := "exited"
 	if err != nil {
 		detail = "exited: " + err.Error()
 	}
+	return in.gone(h, detail)
+}
+
+// Records the end of a running process, a crash or a stop of one that would never serve again, with what its log
+// says of it, and schedules its restart, false once final
+func (in *instance) gone(h launch.Handle, detail string) bool {
+	m := in.mgr
+	err := h.Err()
 	hits, measurements := in.scanLog()
 	ctx, cancel := context.WithTimeout(context.Background(), stopSlack)
 	defer cancel()
@@ -1134,6 +1206,92 @@ func (m *Manager) Stop(ctx context.Context, id string) (*v1.Instance, error) {
 		return in.snapshot(), ctx.Err()
 	}
 	return in.snapshot(), nil
+}
+
+// The note a start by request leaves on the conditions it resets
+const startNote = "started again by request"
+
+// Launches a stopped or failed instance again in place under its id, planned against memory as it is now, returning the record and its launch task
+func (m *Manager) Start(ctx context.Context, id string) (*v1.Instance, *v1.Task, error) {
+	in, err := m.find(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	rec := in.snapshot()
+	switch {
+	case !Terminal(rec.GetState()):
+		return nil, nil, fmt.Errorf("%w: %s is already %s", runtimes.ErrParam, rec.GetName(), text.Enum(rec.GetState()))
+	case rec.GetSeat() != nil:
+		return nil, nil, fmt.Errorf("%w: %s is a seat of formation %s, run the formation again instead", runtimes.ErrParam, rec.GetName(), rec.GetSeat().GetName())
+	case rec.GetSlotId() != "":
+		slot := rec.GetSlotId()
+		if res, err := m.reservation(ctx, slot); err == nil {
+			slot = res.Name
+		}
+		return nil, nil, fmt.Errorf("%w: %s ran in slot %s, start the slot instead", runtimes.ErrParam, rec.GetName(), slot)
+	case rec.GetRequest() == nil:
+		return nil, nil, fmt.Errorf("%w: %s holds no request to start again, run the model instead", runtimes.ErrParam, rec.GetName())
+	case in.rt == nil:
+		return nil, nil, fmt.Errorf("%w: runtime %s of %s is no longer registered", runtimes.ErrParam, rec.GetRuntimeId(), rec.GetName())
+	case m.Slots != nil && m.Slots.Owns(rec.GetName()):
+		return nil, nil, fmt.Errorf("%w: %q is a slot now, run the model with the slot or under another name", runtimes.ErrParam, rec.GetName())
+	}
+	// The reconciler of the run before returns once its record is final, and a new one starts only after it
+	in.mu.Lock()
+	done := in.loopDone
+	in.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		return nil, nil, fmt.Errorf("%w: the daemon is closing", runtimes.ErrParam)
+	}
+	if m.conflictLocked(rec.GetName(), "", rec.GetId()) {
+		m.mu.Unlock()
+		return nil, nil, fmt.Errorf("%w: instance %q is already running", runtimes.ErrParam, rec.GetName())
+	}
+	// Claimed under the manager lock, so a run of the same name or a second start sees the record live
+	claimed := false
+	in.apply(func(r *v1.Instance) {
+		if !Terminal(r.GetState()) || in.loopDone != done {
+			return
+		}
+		claimed = true
+		in.exited, in.exitOnce = make(chan struct{}), &sync.Once{}
+		in.resetRunLocked()
+		r.DesiredRunning = true
+		reopen(r, startNote)
+	})
+	m.mu.Unlock()
+	if !claimed {
+		return nil, nil, fmt.Errorf("%w: %s is already starting", runtimes.ErrParam, rec.GetName())
+	}
+	if err := m.register(ctx, in, nil); err != nil {
+		in.update(func(r *v1.Instance) {
+			r.State, r.Error, r.StoppedAt, r.DesiredRunning = v1.InstanceState_INSTANCE_STATE_FAILED, err.Error(), timestamppb.Now(), false
+			r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonLaunchFailed, err.Error(), r.GetGeneration())
+		})
+		return nil, nil, err
+	}
+	m.Log.Info("starting again", "name", rec.GetName())
+	first := in.launchAttempt("start "+rec.GetName(), nil)
+	in.startLoop(first, false)
+	return in.snapshot(), first.task, nil
+}
+
+// Forgets what the reconciler counted of the run before, for a new run in place, the caller holding the lock
+func (in *instance) resetRunLocked() {
+	in.failures, in.backoff, in.delay, in.readyAt = 0, backoffMin, 0, time.Time{}
+	in.failedNow, in.failedAs, in.drainCrash = "", "", ""
+	in.woken, in.asleep = false, false
+	in.prepared, in.next = nil, nil
+	in.healthFails = nil
 }
 
 // Wakes an idle instance an owner names, the next request finding it loading

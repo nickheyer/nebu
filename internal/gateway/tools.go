@@ -26,9 +26,6 @@ const (
 	ApproveHeader = "X-Nebu-Approve-Tools"
 )
 
-// Rounds of tool calls one request may make before the model has to answer
-const maxToolRounds = 32
-
 // One tool the gateway offers the model and runs itself
 type planned struct {
 	server tools.Server
@@ -212,18 +209,14 @@ func (p *toolPlan) handsBack(pl *planned) bool {
 }
 
 // Runs one of the model's calls, answering what the tool said or why it was not asked
-func (p *toolPlan) run(ctx context.Context, c chat.ToolCall, capped bool) *chat.Run {
+func (p *toolPlan) run(ctx context.Context, c chat.ToolCall) *chat.Run {
 	pl := p.tools[c.Name]
 	run := &chat.Run{Call: c, Server: pl.server.Name(), Tool: pl.tool.Inner, Kind: pl.server.Kind(), AdHoc: pl.adhoc}
 	start := time.Now()
 	defer func() { run.Took = time.Since(start) }()
-	if capped {
-		run.Result = &tools.Result{Parts: []tools.Part{{Type: "text", Text: fmt.Sprintf("The gateway's limit of %d rounds of tool calls for one request was reached. Answer with what you have.", maxToolRounds)}}, Failed: true, Code: "max_uses_exceeded"}
-		return run
-	}
 	call := tools.Call{Name: c.Name, Args: json.RawMessage(c.Args)}
 	if l := pl.limits; l != nil {
-		call.Country, call.Allowed, call.Blocked, call.MaxChars, call.Exhausted = l.Country, l.Allowed, l.Blocked, l.MaxChars, pl.uses >= l.MaxUses
+		call.Country, call.Allowed, call.Blocked, call.MaxChars, call.Exhausted = l.Country, l.Allowed, l.Blocked, l.MaxChars, l.MaxUses > 0 && pl.uses >= l.MaxUses
 	}
 	res, err := pl.server.Call(ctx, call)
 	if err != nil {
@@ -237,23 +230,6 @@ func (p *toolPlan) run(ctx context.Context, c chat.ToolCall, capped bool) *chat.
 	}
 	run.Result = res
 	return run
-}
-
-// Takes the gateway's tools away from the model, so it answers with what it has
-func (p *toolPlan) withdraw(req *chat.Request) {
-	if p == nil {
-		return
-	}
-	kept := req.Tools[:0]
-	for _, t := range req.Tools {
-		if _, mine := p.tools[t.Name]; !mine {
-			kept = append(kept, t)
-		}
-	}
-	req.Tools = kept
-	if len(kept) == 0 {
-		req.ToolChoice = ""
-	}
 }
 
 // The tool turns a round's runs make, text and images as the tools answered them

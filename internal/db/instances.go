@@ -117,8 +117,8 @@ func (d *DB) PutInstance(ctx context.Context, in *v1.Instance) error {
 			}
 		}
 		if plan := in.GetPlan(); plan != nil {
-			if err := exec(`INSERT INTO instance_plans (instance_id, verdict, weights_bytes, cache_bytes, overhead_bytes, detail, overhead_delta) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-				id, enumCol(plan.GetVerdict()), int64(plan.GetWeightsBytes()), int64(plan.GetCacheBytes()), int64(plan.GetOverheadBytes()), plan.GetDetail(), plan.GetOverheadDelta()); err != nil {
+			if err := exec(`INSERT INTO instance_plans (instance_id, verdict, weights_bytes, cache_bytes, overhead_bytes, detail, overhead_delta, serving_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				id, enumCol(plan.GetVerdict()), int64(plan.GetWeightsBytes()), int64(plan.GetCacheBytes()), int64(plan.GetOverheadBytes()), plan.GetDetail(), plan.GetOverheadDelta(), int64(plan.GetServingBytes())); err != nil {
 				return err
 			}
 			for i, p := range plan.GetPools() {
@@ -217,9 +217,9 @@ func (d *DB) fillInstance(ctx context.Context, in *v1.Instance) error {
 			return err
 		}
 	}
-	plans, err := list(ctx, d, `SELECT verdict, weights_bytes, cache_bytes, overhead_bytes, detail, overhead_delta FROM instance_plans WHERE instance_id = ?`, func(rows *sql.Rows) (*v1.MemoryPlan, error) {
+	plans, err := list(ctx, d, `SELECT verdict, weights_bytes, cache_bytes, overhead_bytes, detail, overhead_delta, serving_bytes FROM instance_plans WHERE instance_id = ?`, func(rows *sql.Rows) (*v1.MemoryPlan, error) {
 		plan := &v1.MemoryPlan{}
-		return plan, rows.Scan(enumAt[v1.FitVerdict]{&plan.Verdict}, &plan.WeightsBytes, &plan.CacheBytes, &plan.OverheadBytes, &plan.Detail, &plan.OverheadDelta)
+		return plan, rows.Scan(enumAt[v1.FitVerdict]{&plan.Verdict}, &plan.WeightsBytes, &plan.CacheBytes, &plan.OverheadBytes, &plan.Detail, &plan.OverheadDelta, &plan.ServingBytes)
 	}, id)
 	if err != nil {
 		return err

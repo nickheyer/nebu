@@ -62,7 +62,7 @@
 			.map((r) => ({ value: r, label: r }))
 	);
 	const configs = $derived([...live.schedulerConfigs.values()].map((c) => ({ value: c.name, label: c.name })));
-	const modalities = ['text', 'image', 'audio', 'video', 'embedding', 'rerank'].map((m) => ({ value: m, label: m }));
+	const modalities = ['text', 'image', 'audio', 'video', 'embedding', 'rerank', 'speech', 'transcription'].map((m) => ({ value: m, label: m }));
 
 	function addEndpoint() {
 		spec.staticEndpoints = [...spec.staticEndpoints, create(StaticEndpointSchema)];

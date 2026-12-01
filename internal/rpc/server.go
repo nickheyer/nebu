@@ -27,6 +27,7 @@ import (
 	"github.com/nickheyer/nebu/internal/sso"
 	"github.com/nickheyer/nebu/internal/tasks"
 	"github.com/nickheyer/nebu/internal/tools"
+	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/formats"
 	"github.com/nickheyer/nebu/pkg/host"
@@ -64,6 +65,8 @@ type Deps struct {
 	Bots    *bots.Manager
 	// Saved web chat conversations, one store per account
 	Chats *chats.Manager
+	// Voices, each account's own and the shared ones
+	Voices *voices.Manager
 	// Mounts /v1/ when the gateway shares the API listener
 	GatewayShared bool
 	// Builds the mesh listener's handler, holding the services and paths members call each other through and nothing else
@@ -133,6 +136,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.Handle(nebuv1connect.NewBotServiceHandler(services.NewBotService(d.Bots), opts))
 	mux.Handle(nebuv1connect.NewAuthServiceHandler(services.NewAuthService(d.Users, d.Tokens, d.Credentials, d.Guard), opts))
 	mux.Handle(nebuv1connect.NewChatServiceHandler(services.NewChatService(d.Chats, d.Guard), opts))
+	mux.Handle(nebuv1connect.NewVoiceServiceHandler(services.NewVoiceService(d.Voices, d.Gateway, d.Guard), opts))
 	reflector := grpcreflect.NewStaticReflector(
 		nebuv1connect.HostServiceName,
 		nebuv1connect.SettingsServiceName,
@@ -149,6 +153,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 		nebuv1connect.BotServiceName,
 		nebuv1connect.AuthServiceName,
 		nebuv1connect.ChatServiceName,
+		nebuv1connect.VoiceServiceName,
 		nebuv1connect.MeshServiceName,
 		nebuv1connect.ToolServiceName,
 		nebuv1connect.PoolImportServiceName,

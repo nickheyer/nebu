@@ -7,6 +7,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/formats"
 	"github.com/nickheyer/nebu/pkg/formats/diffusion"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/speech"
 )
 
 // Safetensors shards with the transformers config beside them, the layout checkpoints are published in
@@ -82,10 +83,13 @@ func (Format) Architecture(raw *v1.RawModel) string {
 	return v
 }
 
-// Config keys with the text model's fallback for a multimodal checkpoint whose language model sits under text_config
+// Config keys with the text model's fallback for a multimodal checkpoint whose language model sits under text_config,
+// or under llm_config or talker_config as a speech checkpoint keeps the model that writes its audio tokens
 func (Format) Params(raw *v1.RawModel) formats.Params {
 	m := raw.GetMetadata()
-	both := func(key string) float64 { return formats.Num(m, key, "text_config."+key) }
+	both := func(key string) float64 {
+		return formats.Num(m, key, "text_config."+key, "llm_config."+key, "talker_config."+key)
+	}
 	return formats.Params{
 		Layers:            both("num_hidden_layers"),
 		Embedding:         both("hidden_size"),
@@ -247,6 +251,13 @@ func (Format) Metadata(raw *v1.RawModel) map[string]string {
 	// A diffusers component keeps the names its pipeline knows, which say the family and the parts it bundles
 	for k, v := range diffusion.Metadata(raw) {
 		out[k] = v
+	}
+	// A checkpoint that answers in audio keeps its family, its rate and the voices its config lists, and a codec that it is one
+	for k, v := range speech.Metadata(raw.GetMetadata()) {
+		out[k] = v
+	}
+	if speech.Codec(raw.GetMetadata()) {
+		out[speech.KeyCodec] = "true"
 	}
 	return out
 }

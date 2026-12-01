@@ -60,6 +60,10 @@ func traceKind(kind chat.Kind, path string) v1.TraceKind {
 		return v1.TraceKind_TRACE_KIND_IMAGE
 	case chat.Video:
 		return v1.TraceKind_TRACE_KIND_VIDEO
+	case chat.Speech:
+		return v1.TraceKind_TRACE_KIND_SPEECH
+	case chat.Transcription:
+		return v1.TraceKind_TRACE_KIND_TRANSCRIPTION
 	}
 	if path == tokenizePath || path == detokenizePath {
 		return v1.TraceKind_TRACE_KIND_COUNT
@@ -112,12 +116,24 @@ func (x *exchange) run(ctx context.Context) {
 	}
 	x.model = strings.TrimSpace(x.r.Header.Get(requestcontrol.HeaderModelName))
 	byHeader := x.model != ""
-	if !byHeader {
+	// A speech request is read before it is decided even when a header names its model, since the voice it names may
+	// have to be written into it first
+	read := !byHeader || x.kind == chat.Speech
+	if read {
 		if err := x.readRequest(); err != nil {
 			x.fail(err)
 			return
 		}
-		x.model = x.bodyModel()
+		if !byHeader {
+			x.model = x.bodyModel()
+		}
+	}
+	if x.kind == chat.Speech {
+		if err := x.speechVoice(ctx); err != nil {
+			x.t.Route = x.model
+			x.fail(err)
+			return
+		}
 	}
 	x.t.Route = x.model
 	if x.model != "" {
@@ -133,7 +149,7 @@ func (x *exchange) run(ctx context.Context) {
 	}
 	ctx = withExchange(ctx, x)
 	if x.forwarding() {
-		if byHeader {
+		if !read {
 			if err := x.readRequest(); err != nil {
 				x.fail(err)
 				return
@@ -145,7 +161,6 @@ func (x *exchange) run(ctx context.Context) {
 	x.left, x.cooled = map[datalayer.PoolID]bool{}, map[string]bool{}
 	ctx = pools.WithLeft(ctx, func(pool datalayer.PoolID) bool { return x.left[pool] })
 	before := proto.Clone(x.t).(*v1.Trace)
-	read := !byHeader
 	for {
 		again := x.pass(ctx, &read)
 		if k := x.w.take(); k != nil {
@@ -258,6 +273,8 @@ func (x *exchange) pass(ctx context.Context, read *bool) bool {
 	switch x.kind {
 	case chat.Image, chat.Video:
 		x.media(ctx)
+	case chat.Speech:
+		x.speech(ctx)
 	case chat.Chat, chat.Generate, chat.Embed, chat.Count:
 		x.chat(ctx)
 	default:
@@ -422,9 +439,17 @@ func (x *exchange) finish() {
 		}
 	}
 	if x.traced {
-		x.t.Request = capped(x.body)
-		if !sameBytes(x.sent, x.body) {
-			x.t.UpstreamRequest = capped(x.sent)
+		// A speech request is kept as it arrived, naming its voice, and what went upstream with the clip as its size
+		asked, sent, same := x.body, x.sent, sameBytes(x.sent, x.body)
+		if x.kind == chat.Speech {
+			if x.arrived != nil {
+				asked, same = x.arrived, false
+			}
+			asked, sent = withoutClips(asked), withoutClips(sent)
+		}
+		x.t.Request = capped(asked)
+		if !same {
+			x.t.UpstreamRequest = capped(sent)
 		}
 		g.traces.finish(x.t, x.who.owner, x.slot)
 	}
@@ -615,7 +640,7 @@ func (g *Gateway) fetchImage(ctx context.Context, url string) ([]byte, string, e
 	if resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, "", fmt.Errorf("answered %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, err := io.ReadAll(resp.Body)
 	return raw, resp.Header.Get("Content-Type"), err
 }
 
@@ -657,7 +682,7 @@ func (x *exchange) passthrough(ctx context.Context, creq *chat.Request) {
 	resp, ep, err := x.attempt(ctx, out, x.dec.Endpoints)
 	if err == nil && x.asked && x.streamOptionsDoubted(resp.StatusCode) {
 		// The request goes once more as the client wrote it
-		io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
+		io.Copy(io.Discard, io.LimitReader(resp.Body, drainMost))
 		resp.Body.Close()
 		x.fellBack(ep, resp.Status+" with stream_options added", true)
 		x.asked, out.body, out.doc = false, plain.Bytes(), plain
@@ -677,7 +702,7 @@ func (x *exchange) passthrough(ctx context.Context, creq *chat.Request) {
 		return
 	}
 	if resp.StatusCode >= http.StatusInternalServerError {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		x.sink.refused(raw)
 		x.resp.Err = fmt.Errorf("upstream answered %d", resp.StatusCode)
@@ -1078,7 +1103,7 @@ func (x *exchange) call(ctx context.Context, req *chat.Request, path string, bod
 			return nil, resp.StatusCode, err
 		}
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}

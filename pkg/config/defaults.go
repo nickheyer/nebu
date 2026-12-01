@@ -28,6 +28,7 @@ func defaults(dataDir, cacheDir string) *v1.Config {
 			TraceRetention:      "168h",
 			TraceRing:           1024,
 			DefaultOutputTokens: 256,
+			Realtime:            &v1.Realtime{},
 		},
 		Telemetry: &v1.Telemetry{SampleRatio: 0.1},
 		Metrics:   &v1.Metrics{},

@@ -150,6 +150,8 @@
 				{@const audio = f.mediaType.startsWith('audio/')}
 				{#if url && audio}
 					<audio class="clip" src={url} controls title={f.name}></audio>
+				{:else if url && f.mediaType.startsWith('video/')}
+					<video class="given" src={url} controls title={f.name}><track kind="captions" /></video>
 				{:else if url}
 					<img class="thumb" src={url} alt={f.name} />
 				{:else}
@@ -458,6 +460,11 @@
 		max-width: 160px;
 		max-height: 160px;
 		object-fit: cover;
+		border-radius: var(--neo-border-radius);
+	}
+	.given {
+		max-width: min(100%, 256px);
+		max-height: 160px;
 		border-radius: var(--neo-border-radius);
 	}
 	.made {

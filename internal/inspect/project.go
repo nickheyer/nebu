@@ -1,0 +1,235 @@
+package inspect
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nickheyer/nebu/pkg/estimate"
+	"github.com/nickheyer/nebu/pkg/proc"
+	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/nickheyer/nebu/pkg/text"
+)
+
+const (
+	// Longest a runtime's tool may take to size a launch or print its help
+	projectTimeout = 20 * time.Second
+	// Times a plan whose values move under the tool's sizes is sized again before it is taken as it stands
+	projectRounds = 3
+	// Sizes kept, every one dropped once more are held
+	projectKept = 512
+)
+
+// What a runtime's tools printed, kept so a plan drawn again asks a tool nothing twice
+type projections struct {
+	mu    sync.Mutex
+	help  map[string]helped
+	sizes map[string]sizing
+}
+
+// What a tool answered when asked for its help: the text it printed, or why it printed none
+type helped struct {
+	text   string
+	failed string
+}
+
+// What a tool answered one command with: the sizes it printed, or why it printed none
+type sizing struct {
+	got    runtimes.Projected
+	failed string
+}
+
+// Draws a plan again on what the runtime's own tool sizes for it, when the runtime has such a
+// tool, the install carries it and the model is stored here. The tool sizes the values the plan
+// resolved, the policy's formulas are corrected to what it prints, and a plan whose values move
+// under the correction is sized again. A launch the tool does not size keeps the formulas' plan
+func (i *Inspector) projected(ctx context.Context, rt runtimes.Runtime, in estimate.Input, plan *v1.MemoryPlan, self *v1.StoredModel, installID string) (estimate.Input, *v1.MemoryPlan) {
+	pj, ok := rt.(runtimes.Projector)
+	if !ok || i.Install == nil || self == nil || in.Part || plan.GetRemote() || plan.GetCacheBytes() == 0 {
+		return in, plan
+	}
+	install, err := i.Install(ctx, rt.ID(), installID)
+	// An install of another runtime, as a slot keeps pinned while a launch names a runtime of its
+	// own, runs no launch of this one: the launch takes the runtime's default, and so does its plan
+	if err == nil && install != nil && installID != "" && install.GetRuntimeId() != "" && install.GetRuntimeId() != rt.ID() {
+		install, err = i.Install(ctx, rt.ID(), "")
+	}
+	if err != nil || install == nil {
+		return in, plan
+	}
+	tool := pj.ProjectTool(install)
+	if tool == "" {
+		return in, plan
+	}
+	help, said, err := i.toolHelp(ctx, tool)
+	if err != nil {
+		// A tool that prints no help says so once, each plan after it keeping the formulas quietly
+		if !said && ctx.Err() == nil {
+			i.warn("the tool that sizes launches printed no help", "tool", tool, "err", err)
+		}
+		return in, plan
+	}
+	artifacts := map[string]string{"weights_dir": self.GetPath()}
+	for _, sa := range self.GetArtifacts() {
+		if key := text.Enum(sa.GetArtifact().GetRole()); artifacts[key] == "" {
+			artifacts[key] = sa.GetPath()
+		}
+	}
+	policy := rt.Policy()
+	for round := 0; round < projectRounds; round++ {
+		launch := runtimes.Launch{
+			Params:        estimate.Resolved(in, plan),
+			Artifacts:     artifacts,
+			Install:       runtimes.Install{Path: install.GetPath(), Dir: install.GetDir(), Version: install.GetVersion()},
+			InstallRecord: install,
+			Descriptor:    in.Descriptor,
+			Model:         self,
+		}
+		cmd, sized, err := pj.Project(launch, tool, help)
+		if err != nil || cmd == nil {
+			return in, plan
+		}
+		got, said, err := i.size(ctx, pj, cmd, artifacts["weights"])
+		if err != nil {
+			// A tool that cannot size a launch says so once, each plan of the launch after it keeping the formulas quietly
+			if !said && ctx.Err() == nil {
+				i.warn("launch not sized by the runtime's tool, the plan keeps the planner's sizes", "tool", tool, "model", self.GetRepo(), "group", self.GetGroup(), "err", err)
+			}
+			return in, plan
+		}
+		cache, overhead, err := policy.Sized(in, plan, sized)
+		if err != nil || cache == 0 || got.Cache == 0 {
+			return in, plan
+		}
+		next := in
+		next.Projected = true
+		next.CacheRatio = float64(got.Cache) / float64(cache)
+		next.OverheadDelta = float64(got.Compute) - float64(overhead)
+		again, err := policy.Plan(next)
+		if err != nil {
+			return in, plan
+		}
+		settled := maps.Equal(again.GetParams(), plan.GetParams())
+		in, plan = next, again
+		if settled {
+			break
+		}
+	}
+	return in, plan
+}
+
+// What a tool sizes for a command, asked once for the same command over the same files, a failure
+// kept like an answer. Said is whether the answer was one already given
+func (i *Inspector) size(ctx context.Context, pj runtimes.Projector, cmd *runtimes.Command, weights string) (got runtimes.Projected, said bool, err error) {
+	key := strings.Join(append([]string{stamp(cmd.Command), stamp(weights)}, cmd.Args...), "\x00")
+	i.projections.mu.Lock()
+	kept, ok := i.projections.sizes[key]
+	i.projections.mu.Unlock()
+	if ok {
+		if kept.failed != "" {
+			return runtimes.Projected{}, true, errors.New(kept.failed)
+		}
+		return kept.got, true, nil
+	}
+	out, err := i.run(ctx, cmd)
+	if err == nil {
+		got, err = pj.Projected(out)
+	}
+	// A request given up on is no answer of the tool's
+	if err != nil && ctx.Err() != nil {
+		return runtimes.Projected{}, false, err
+	}
+	kept = sizing{got: got}
+	if err != nil {
+		kept.failed = err.Error()
+	}
+	i.projections.mu.Lock()
+	if i.projections.sizes == nil || len(i.projections.sizes) >= projectKept {
+		i.projections.sizes = map[string]sizing{}
+	}
+	i.projections.sizes[key] = kept
+	i.projections.mu.Unlock()
+	return got, false, err
+}
+
+// The help a tool prints, asked for once for the file as it stands, a failure kept like an answer
+// so a tool that cannot run is not started again by every plan. Said is whether the answer was one
+// already given
+func (i *Inspector) toolHelp(ctx context.Context, tool string) (help string, said bool, err error) {
+	key := stamp(tool)
+	i.projections.mu.Lock()
+	kept, ok := i.projections.help[key]
+	i.projections.mu.Unlock()
+	if ok {
+		if kept.failed != "" {
+			return "", true, errors.New(kept.failed)
+		}
+		return kept.text, true, nil
+	}
+	help, err = i.run(ctx, &runtimes.Command{Command: tool, Args: []string{"--help"}})
+	// A request given up on is no answer of the tool's
+	if err != nil && ctx.Err() != nil {
+		return "", false, err
+	}
+	kept = helped{text: help}
+	if err != nil {
+		kept.failed = err.Error()
+	}
+	i.projections.mu.Lock()
+	if i.projections.help == nil || len(i.projections.help) >= projectKept {
+		i.projections.help = map[string]helped{}
+	}
+	i.projections.help[key] = kept
+	i.projections.mu.Unlock()
+	return help, false, err
+}
+
+// Runs a tool to its end and returns what it wrote to its output, through the daemon's own runner when it set one
+func (i *Inspector) run(ctx context.Context, cmd *runtimes.Command) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, projectTimeout)
+	defer cancel()
+	if i.Run != nil {
+		return i.Run(ctx, cmd)
+	}
+	c := exec.CommandContext(ctx, cmd.Command, cmd.Args...)
+	// The environment every child of the daemon starts with, its own settings and hidden credentials left out
+	c.Env = proc.Environ()
+	for k, v := range cmd.Env {
+		c.Env = append(c.Env, k+"="+v)
+	}
+	var out, errs bytes.Buffer
+	c.Stdout, c.Stderr = &out, &errs
+	if err := c.Run(); err != nil {
+		return "", fmt.Errorf("%w: %s", err, lastLine(errs.String()))
+	}
+	return out.String(), nil
+}
+
+// A file's path with its size and the time it last changed, which differ once the file does
+func stamp(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return path
+	}
+	return fmt.Sprintf("%s|%d|%d", path, info.Size(), info.ModTime().UnixNano())
+}
+
+// The last line a tool wrote that says anything
+func lastLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	return strings.TrimSpace(lines[len(lines)-1])
+}
+
+func (i *Inspector) warn(msg string, args ...any) {
+	if i.Log != nil {
+		i.Log.Warn(msg, args...)
+	}
+}

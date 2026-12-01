@@ -23,6 +23,8 @@ enum SlotState {
   SLOT_STATE_FAILED = 6;
   // The occupant unloaded after its idle window and loads again on the next request
   SLOT_STATE_IDLE = 7;
+  // Stopped by request, the saved request kept for the next start and nothing running or wanted
+  SLOT_STATE_STOPPED = 8;
 }
 
 // Another public name a slot answers to
@@ -47,7 +49,7 @@ message Slot {
   string instance_id = 8;
   SlotState state = 9;
   string error = 10;
-  // The model and route the slot runs, set by run and swap, cleared by eviction, relaunched with the daemon
+  // The model and route the slot runs, set by run and swap, kept through a stop, cleared by eviction, relaunched with the daemon
   RunRequest request = 11;
   string task_id = 12;
   google.protobuf.Timestamp created_at = 13;
@@ -193,7 +195,7 @@ message SwapResponse {
   Task task = 3;
 }
 
-// Stops the occupant of a slot, keeping the slot
+// Stops the occupant of a slot and clears its saved request, keeping the slot
 message EvictSlotRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
 }
@@ -203,16 +205,39 @@ message EvictSlotResponse {
   Slot slot = 1;
 }
 
-// Relaunch the slot's saved request.
+// Stops the occupant of a slot, keeping the saved request for the next start
+message StopSlotRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// Returns the stopped slot
+message StopSlotResponse {
+  Slot slot = 1;
+}
+
+// Relaunch the slot's saved request, waking an idle occupant instead.
 message RelaunchSlotRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
 }
 
-// Returns the slot, the new instance, and its startup task
+// Returns the slot, the new or woken instance, and the startup task of a new one
 message RelaunchSlotResponse {
   Slot slot = 1;
   Instance instance = 2;
   Task task = 3;
+}
+
+// Restarts the occupant of a slot on the slot's saved request, starting the slot when nothing runs in it
+message RestartSlotRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+  // Stop the occupant before its replacement starts even when both fit
+  bool drain_first = 2;
+}
+
+// Returns the slot and the restart's task
+message RestartSlotResponse {
+  Slot slot = 1;
+  Task task = 2;
 }
 
 // Slots and swaps
@@ -229,8 +254,12 @@ service SlotService {
   rpc DeleteSlot(DeleteSlotRequest) returns (DeleteSlotResponse);
   // Swaps the model a slot serves
   rpc Swap(SwapRequest) returns (SwapResponse);
-  // Stops the occupant of a slot
+  // Stops the occupant of a slot and clears its model
   rpc EvictSlot(EvictSlotRequest) returns (EvictSlotResponse);
+  // Stops the occupant of a slot, keeping its model for the next start
+  rpc StopSlot(StopSlotRequest) returns (StopSlotResponse);
   // Runs the slot's request again
   rpc RelaunchSlot(RelaunchSlotRequest) returns (RelaunchSlotResponse);
+  // Restarts the slot's occupant on its saved request
+  rpc RestartSlot(RestartSlotRequest) returns (RestartSlotResponse);
 }

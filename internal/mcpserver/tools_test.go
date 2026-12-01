@@ -358,6 +358,41 @@ func TestSlotTools(t *testing.T) {
 			t.Fatalf("the slot never served the relaunch: %v", now)
 		}
 	}
+	// A stop keeps the slot's model, its instance starts only with the slot, and a relaunch starts it again
+	occupant := call(t, cs, "get_slot", map[string]any{"id": "first"}, "")["instance"].(map[string]any)["id"]
+	if stopped := call(t, cs, "stop_slot", map[string]any{"id": "first"}, "")["slot"].(map[string]any); stopped["state"] != "SLOT_STATE_STOPPED" || stopped["request"].(map[string]any)["repo"] != "org/stored" {
+		t.Fatalf("stopped %v", stopped)
+	}
+	call(t, cs, "start_model", map[string]any{"id": occupant}, "start the slot")
+	// An instance outside a slot stops and starts again under its id
+	waitInstance := func(id any, state string) {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if got := call(t, cs, "get_instance", map[string]any{"id": id}, "")["instance"].(map[string]any); got["state"] == state {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("instance %v never reached %s", id, state)
+			}
+		}
+	}
+	loose := call(t, cs, "run_model", map[string]any{"source_id": "src", "repo": "org/stored", "group": "q4", "runtime_id": fake.RuntimeID, "name": "loose"}, "")["instance"].(map[string]any)["id"]
+	waitInstance(loose, "INSTANCE_STATE_READY")
+	if stopped := call(t, cs, "stop_model", map[string]any{"id": loose}, "")["instance"].(map[string]any); stopped["state"] != "INSTANCE_STATE_STOPPED" {
+		t.Fatalf("stopped instance %v", stopped)
+	}
+	started := call(t, cs, "start_model", map[string]any{"id": loose}, "")
+	if started["instance"].(map[string]any)["id"] != loose || started["task"].(map[string]any)["title"] != "start loose" {
+		t.Fatalf("started instance %v", started)
+	}
+	waitInstance(loose, "INSTANCE_STATE_READY")
+	call(t, cs, "stop_model", map[string]any{"id": loose}, "")
+	call(t, cs, "relaunch_slot", map[string]any{"id": "first"}, "")
+	for deadline := time.Now().Add(30 * time.Second); call(t, cs, "get_slot", map[string]any{"id": "first"}, "")["slot"].(map[string]any)["state"] != "SLOT_STATE_READY"; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the stopped slot never served its start")
+		}
+	}
 	call(t, cs, "delete_slot", map[string]any{"id": "first"}, "evict it")
 	if gone := call(t, cs, "delete_slot", map[string]any{"id": "first", "force": true}, "")["slot"].(map[string]any); gone["name"] != "first" {
 		t.Fatalf("deleted %v", gone)
@@ -446,17 +481,17 @@ func TestToolAnnotations(t *testing.T) {
 	for _, tool := range res.Tools {
 		hints[tool.Name] = tool.Annotations
 	}
-	for _, name := range []string{"get_model_card", "resolve_model", "inspect_model", "get_runtime", "instance_logs", "list_recipes", "preview_build", "list_builds", "get_build", "preview_run", "get_instance", "get_slot", "get_model", "list_params", "instance_get", "chat"} {
+	for _, name := range []string{"get_model_card", "resolve_model", "inspect_model", "get_runtime", "instance_logs", "list_recipes", "preview_build", "list_builds", "get_build", "preview_run", "get_instance", "get_slot", "get_model", "list_params", "instance_get", "chat", "transcribe", "list_speech_routes", "list_voices", "get_voice"} {
 		if a, ok := hints[name]; !ok || a == nil || !a.ReadOnlyHint {
 			t.Fatalf("%s is not listed as read only: %v", name, a)
 		}
 	}
-	for _, name := range []string{"create_slot", "update_slot", "install_runtime", "build_runtime", "relaunch_slot", "instance_request"} {
+	for _, name := range []string{"create_slot", "update_slot", "install_runtime", "build_runtime", "relaunch_slot", "instance_request", "speak", "create_voice", "update_voice"} {
 		if a, ok := hints[name]; !ok || a != nil {
 			t.Fatalf("%s is not listed as a plain change: %v", name, a)
 		}
 	}
-	for _, name := range []string{"delete_slot", "remove_build", "remove_install"} {
+	for _, name := range []string{"delete_slot", "remove_build", "remove_install", "delete_voice"} {
 		if a := hints[name]; a == nil || a.DestructiveHint == nil || !*a.DestructiveHint || a.ReadOnlyHint {
 			t.Fatalf("%s is not listed as destructive: %v", name, a)
 		}

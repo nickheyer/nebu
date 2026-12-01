@@ -96,7 +96,7 @@ func rpcServerCandidates(in Install) []string {
 // Probes recording whether this build ships the rpc server and, from one reading of its help,
 // how it spells every flag that has been renamed
 func llamaShapeProbes() []Probe {
-	return []Probe{{Key: factRPC, Files: rpcServerCandidates}, helpProbe([]string{"--help"}, llamaFlags)}
+	return []Probe{{Key: factRPC, Files: rpcServerCandidates}, {Key: factFitParams, Files: fitParamsCandidates}, helpProbe([]string{"--help"}, llamaFlags)}
 }
 
 // A probe reading one help text for every flag spelling the map lists, the first listed

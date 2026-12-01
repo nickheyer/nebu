@@ -61,6 +61,7 @@ type putPoolIn struct {
 	StaticEndpoints []staticEndpointIn `json:"static_endpoints,omitempty"`
 	Export          *bool              `json:"export,omitempty" jsonschema:"whether every mesh member imports the pool, unset keeping the default"`
 	Concurrency     uint32             `json:"concurrency,omitempty" jsonschema:"requests one endpoint runs at once when its runtime reports no capacity"`
+	Modalities      []string           `json:"modalities,omitempty" jsonschema:"what servers nebu does not launch take in and give back: text, image, audio, video, embedding, rerank, speech, or transcription. A server that only speaks is speech alone"`
 }
 
 type putObjectiveIn struct {
@@ -191,6 +192,9 @@ func poolSpec(in putPoolIn) (*v1.PoolSpec, error) {
 	spec := &v1.PoolSpec{Model: in.Model, RuntimeId: in.RuntimeID, Selector: in.Selector, TargetPorts: in.TargetPorts, AppProtocol: protocol, FailureMode: mode, SchedulerConfig: in.SchedulerConfig, Export: in.Export, Concurrency: in.Concurrency}
 	for _, e := range in.StaticEndpoints {
 		spec.StaticEndpoints = append(spec.StaticEndpoints, &v1.StaticEndpoint{Address: e.Address, Role: e.Role, Rank: e.Rank, KvCapacity: e.KVCapacity})
+	}
+	if len(in.Modalities) > 0 {
+		spec.Inventory = &v1.RuntimeInventory{Modalities: in.Modalities}
 	}
 	return spec, nil
 }

@@ -317,3 +317,43 @@ func TestAliasInheritMigration(t *testing.T) {
 		t.Fatalf("aliases after the down %v %v", limits, err)
 	}
 }
+
+// Upgrading clears the image size, count and upload limit once written into every bot saved without them, the ones
+// a bot was given staying, and the down puts the written ones back
+func TestBotMediaUpgradeClearsWrittenDefaults(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "nebu.db")
+	old := openBefore(t, path, "20261201103000_bot_media_unset")
+	for name, spec := range map[string]string{
+		"written": `{"media":{"max_upload_bytes":"10485760","image_size":"1024x1024","image_count":1,"video_fps":24}}`,
+		"chosen":  `{"media":{"max_upload_bytes":"52428800","image_size":"768x512","image_count":3}}`,
+		"bare":    `{}`,
+	} {
+		if _, err := old.Exec(`INSERT INTO bots (id, name, token, spec, created_at, updated_at) VALUES (?, ?, 't', ?, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')`, name, name, spec); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	old.Close()
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	media := func() map[string]string {
+		t.Helper()
+		got, err := d.stringMap(ctx, `SELECT name, coalesce(json_extract(spec, '$.media.image_size'), '-') || ' ' || coalesce(json_extract(spec, '$.media.image_count'), '-') || ' ' || coalesce(json_extract(spec, '$.media.video_fps'), '-') || ' ' || coalesce(json_extract(spec, '$.media.max_upload_bytes'), '-') FROM bots`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := media(); got["written"] != "- - 24 -" || got["chosen"] != "768x512 3 - 52428800" || got["bare"] != "- - - -" {
+		t.Fatalf("bots after the upgrade %v", got)
+	}
+	if err := d.MigrateDown(ctx, "20261201092002"); err != nil {
+		t.Fatal(err)
+	}
+	if got := media(); got["written"] != "1024x1024 1 24 10485760" || got["chosen"] != "768x512 3 - 52428800" {
+		t.Fatalf("bots after the down %v", got)
+	}
+}

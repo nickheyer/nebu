@@ -24,7 +24,10 @@
 
 	const p = $derived(param);
 	const label = $derived(p.label || p.name);
-	const info = $derived([p.description, p.rule ? `Unset takes ${p.rule}` : ''].filter(Boolean).join('\n') || undefined);
+	// Why the param takes no value under the current settings, as the runtime deciding it itself, empty while it takes one
+	const locked = $derived(state?.locked ?? '');
+	const fixed = $derived(locked !== '');
+	const info = $derived([p.description, p.rule ? `Unset takes ${p.rule}` : '', locked ? capitalize(locked) : ''].filter(Boolean).join('\n') || undefined);
 	// What the runtime holds by itself, and what the param rests on once a plan has worked a value out
 	const own = $derived(p.default || p.placeholder || undefined);
 	const planned = $derived(supplied && supplied !== 'auto' ? supplied : undefined);
@@ -104,22 +107,22 @@
 	{:else if shapes[p.list]}
 		<FileList value={current} scaled={p.scaledIn ? (values[p.scaledIn] ?? '') : undefined} shape={shapes[p.list]} {label} {info} onchange={list} />
 	{:else if binary}
-		<Switch checked={(current === '' ? restsOn : current) === yes} {label} {info} stacked onchange={(on) => state_(on ? yes : no)} />
+		<Switch checked={(current === '' ? restsOn : current) === yes} {label} {info} stacked disabled={fixed} onchange={(on) => state_(on ? yes : no)} />
 	{:else if toggles}
-		<Segmented value={current === '' && restsOn !== undefined && states.includes(restsOn) ? restsOn : current} options={ways} {label} {info} onchange={state_} />
+		<Segmented value={current === '' && restsOn !== undefined && states.includes(restsOn) ? restsOn : current} options={ways} {label} {info} disabled={fixed} onchange={state_} />
 	{:else if p.choices.length}
-		<Select value={current || undefined} options={states.map((c) => ({ value: c, label: c }))} {label} {info} clearable onchange={set} />
+		<Select value={current || undefined} options={states.map((c) => ({ value: c, label: c }))} {label} {info} clearable disabled={fixed} onchange={set} />
 	{:else if p.type === ParamType.PATH}
 		<Path value={current} {label} {info} filter={p.directory ? 'directories' : 'any'} onchange={set} />
 	{:else if span}
-		<Slider value={number} min={span.min} max={span.max} step={span.step} curve={span.curve} unit={p.unit || undefined} {label} {info} resting={idle} restingText={resting} {restingWord} {names} optional bounded={false} onchange={set} />
+		<Slider value={number} min={span.min} max={span.max} step={span.step} curve={span.curve} unit={p.unit || undefined} {label} {info} resting={idle} restingText={resting} restingWord={fixed ? 'Locked' : restingWord} {names} optional bounded={false} disabled={fixed} onchange={set} />
 	{:else if numeric}
-		<NumberField value={number} {step} unit={p.unit || undefined} {label} {info} caption={false} fallback={idleNumber !== undefined && !names.some((n) => n.value === idleNumber) ? idleNumber : undefined} fraction={p.type === ParamType.FLOAT} {names} optional plain onchange={set} onclear={() => set(undefined)} />
+		<NumberField value={number} {step} unit={p.unit || undefined} {label} {info} caption={false} fallback={idleNumber !== undefined && !names.some((n) => n.value === idleNumber) ? idleNumber : undefined} fraction={p.type === ParamType.FLOAT} {names} optional plain disabled={fixed} onchange={set} onclear={() => set(undefined)} />
 	{:else}
-		<Text value={current} {label} {info} onchange={set} />
+		<Text value={current} {label} {info} disabled={fixed} onchange={set} />
 	{/if}
 	{#if !shapes[p.list] && !span}
-		<Resting word={restingWord} text={resting} offers={offers.map((n) => ({ label: n.label, pick: () => set(n.value) }))} set={current !== ''} about={label} onreset={() => set(undefined)} />
+		<Resting word={fixed ? 'Locked' : restingWord} text={fixed ? resting || locked : resting} offers={fixed ? [] : offers.map((n) => ({ label: n.label, pick: () => set(n.value) }))} set={current !== ''} about={label} onreset={() => set(undefined)} />
 	{/if}
 </div>
 

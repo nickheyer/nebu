@@ -123,7 +123,7 @@ func TestSpeechRoutesByModelAndPassesAudio(t *testing.T) {
 		t.Fatalf("upstream got %s %s %s", path, contentType, body)
 	}
 	tr := finishedTrace(t, h, r.header.Get(TraceHeader))
-	if tr.GetKind() != v1.TraceKind_TRACE_KIND_OTHER || tr.GetPath() != chat.OpenAISpeech || tr.GetRoute() != "voice" || tr.GetStatus() != http.StatusOK || tr.GetResponseBytes() != uint64(len(audio)) || tr.GetResponse() != "(13 bytes, not text)" {
+	if tr.GetKind() != v1.TraceKind_TRACE_KIND_SPEECH || tr.GetPath() != chat.OpenAISpeech || tr.GetRoute() != "voice" || tr.GetStatus() != http.StatusOK || tr.GetResponseBytes() != uint64(len(audio)) || tr.GetResponse() != `{"bytes":13,"format":"mp3"}` {
 		t.Fatalf("speech trace %v", tr)
 	}
 }
@@ -159,7 +159,7 @@ func TestTranscriptionRoutesByFormModel(t *testing.T) {
 		}
 	}
 	tr := finishedTrace(t, h, r.header.Get(TraceHeader))
-	if tr.GetKind() != v1.TraceKind_TRACE_KIND_OTHER || tr.GetRoute() != "stt" || tr.GetRequestBytes() != uint64(len(body)) || tr.GetResponse() != string(answer) || !strings.HasSuffix(tr.GetRequest(), "bytes, not text)") {
+	if tr.GetKind() != v1.TraceKind_TRACE_KIND_TRANSCRIPTION || tr.GetRoute() != "stt" || tr.GetRequestBytes() != uint64(len(body)) || tr.GetResponse() != string(answer) || !strings.HasSuffix(tr.GetRequest(), "bytes, not text)") {
 		t.Fatalf("transcription trace %v", tr)
 	}
 

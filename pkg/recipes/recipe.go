@@ -137,7 +137,7 @@ type Recipe interface {
 
 // Every recipe nebu ships
 func All() []Recipe {
-	return []Recipe{LlamaCpp{}, VLLM{}, SGLang{}, NeMo{}, SDCpp{}}
+	return []Recipe{LlamaCpp{}, VLLM{}, VLLMOmni{}, SGLang{}, NeMo{}, SDCpp{}}
 }
 
 // Expands a variable, omitting empty arguments.

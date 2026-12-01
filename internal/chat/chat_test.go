@@ -26,7 +26,7 @@ func TestAnthropicProvidedTools(t *testing.T) {
 	if s := req.Tools[0].Provided; s == nil || s.Kind != v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH || s.MaxUses != 8 || s.Country != "US" || strings.Join(s.Allowed, ",") != "a.example" {
 		t.Fatalf("search limits %v", s)
 	}
-	if f := req.Tools[1].Provided; f == nil || f.Kind != v1.ToolServerKind_TOOL_SERVER_KIND_FETCH || f.MaxChars != 400 || f.MaxUses != ProvidedUses {
+	if f := req.Tools[1].Provided; f == nil || f.Kind != v1.ToolServerKind_TOOL_SERVER_KIND_FETCH || f.MaxChars != 400 || f.MaxUses != 0 {
 		t.Fatalf("fetch limits %v", f)
 	}
 	if len(req.Sources) != 1 || req.Sources[0].Name != "tools" || req.Sources[0].Token != "tok" || strings.Join(req.Sources[0].Allowed, ",") != "echo" {

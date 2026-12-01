@@ -1,6 +1,7 @@
 package descriptor
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/nickheyer/nebu/pkg/archs"
@@ -258,6 +259,65 @@ func TestPerLayerKVHeadsAndRevision(t *testing.T) {
 	}
 	if Current(&v1.Descriptor{}) || Current(&v1.Descriptor{Metadata: map[string]string{RevisionKey: "1"}}) {
 		t.Fatal("an older descriptor is not current")
+	}
+}
+
+// The header of Inkling 2 Mini as its GGUF carries it: windows marked layer by layer, window head
+// widths of their own, and a loop over layers 6 to 17. The descriptor keeps all of it, and its
+// family sizes the cache llama.cpp allocates: 8 full caches and 40 windows
+func TestHeaderMarkedWindowsAndLoop(t *testing.T) {
+	b := builder(t)
+	const arch = "inkling2_loop"
+	raw := &v1.RawModel{FormatId: "gguf", Group: "Q8_0", Metadata: map[string]string{
+		"general.architecture":                     arch,
+		arch + ".block_count":                      "24",
+		arch + ".context_length":                   "1048576",
+		arch + ".embedding_length":                 "2304",
+		arch + ".attention.head_count":             "24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24,24",
+		arch + ".attention.head_count_kv":          "8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8",
+		arch + ".attention.key_length":             "128",
+		arch + ".attention.value_length":           "128",
+		arch + ".attention.key_length_swa":         "128",
+		arch + ".attention.value_length_swa":       "128",
+		arch + ".attention.sliding_window":         "1024",
+		arch + ".attention.sliding_window_pattern": "true,true,true,true,true,false,true,true,true,true,true,false,true,true,true,true,true,false,true,true,true,true,true,false",
+		arch + ".loop.start":                       "6",
+		arch + ".loop.end":                         "18",
+		arch + ".loop.count":                       "3",
+		arch + ".vocab_size":                       "201024",
+	}}
+	for il := 0; il < 24; il++ {
+		raw.Tensors = append(raw.Tensors, &v1.TensorInfo{Name: "blk." + strconv.Itoa(il) + ".attn_q.weight", Bytes: 64, Elements: 8})
+	}
+	d, err := b.Build(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := formats.ParamsOf(d.GetParams())
+	if d.GetFamily() != "default" || len(p.SlidingLayers) != 24 || !p.SlidingLayers[0] || p.SlidingLayers[5] || p.SlidingLayers[23] || p.SlidingPattern != 0 {
+		t.Fatalf("family %q, window marks %v, period %v", d.GetFamily(), p.SlidingLayers, p.SlidingPattern)
+	}
+	if p.SlidingWindow != 1024 || p.HeadDimSWA != 128 || p.LoopStart != 6 || p.LoopEnd != 18 || p.LoopCount != 3 || p.HeadsKV != 8 {
+		t.Fatalf("params %+v", p)
+	}
+	const ctx = 1048576
+	per, err := archs.CachePerToken(b.Family(d), p, archs.Run{Context: ctx, UBatch: 512, Sequences: 4, Unified: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := uint64(per*ctx*2), uint64(8*ctx*4096+40*4608*4096); got != want {
+		t.Fatalf("cache of %d bytes at f16, want %d", got, want)
+	}
+	// An explicit zero window is kept apart from a header that names none
+	raw.Metadata[arch+".attention.sliding_window"] = "0"
+	if d, err = b.Build(raw); err != nil || !formats.ParamsOf(d.GetParams()).NoSliding {
+		t.Fatalf("zero window: %v %v", d.GetParams(), err)
+	}
+	// A header that gives its windows a period keeps the period and marks no layer
+	raw.Metadata[arch+".attention.sliding_window_pattern"] = "6"
+	d, _ = b.Build(raw)
+	if p := formats.ParamsOf(d.GetParams()); p.SlidingPattern != 6 || p.SlidingLayers != nil {
+		t.Fatalf("period: %+v", p)
 	}
 }
 

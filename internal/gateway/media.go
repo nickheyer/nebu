@@ -39,10 +39,13 @@ const (
 	cancelWait = 2 * time.Minute
 	// How long a finished video stays retrievable
 	videoKeep = 24 * time.Hour
-	// Videos kept at most, the oldest finished ones evicted past it
-	videoLimit = 32
-	// Bytes of video output held in memory at most, the oldest finished ones evicted past it
-	videoBytes = 1 << 30
+	// The frame rate sd-server runs at when neither its launch nor a request names one
+	sdcppFPS = 16
+	// The launch param holding the frame rate of a request that names none
+	paramFPS = "fps"
+	// The generation modes a stable-diffusion.cpp server lists
+	modeImage = "img_gen"
+	modeVideo = "vid_gen"
 )
 
 // Media request with OpenAI fields and native sampler settings
@@ -75,11 +78,23 @@ type mediaRequest struct {
 	ControlStrength *float64        `json:"control_strength"`
 	EndImage        string          `json:"end_image"`
 	ControlFrames   []string        `json:"control_frames"`
+	// Pictures, videos and sound named without saying what each is for, each put where the model takes it
+	InputReference json.RawMessage `json:"input_reference"`
+	// Videos the model works from, each a video file or the list of its frames, and the sound it works from. A
+	// soundtrack named for a video stands in place of the video's own
+	RefVideos      []json.RawMessage `json:"ref_videos"`
+	RefAudios      []string          `json:"ref_audios"`
+	RefVideoAudios []string          `json:"ref_video_audios"`
+	// The files a form or input_reference named, and the videos and sound as the runtime takes them
+	references     []reference
+	refVideos      [][]string
+	refVideoAudios []string
+	refAudios      []string
 	// Video shape
 	Frames       int           `json:"frames"`
 	VideoFrames  int           `json:"video_frames"`
 	FPS          int           `json:"fps"`
-	Seconds      float64       `json:"seconds"`
+	Seconds      clipLength    `json:"seconds"`
 	HighNoise    *sampleParams `json:"high_noise"`
 	MoeBoundary  *float64      `json:"moe_boundary"`
 	VaceStrength *float64      `json:"vace_strength"`
@@ -97,6 +112,23 @@ type mediaRequest struct {
 	ResponseFormat    string `json:"response_format"`
 	// Native schema fields that override the fields above
 	SDCpp map[string]json.RawMessage `json:"sd_cpp"`
+}
+
+// A length in seconds, read from a number or from the text OpenAI's API writes one as
+type clipLength float64
+
+func (s *clipLength) UnmarshalJSON(raw []byte) error {
+	text := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if text == "" || text == "null" {
+		*s = 0
+		return nil
+	}
+	n, err := strconv.ParseFloat(text, 64)
+	if err != nil || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+		return fmt.Errorf("seconds must be a length in seconds, got %s", raw)
+	}
+	*s = clipLength(n)
+	return nil
 }
 
 // Sampler settings for one stage, including the high-noise stage
@@ -147,7 +179,7 @@ func parseForm(contentType string, body []byte) (*form, error) {
 		if err != nil {
 			return nil, err
 		}
-		data, err := io.ReadAll(io.LimitReader(part, maxBody))
+		data, err := io.ReadAll(part)
 		part.Close()
 		if err != nil {
 			return nil, err
@@ -221,11 +253,26 @@ func parseMedia(f *form, body []byte) (*mediaRequest, error) {
 		if masks := f.files["mask"]; len(masks) > 0 {
 			req.MaskImage = base64.StdEncoding.EncodeToString(masks[0])
 		}
+		for _, p := range f.parts {
+			if !p.file || p.name != "input_reference" {
+				continue
+			}
+			kind, err := kindOf(p.header.Get("Content-Type"), p.data)
+			if err != nil {
+				return nil, bad("input_reference %s is %v", p.header.Get("Content-Disposition"), err)
+			}
+			req.references = append(req.references, reference{kind: kind, data: p.data})
+		}
 		return req, nil
 	}
 	if err := json.Unmarshal(body, req); err != nil {
 		return nil, bad("%v", err)
 	}
+	refs, err := readReferences(req.InputReference)
+	if err != nil {
+		return nil, err
+	}
+	req.references = refs
 	if len(req.Image) > 0 {
 		var one string
 		var many []string
@@ -252,8 +299,8 @@ func (m *mediaRequest) shape() (int, int, error) {
 		}
 		w, h = pw, ph
 	}
-	if w < 0 || h < 0 || w%16 != 0 || h%16 != 0 {
-		return 0, 0, bad("width and height must be multiples of 16, got %dx%d", w, h)
+	if w < 0 || h < 0 {
+		return 0, 0, bad("width and height cannot be negative, got %dx%d", w, h)
 	}
 	return w, h, nil
 }
@@ -339,10 +386,7 @@ func (m *mediaRequest) imageJob() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	job := map[string]any{"prompt": m.Prompt, "negative_prompt": m.NegativePrompt}
-	if w > 0 && h > 0 {
-		job["width"], job["height"] = w, h
-	}
+	job := m.job(w, h)
 	if m.N > 0 {
 		job["batch_count"] = m.N
 	}
@@ -371,28 +415,41 @@ func (m *mediaRequest) imageJob() (map[string]any, error) {
 	return job, nil
 }
 
-// Calculates frames from a count or duration and FPS, rounded up to 4n+1
-func (m *mediaRequest) frames() (int, int) {
+// Calculates frames from a count, or from a duration at the request's frame rate or, when it names none, the rate the
+// runtime plays at. The count goes as asked, the runtime fitting it to what its model takes, and a request naming
+// neither a count nor a duration asks for no frame count
+func (m *mediaRequest) frames(rate int) (int, int) {
 	fps := m.FPS
 	frames := m.Frames
 	if frames == 0 {
 		frames = m.VideoFrames
 	}
 	if frames == 0 && m.Seconds > 0 {
-		rate := fps
-		if rate == 0 {
-			rate = 16
+		if fps > 0 {
+			rate = fps
 		}
-		frames = int(math.Round(m.Seconds * float64(rate)))
-	}
-	if frames > 1 {
-		frames = ((frames-2)/4+1)*4 + 1
+		frames = int(math.Round(float64(m.Seconds) * float64(rate)))
 	}
 	return frames, fps
 }
 
-// Builds the native video job body
-func (m *mediaRequest) videoJob() (map[string]any, error) {
+// The job a prompt opens, with only the settings the request names: one it leaves out stays what the runtime's launch set
+func (m *mediaRequest) job(w, h int) map[string]any {
+	job := map[string]any{"prompt": m.Prompt}
+	if m.NegativePrompt != "" {
+		job["negative_prompt"] = m.NegativePrompt
+	}
+	if w > 0 {
+		job["width"] = w
+	}
+	if h > 0 {
+		job["height"] = h
+	}
+	return job
+}
+
+// Builds the native video job body, a duration counted in frames at rate when the request names no frame rate
+func (m *mediaRequest) videoJob(rate int) (map[string]any, error) {
 	if strings.TrimSpace(m.Prompt) == "" {
 		return nil, bad("prompt is required")
 	}
@@ -400,11 +457,8 @@ func (m *mediaRequest) videoJob() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	job := map[string]any{"prompt": m.Prompt, "negative_prompt": m.NegativePrompt}
-	if w > 0 && h > 0 {
-		job["width"], job["height"] = w, h
-	}
-	frames, fps := m.frames()
+	job := m.job(w, h)
+	frames, fps := m.frames(rate)
 	if frames > 0 {
 		job["video_frames"] = frames
 	}
@@ -417,6 +471,18 @@ func (m *mediaRequest) videoJob() (map[string]any, error) {
 	}
 	if len(m.ControlFrames) > 0 {
 		job["control_frames"] = m.ControlFrames
+	}
+	if len(m.RefImages) > 0 {
+		job["ref_images"] = m.RefImages
+	}
+	if len(m.refVideos) > 0 {
+		job["ref_videos"] = m.refVideos
+	}
+	if len(m.refVideoAudios) > 0 {
+		job["ref_video_audios"] = m.refVideoAudios
+	}
+	if len(m.refAudios) > 0 {
+		job["ref_audios"] = m.refAudios
 	}
 	if m.MoeBoundary != nil {
 		job["moe_boundary"] = *m.MoeBoundary
@@ -490,7 +556,7 @@ func (g *Gateway) native(ctx context.Context, method string, ep datalayer.Endpoi
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, raw, err
 }
 
@@ -510,7 +576,7 @@ func (x *exchange) submit(ctx context.Context, path string, job map[string]any) 
 	if err := x.received(ctx, resp, ep); err != nil {
 		return nil, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -643,17 +709,31 @@ func (x *exchange) media(ctx context.Context) {
 		x.fail(err)
 		return
 	}
-	modes := x.g.instances.Modes(x.dec.Endpoints[0].Labels()[datalayer.LabelInstance])
+	instance := x.dec.Endpoints[0].Labels()[datalayer.LabelInstance]
+	modes := x.g.instances.Modes(instance)
 	if x.kind == chat.Video {
-		if !slices.Contains(modes, "vid_gen") {
+		if !slices.Contains(modes, modeVideo) {
 			x.refuse(chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: "model " + x.model + " generates images, not video: send it to " + chat.OpenAIImages})
+			return
+		}
+		takes := x.g.instances.Inputs(instance, modeVideo)
+		if err := req.place(req.references, takes, true, x.model); err != nil {
+			x.fail(err)
+			return
+		}
+		if err := req.readClips(ctx, takes); err != nil {
+			x.fail(err)
 			return
 		}
 		x.startVideo(ctx, req)
 		return
 	}
-	if !slices.Contains(modes, "img_gen") {
+	if !slices.Contains(modes, modeImage) {
 		x.refuse(chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: "model " + x.model + " generates video, not images: send it to " + chat.OpenAIVideos})
+		return
+	}
+	if err := req.place(req.references, x.g.instances.Inputs(instance, modeImage), false, x.model); err != nil {
+		x.fail(err)
 		return
 	}
 	x.image(ctx, req)
@@ -804,7 +884,7 @@ func (v *video) object() map[string]any {
 	return out
 }
 
-// Videos by id, the oldest finished ones evicted past the count and byte bounds
+// Videos by id, each kept until it is deleted or a day old
 type videoStore struct {
 	mu   sync.Mutex
 	byID map[string]*video
@@ -851,32 +931,15 @@ func (s *videoStore) list(viewer Viewer) []*video {
 	return out
 }
 
-// Evicts expired videos, then the oldest finished videos above the count or byte limit
+// Evicts the finished videos kept past their day
 func (s *videoStore) pruneLocked() {
-	var finished []*video
-	held := 0
 	for id, v := range s.byID {
 		v.mu.Lock()
-		done := v.status == "completed" || v.status == "failed"
-		old := done && time.Since(v.created) > videoKeep
-		size := len(v.data)
+		old := (v.status == "completed" || v.status == "failed") && time.Since(v.created) > videoKeep
 		v.mu.Unlock()
 		if old {
 			delete(s.byID, id)
-			continue
 		}
-		held += size
-		if done {
-			finished = append(finished, v)
-		}
-	}
-	sort.Slice(finished, func(i, j int) bool { return finished[i].created.Before(finished[j].created) })
-	for (len(s.byID) > videoLimit || held > videoBytes) && len(finished) > 0 {
-		delete(s.byID, finished[0].id)
-		finished[0].mu.Lock()
-		held -= len(finished[0].data)
-		finished[0].mu.Unlock()
-		finished = finished[1:]
 	}
 }
 
@@ -894,7 +957,8 @@ func videoMime(format string) string {
 
 // Starts a video job, answers it as accepted and follows it in the background, the request ending with the job
 func (x *exchange) startVideo(ctx context.Context, req *mediaRequest) {
-	job, err := req.videoJob()
+	rate := x.frameRate()
+	job, err := req.videoJob(rate)
 	if err != nil {
 		x.fail(err)
 		return
@@ -910,7 +974,7 @@ func (x *exchange) startVideo(ctx context.Context, req *mediaRequest) {
 		return
 	}
 	width, height, _ := req.shape()
-	frames, fps := req.frames()
+	frames, fps := req.frames(rate)
 	format := firstOf(req.OutputFormat, "webm")
 	trace := x.t.GetId()
 	if x.modes.ghost {
@@ -921,6 +985,16 @@ func (x *exchange) startVideo(ctx context.Context, req *mediaRequest) {
 	x.detached = true
 	chat.WriteJSON(x.w, http.StatusAccepted, v.object())
 	go x.followVideo(jctx, cancel, v, accepted.ID)
+}
+
+// The frame rate the endpoint taking the request plays at when the request names none: the one its launch set, or
+// sd-server's own
+func (x *exchange) frameRate() int {
+	set := x.g.instances.Param(x.dec.Endpoints[0].Labels()[datalayer.LabelInstance], paramFPS)
+	if rate, err := strconv.Atoi(set); err == nil && rate > 0 {
+		return rate
+	}
+	return sdcppFPS
 }
 
 // Tracks a video job and keeps its output, completing the request and its trace once it ends
@@ -959,7 +1033,11 @@ func (x *exchange) followVideo(ctx context.Context, cancel context.CancelFunc, v
 		FrameCount   int    `json:"frame_count"`
 		B64JSON      string `json:"b64_json"`
 	}
-	if err := json.Unmarshal(done.Result, &result); err != nil || result.B64JSON == "" {
+	if err := json.Unmarshal(done.Result, &result); err != nil {
+		fail(chat.CodeUpstream, "the runtime finished the job with a result that could not be read: "+err.Error())
+		return
+	}
+	if result.B64JSON == "" {
 		fail(chat.CodeUpstream, "the runtime finished the job without a video")
 		return
 	}
@@ -1050,7 +1128,7 @@ func Capabilities(ctx context.Context, client *http.Client, endpoint string) ([]
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}

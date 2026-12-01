@@ -170,7 +170,7 @@ func (m *Manager) Claim(ctx context.Context, slotID string, run *v1.RunRequest) 
 	return req, nil
 }
 
-// Follows the slot's formation, its state becoming the slot's and its end emptying or failing the slot
+// Follows the slot's formation, its state becoming the slot's, a stop by request leaving the slot stopped with its request and a failure failing it
 func (m *Manager) OnFormation(f *v1.Formation) {
 	if f.GetSlotId() == "" {
 		return
@@ -217,7 +217,7 @@ func (m *Manager) OnFormation(f *v1.Formation) {
 			case f.GetDesiredRunning():
 				sl.State = v1.SlotState_SLOT_STATE_STARTING
 			default:
-				sl.State, sl.Error, sl.TaskId, sl.Request, sl.DesiredRunning = v1.SlotState_SLOT_STATE_EMPTY, "", "", nil, false
+				sl.State, sl.Error, sl.DesiredRunning = stoppedState(sl), "", false
 			}
 		})
 	}

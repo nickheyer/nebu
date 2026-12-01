@@ -31,6 +31,7 @@ const (
 	SlotProjector         = "projector"
 	SlotDraft             = "draft"
 	SlotCodec             = "codec"
+	SlotPart              = "part"
 	SlotSpeaker           = "speaker"
 	SlotPreprocessor      = "preprocessor"
 	SlotDetector          = "detector"
@@ -68,6 +69,7 @@ var slotLabels = []struct{ id, label string }{
 	{SlotProjector, "projector"},
 	{SlotDraft, "draft model"},
 	{SlotCodec, "codec"},
+	{SlotPart, "part"},
 	{SlotSpeaker, "speaker"},
 	{SlotPreprocessor, "preprocessor"},
 	{SlotDetector, "detector"},

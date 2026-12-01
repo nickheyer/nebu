@@ -11,6 +11,7 @@ import (
 
 	"github.com/nickheyer/nebu/internal/auth"
 	"github.com/nickheyer/nebu/internal/chat"
+	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/pkg/bodyparse"
 	"github.com/nickheyer/nebu/pkg/datalayer"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -31,6 +32,10 @@ type identity struct {
 	key bool
 	// The owner provider credentials are kept under as the auth layer or the forwarding member named it, empty when neither did
 	credentials string
+	// The account whose voices the caller speaks with, as the daemon's API knows it
+	account db.ChatOwner
+	// Whether the caller may share a voice with every account
+	share bool
 }
 
 // The owner provider credentials are kept under, the shared one for a gateway key, an in process caller and auth.disabled,
@@ -61,6 +66,14 @@ type exchange struct {
 	doc bodyparse.Document
 	// The multipart form of an image edit, parsed once on arrival
 	form *form
+	// The body a speech request arrived as, when the voice it names was written into it since, that voice's name and
+	// clip, and a voice it named that neither nebu nor the runtime holds
+	arrived   []byte
+	voice     string
+	voiceClip string
+	unheld    string
+	// Whether the request spoke in the voice held for its caller, or made it
+	held bool
 	// What the director was handed, its body following every stage's mutation
 	in *requestcontrol.Inbound
 	// The client's model name and the route of that name, nil when no route has it

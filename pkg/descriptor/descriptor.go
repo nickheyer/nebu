@@ -13,6 +13,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/formats/diffusion"
 	"github.com/nickheyer/nebu/pkg/precision"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/text"
 )
 
@@ -20,7 +21,7 @@ import (
 const RevisionKey = "nebu.descriptor_revision"
 
 // Builder revision, raised whenever a descriptor from an older builder lacks what planning reads
-const Revision = "2"
+const Revision = "4"
 
 // Whether the current builder revision made the descriptor
 func Current(d *v1.Descriptor) bool { return d.GetMetadata()[RevisionKey] == Revision }
@@ -105,9 +106,17 @@ func (b *Builder) Build(raw *v1.RawModel) (*v1.Descriptor, error) {
 	return d, nil
 }
 
-// Classifies denoisers, standalone components, and language models. Language models used as text
-// encoders retain their language kind.
+// Classifies denoisers, standalone components, speech models, and language models. Language models used as text
+// encoders retain their language kind. A checkpoint whose config says it answers in audio is a speech model whatever
+// its tensors are, since it is a language model's layers that write its audio tokens, and an audio codec is a
+// component of one. A language model with an audio tower listens and stays a language model
 func kindOf(d *v1.Descriptor) v1.ModelKind {
+	switch meta := d.GetMetadata(); {
+	case meta[speech.KeyCodec] != "":
+		return v1.ModelKind_MODEL_KIND_COMPONENT
+	case speech.FamilyOf(meta) != "":
+		return v1.ModelKind_MODEL_KIND_SPEECH
+	}
 	var denoiser, part, language bool
 	for _, g := range d.GetGroups() {
 		switch g.GetKind() {

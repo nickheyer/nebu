@@ -368,6 +368,12 @@ enum TraceKind {
   TRACE_KIND_OTHER = 5;
   TRACE_KIND_IMAGE = 6;
   TRACE_KIND_VIDEO = 7;
+  // Text spoken as audio
+  TRACE_KIND_SPEECH = 8;
+  // Audio written out as text
+  TRACE_KIND_TRANSCRIPTION = 9;
+  // A spoken conversation, whose turns are traces of their own under its request id
+  TRACE_KIND_REALTIME = 10;
 }
 
 // Gateway request trace.

@@ -18,6 +18,7 @@ import { SourceService } from '#lib/proto/nebu/v1/source_pb.js';
 import { StoreService } from '#lib/proto/nebu/v1/store_pb.js';
 import { TaskService } from '#lib/proto/nebu/v1/task_pb.js';
 import { ToolService } from '#lib/proto/nebu/v1/tools_pb.js';
+import { VoiceService } from '#lib/proto/nebu/v1/voice_pb.js';
 
 const expired = new Set<() => void>();
 
@@ -56,7 +57,8 @@ export const rpc = {
 	sources: createClient(SourceService, transport),
 	store: createClient(StoreService, transport),
 	tasks: createClient(TaskService, transport),
-	tools: createClient(ToolService, transport)
+	tools: createClient(ToolService, transport),
+	voices: createClient(VoiceService, transport)
 };
 
 // The daemon's own message for a failed call, or the error's text

@@ -36,6 +36,7 @@ import (
 	"github.com/nickheyer/nebu/internal/sso"
 	"github.com/nickheyer/nebu/internal/tasks"
 	"github.com/nickheyer/nebu/internal/tools"
+	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/archs"
 	"github.com/nickheyer/nebu/pkg/build"
 	"github.com/nickheyer/nebu/pkg/cache"
@@ -117,6 +118,8 @@ type Daemon struct {
 	Bots      *bots.Manager
 	// Saved web chat conversations
 	Chats *chats.Manager
+	// Voices, each account's own and the ones shared with everyone
+	Voices *voices.Manager
 	// Browser sessions, nil when auth.disabled is set
 	Sessions *auth.Sessions
 	// Local accounts, nil when single sign-on replaces them or auth is off
@@ -222,7 +225,15 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	if d.DB, err = db.Open(filepath.Join(cfg.GetDataDir(), "nebu.db")); err != nil {
 		return nil, err
 	}
-	blobStore.Refs = func() ([]string, error) { return d.DB.ChatFileDigests(context.Background()) }
+	// What the content store keeps through a sweep beside the models: every chat's files and every voice's clip
+	blobStore.Refs = func() ([]string, error) {
+		files, err := d.DB.ChatFileDigests(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		clips, err := d.DB.VoiceDigests(context.Background())
+		return append(files, clips...), err
+	}
 	if d.DB.Upgraded != "" {
 		log.Warn("a database from before the atlas migrations was upgraded in place", "upgrade", d.DB.Upgraded)
 	}
@@ -298,6 +309,13 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 		list, err := d.Installs.List(context.Background(), runtimeID)
 		return err == nil && len(list) > 0
 	}
+	// A plan is sized by the tool of the install its launch runs, the runtime's newest when it names none
+	d.Inspector.Install = func(ctx context.Context, runtimeID, installID string) (*v1.Install, error) {
+		if installID != "" {
+			return d.Installs.Get(ctx, installID)
+		}
+		return d.Installs.Default(ctx, runtimeID)
+	}
 	if err = d.openAuth(d.DB); err != nil {
 		return nil, err
 	}
@@ -351,9 +369,12 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	if err = d.openMesh(context.Background(), rts, calibration, bus); err != nil {
 		return nil, err
 	}
+	// Voices are kept before the gateway opens, which speaks with them, and made through it once it has
+	d.Voices = &voices.Manager{DB: d.DB, Blobs: blobStore, Log: log, Decode: voices.FFmpeg(), Defaults: func() *v1.VoiceDefaults { return d.Settings.Effective().GetVoice() }}
 	if err = d.openGateway(rts, bus); err != nil {
 		return nil, err
 	}
+	d.Voices.Speech = &voices.Gateway{Client: d.Gateway.Client("voices"), Base: d.Gateway.LocalBase()}
 	d.Pools.SetIndexer(d.Gateway.Index())
 	// Load bots now and connect enabled bots when serving starts
 	d.Bots = bots.New(base, d.DB, d.Gateway, d.Pools, bus, log, cfg.GetDiscord().GetFfmpeg())
@@ -502,6 +523,20 @@ func quotasOf(qs map[string]*v1.Quota) map[string]flowcontrol.Quota {
 func (d *Daemon) openGateway(rts *runtimes.Registry, bus *events.Bus) error {
 	gw := d.Config.GetGateway()
 	fc := gw.GetFlowControl()
+	realtime := gateway.RealtimeLimits{MaxSessions: int(gw.GetRealtime().GetMaxSessions())}
+	for name, into := range map[string]struct {
+		text string
+		to   *time.Duration
+	}{"max_session": {gw.GetRealtime().GetMaxSession(), &realtime.MaxSession}, "max_buffer": {gw.GetRealtime().GetMaxBuffer(), &realtime.MaxBuffer}, "idle": {gw.GetRealtime().GetIdle(), &realtime.Idle}} {
+		if into.text == "" {
+			continue
+		}
+		d, err := time.ParseDuration(into.text)
+		if err != nil || d <= 0 {
+			return fmt.Errorf("gateway.realtime.%s %q must be a positive duration such as 10m", name, into.text)
+		}
+		*into.to = d
+	}
 	retention, err := time.ParseDuration(gw.GetTraceRetention())
 	if err != nil || retention <= 0 {
 		return fmt.Errorf("gateway.trace_retention %q must be a positive duration such as 168h", gw.GetTraceRetention())
@@ -529,10 +564,14 @@ func (d *Daemon) openGateway(rts *runtimes.Registry, bus *events.Bus) error {
 		Instances:   d.Instances,
 		Credentials: d.Credentials,
 		Adapters:    storeAdapters{d.Store},
-		Metrics:     d.Metrics,
-		Telemetry:   d.Telemetry,
-		Health:      d.Health,
-		Logger:      d.Log,
+		Voices:      d.Voices,
+		VoiceDefaults: func() *v1.VoiceDefaults {
+			return d.Settings.Effective().GetVoice()
+		},
+		Metrics:   d.Metrics,
+		Telemetry: d.Telemetry,
+		Health:    d.Health,
+		Logger:    d.Log,
 		Config: gateway.Config{
 			Keys:         gw.GetApiKeys(),
 			Origins:      gw.GetCorsOrigins(),
@@ -549,6 +588,7 @@ func (d *Daemon) openGateway(rts *runtimes.Registry, bus *events.Bus) error {
 			Retry:          gateway.Retry{Shed: retryShed, Unavailable: retryUnavailable},
 			TraceRetention: retention,
 			TraceRing:      int(gw.GetTraceRing()),
+			Realtime:       realtime,
 			Version:        Version,
 			Interval:       gatewayInterval,
 			SchedulerCert:  d.Config.GetTls().GetCertFile(),
@@ -591,6 +631,7 @@ func (d *Daemon) openHandlers(fmts *formats.Registry, rts *runtimes.Registry, re
 		Gateway:   d.Gateway,
 		Bots:      d.Bots,
 		Chats:     d.Chats,
+		Voices:    d.Voices,
 		// The gateway shares the API listener unless config gives it one
 		GatewayShared: d.Config.GetGateway().GetListen() == "",
 		Events:        bus,
@@ -610,7 +651,7 @@ func (d *Daemon) openHandlers(fmts *formats.Registry, rts *runtimes.Registry, re
 		CacheDir:      d.Formations.CacheDir,
 		Tools:         d.Tools,
 	}
-	deps.MCP = mcpserver.Handler(mcpserver.Deps{Host: d.Host, Doctor: d.Doctor, Sources: d.Sources, Inspector: d.Inspector, Formats: fmts, Runtimes: rts, Store: d.Store, Puller: d.Puller, Tasks: d.Tasks, Installs: d.Installs, Instances: d.Instances, Slots: d.Slots, Pools: d.Pools, Gateway: d.Gateway, Mesh: d.Mesh, Formations: d.Formations, Perf: d.Perf, Guard: d.Guard, Credentials: d.Credentials, Tools: d.Tools, Events: bus, Version: Version, Log: d.Log})
+	deps.MCP = mcpserver.Handler(mcpserver.Deps{Host: d.Host, Doctor: d.Doctor, Sources: d.Sources, Inspector: d.Inspector, Formats: fmts, Runtimes: rts, Store: d.Store, Puller: d.Puller, Tasks: d.Tasks, Installs: d.Installs, Instances: d.Instances, Slots: d.Slots, Pools: d.Pools, Gateway: d.Gateway, Mesh: d.Mesh, Formations: d.Formations, Perf: d.Perf, Guard: d.Guard, Credentials: d.Credentials, Tools: d.Tools, Voices: d.Voices, Events: bus, Version: Version, Log: d.Log})
 	var err error
 	if d.handler, err = rpc.NewHandler(deps); err != nil {
 		return err

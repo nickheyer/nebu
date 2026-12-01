@@ -115,6 +115,10 @@ message MemoryPlan {
   uint64 reserve_bytes = 14;
   // The model runs where its provider serves it, so the plan places nothing on this host and fits any
   bool remote = 15;
+  // Whether cache_bytes and overhead_bytes are what the runtime's own tool sizes for the launch, read from the model's header without loading it, instead of the planner's formulas
+  bool projected = 16;
+  // Device memory within overhead_bytes that requests take while they run and a launch does not hold once loaded. What a launch measures at readiness is compared with the plan less this
+  uint64 serving_bytes = 17;
 }
 
 // Learned correction for one runtime and architecture
@@ -145,6 +149,8 @@ message EstimateRequest {
   bool free = 8;
   // The params are every param of the plan, the slot's left out instead of laid under them
   bool exact = 9;
+  // The install the launch runs, the slot's or else the runtime's newest when empty
+  string install_id = 10;
 }
 
 // Resolved blueprint dependency.
@@ -171,7 +177,7 @@ message Part {
   repeated string paths = 12;
   uint64 size_bytes = 13;
   string error = 14;
-  // Pipeline subfolder for a bundled component.
+  // Pipeline subfolder for a bundled component, or the directory a speech checkpoint loads this part from.
   string subfolder = 15;
 }
 
@@ -181,6 +187,8 @@ message ParamState {
   double min = 2;
   double max = 3;
   double step = 4;
+  // Why the parameter takes no value under the current settings, empty while it takes one
+  string locked = 5;
 }
 
 // Plan, descriptor, and slider spans for the requested inputs

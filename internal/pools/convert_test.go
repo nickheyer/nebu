@@ -49,6 +49,7 @@ func TestRuntimeNamesMatchScrapeTable(t *testing.T) {
 	}{
 		{runtimes.LlamaCpp{}, true, false},
 		{runtimes.VLLM{}, true, false},
+		{runtimes.VLLMOmni{}, true, false},
 		{runtimes.SGLang{}, true, false},
 		{runtimes.NeMo{}, true, false},
 		{runtimes.SDCpp{}, false, true},

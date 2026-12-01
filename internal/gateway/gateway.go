@@ -16,6 +16,7 @@ import (
 	"github.com/nickheyer/nebu/internal/gateway/jinja"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/internal/tools"
+	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/cache"
 	"github.com/nickheyer/nebu/pkg/chattemplate"
 	"github.com/nickheyer/nebu/pkg/datalayer"
@@ -74,6 +75,11 @@ type Instances interface {
 	StripsBillingHeader(instanceID string) bool
 	// The generation modes a media instance serves, img_gen and vid_gen
 	Modes(instanceID string) []string
+	// What the instance's launch set a param to, empty for one left unset and for an instance this node does not run
+	Param(instanceID, name string) string
+	// What a request may give a media instance's model to work from in a mode, by sd-server's names such as init_image,
+	// ref_images and ref_videos, nil when the server said nothing of it
+	Inputs(instanceID, mode string) map[string]bool
 	Audio(instanceID string) (caps []string, chats bool)
 	// The reasoning effort levels the instance's model takes, lowest first, what its provider says of each, and the default its provider lists, none when it takes none
 	Efforts(instanceID string) (levels []string, about map[string]string, standard string)
@@ -153,6 +159,21 @@ type Config struct {
 	Chain []byte
 	// The PEM certificate file out of process schedulers are trusted by, the system roots alone when empty
 	SchedulerCert string
+	// Limits on spoken conversations, each its default when zero
+	Realtime RealtimeLimits
+}
+
+// What bounds spoken conversations over the realtime path. Each is a bound the configuration set: one left at zero
+// binds nothing
+type RealtimeLimits struct {
+	// The longest one may run
+	MaxSession time.Duration
+	// How many are held at once
+	MaxSessions int
+	// Audio one may send before a turn takes it
+	MaxBuffer time.Duration
+	// How long one may sit with no audio and no event
+	Idle time.Duration
 }
 
 // What a gateway is built over
@@ -173,13 +194,17 @@ type Deps struct {
 	// The credentials provider sources are reached with, nil when no provider is served
 	Credentials Credentials
 	// The model store's adapters, nil when no store backs the gateway
-	Adapters  Adapters
-	Metrics   *metrics.Registry
-	Telemetry *telemetry.Provider
-	Health    *health.Registry
-	Logger    *slog.Logger
-	Config    Config
-	Clock     Clock
+	Adapters Adapters
+	// The voices callers speak with, nil when none are kept
+	Voices *voices.Manager
+	// The routes and the voice a request naming none falls back to, nil for none
+	VoiceDefaults func() *v1.VoiceDefaults
+	Metrics       *metrics.Registry
+	Telemetry     *telemetry.Provider
+	Health        *health.Registry
+	Logger        *slog.Logger
+	Config        Config
+	Clock         Clock
 	// Opens upstream connections, imported endpoints reached through the mesh when set
 	Dial Dialer
 	// The metrics source, asked for samples while a decision is pending or a request is in flight
@@ -208,6 +233,8 @@ type Gateway struct {
 	instances Instances
 	creds     Credentials
 	adapters  Adapters
+	voices    *voices.Manager
+	defaults  func() *v1.VoiceDefaults
 	metrics   *metrics.Registry
 	tracer    trace.Tracer
 	health    *health.Registry
@@ -249,7 +276,12 @@ type Gateway struct {
 	dispatched sync.Map
 	outcomes   sync.Map
 	videos     *videoStore
-	jobs       *forwardedJobs
+	// The voices kept for callers that named none
+	holds *holds
+	// Spoken conversations open now, their count and each by its id
+	sessions      atomic.Int64
+	conversations sync.Map
+	jobs          *forwardedJobs
 	// One plugin of each handoff type, the relay calling the one a scheduler profile or runtime names
 	handoffs map[string]requestcontrol.Handoff
 	rounds   *roundStore
@@ -303,6 +335,9 @@ func New(deps Deps) (*Gateway, error) {
 		creds:      deps.Credentials,
 		learned:    deps.Cache,
 		adapters:   deps.Adapters,
+		voices:     deps.Voices,
+		defaults:   deps.VoiceDefaults,
+		holds:      newHolds(clock.Now),
 		metrics:    deps.Metrics,
 		tracer:     deps.Telemetry.Tracer("github.com/nickheyer/nebu/internal/gateway"),
 		health:     deps.Health,
@@ -372,6 +407,7 @@ const (
 // Keeps schedulers, the prefix index, metrics, health and traces current until ctx ends, then stops flow control
 func (g *Gateway) Run(ctx context.Context) {
 	g.manager.SetSchedulerDeps(ctx, g)
+	defer g.closeConversations()
 	defer g.index.Close()
 	defer g.flow.Close()
 	defer g.conns.close()

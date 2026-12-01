@@ -77,6 +77,10 @@ type Config struct {
 	Records int
 	// A real tokenizer in place of the hashed one, encoding text prompts and spelling answer token ids
 	Tokenizer Tokenizer
+	// Emulated cost of each second of audio the speech endpoint answers, zero answering at once
+	SpeechPerSecond time.Duration
+	// What the transcription endpoint hears in a recording whose request carries no prompt, default stub transcript
+	Transcript string
 }
 
 // Encodes text to ids and decodes ids back, for a stub that speaks a model's own token ids
@@ -114,6 +118,9 @@ func (c Config) withDefaults() (Config, error) {
 	if c.DefaultMaxTokens == 0 {
 		c.DefaultMaxTokens = 16
 	}
+	if c.Transcript == "" {
+		c.Transcript = defaultTranscript
+	}
 	switch c.Names {
 	case NamesVLLM, NamesSGLang, NamesLlamaCpp:
 	default:
@@ -131,7 +138,7 @@ func (c Config) withDefaults() (Config, error) {
 	if c.MaxNumSeqs < 0 || c.NumGPUBlocks < 0 || c.BlockSize < 0 || c.MaxLoras < 0 || c.DefaultMaxTokens < 0 || c.Records < 0 {
 		return c, errors.New("stub: sizes and counts must not be negative")
 	}
-	if c.LoraLoadDelay < 0 || c.LoadTime < 0 || c.BaseLatency < 0 || c.PrefillPerToken < 0 || c.DecodePerToken < 0 {
+	if c.LoraLoadDelay < 0 || c.LoadTime < 0 || c.BaseLatency < 0 || c.PrefillPerToken < 0 || c.DecodePerToken < 0 || c.SpeechPerSecond < 0 {
 		return c, errors.New("stub: durations must not be negative")
 	}
 	if !(c.Contention >= 0) || math.IsInf(c.Contention, 0) {
@@ -160,6 +167,8 @@ type Stub struct {
 	mux     *http.ServeMux
 	created int64
 	counter atomic.Uint64
+	// The speech and transcription requests answered
+	audio audioCalls
 }
 
 // Validates the settings and starts the scheduler loop
@@ -170,8 +179,13 @@ func New(cfg Config) (*Stub, error) {
 	}
 	now := time.Now()
 	s := &Stub{cfg: cfg, eng: newEngine(cfg, now), mux: http.NewServeMux(), created: now.Unix()}
+	if s.audio.limit = cfg.Records; s.audio.limit == 0 {
+		s.audio.limit = audioCallsMax
+	}
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChat)
 	s.mux.HandleFunc("POST /v1/completions", s.handleCompletions)
+	s.mux.HandleFunc("POST /v1/audio/speech", s.handleSpeech)
+	s.mux.HandleFunc("POST /v1/audio/transcriptions", s.handleTranscription)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
 	s.mux.HandleFunc("POST /v1/load_lora_adapter", s.handleLoad)
 	s.mux.HandleFunc("POST /v1/unload_lora_adapter", s.handleUnload)

@@ -23,8 +23,6 @@ const (
 	anthropicMaxTokens = 4096
 	// Marks snippets the gateway sealed into encrypted_content
 	sealTag = "nebu\x00"
-	// Searches or fetches one request may run when the client sets no max_uses
-	ProvidedUses = 10
 )
 
 // The Anthropic Messages protocol
@@ -323,7 +321,7 @@ func providedBase(typ string) string {
 // The limits a server tool definition carries, read in the same pass as the tool
 func providedLimits(t antTool) (*Provided, error) {
 	opts := t.limits
-	limits := &Provided{MaxUses: ProvidedUses, Allowed: opts.Allowed, Blocked: opts.Blocked, Country: opts.Country}
+	limits := &Provided{Allowed: opts.Allowed, Blocked: opts.Blocked, Country: opts.Country}
 	if opts.MaxUses != nil {
 		if *opts.MaxUses < 1 {
 			return nil, bad("%s max_uses must be at least 1", t.Name)

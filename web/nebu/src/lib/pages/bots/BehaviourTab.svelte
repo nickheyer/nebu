@@ -15,7 +15,7 @@
 	import Switch from '#lib/ui/fields/Switch.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 	import ChannelTree from '#lib/pages/bots/ChannelTree.svelte';
-	import { activityTypes, commandRoles, fpsOptions, guildOptions, imageSizes, presenceStatuses, videoSizes } from '#lib/pages/bots/bots.js';
+	import { activityTypes, commandRoles, guildOptions, presenceStatuses, sizeError } from '#lib/pages/bots/bots.js';
 
 	let { spec = $bindable(), guilds, recommendedShards }: { spec: BotSpec; guilds: BotGuild[]; recommendedShards: number } = $props();
 
@@ -88,22 +88,23 @@
 				<Switch bind:checked={memory.includeNames} label="Author names" />
 			</FieldRow>
 		</FormSection>
+		<!-- A generation setting left empty is not sent, so the runtime's own applies -->
 		<FormSection title="Media">
 			<FieldRow>
-				<NumberField bind:value={media.videoFrames} min={0} max={32} label="Video frames" info="Frames of a video shown to the model" />
-				<BytesField bind:value={() => Number(media.maxUploadBytes), (n) => (media.maxUploadBytes = BigInt(Math.round(n)))} label="Largest attachment" />
+				<NumberField bind:value={media.videoFrames} min={0} label="Video frames" info="Frames of a video shown to the model" emptyZero unset="none, the video only named" />
+				<BytesField bind:value={() => Number(media.maxUploadBytes), (n) => (media.maxUploadBytes = BigInt(Math.round(n)))} label="Largest attachment" info="The largest file the bot posts, for a server that takes no more" emptyZero unset="no limit" />
 			</FieldRow>
 			<FieldRow>
-				<Select bind:value={() => media.imageSize || undefined, (v) => (media.imageSize = v ?? '')} options={imageSizes.map((s) => ({ value: s, label: s }))} label="Image size" unset="1024x1024" clearable />
-				<NumberField bind:value={media.imageSteps} min={0} max={100} label="Image steps" emptyZero />
+				<Text bind:value={media.imageSize} label="Image size" info="Width and height in pixels, as WIDTHxHEIGHT" unset="the runtime's" error={sizeError(media.imageSize)} />
+				<NumberField bind:value={media.imageSteps} min={0} label="Image steps" emptyZero unset="the runtime's" />
 			</FieldRow>
 			<FieldRow>
-				<NumberField bind:value={media.imageCount} min={1} max={4} label="Images" />
-				<Select bind:value={() => media.videoSize || undefined, (v) => (media.videoSize = v ?? '')} options={videoSizes.map((s) => ({ value: s, label: s }))} label="Video size" clearable />
+				<NumberField bind:value={media.imageCount} min={0} label="Images" info="Made per request" emptyZero unset="the runtime's" />
+				<Text bind:value={media.videoSize} label="Video size" info="Width and height in pixels, as WIDTHxHEIGHT" unset="the runtime's" error={sizeError(media.videoSize)} />
 			</FieldRow>
 			<FieldRow>
-				<NumberField bind:value={media.videoSeconds} min={0} max={30} label="Video length" unit="s" emptyZero />
-				<Select bind:value={() => media.videoFps || undefined, (v) => (media.videoFps = v ?? 0)} options={fpsOptions.map((f) => ({ value: f, label: String(f) }))} label="Video FPS" clearable />
+				<NumberField bind:value={media.videoSeconds} min={0} label="Video length" unit="s" fraction emptyZero unset="the runtime's" />
+				<NumberField bind:value={media.videoFps} min={0} label="Video FPS" emptyZero unset="the runtime's" />
 			</FieldRow>
 		</FormSection>
 		<FormSection title="Presence">

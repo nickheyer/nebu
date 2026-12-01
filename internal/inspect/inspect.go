@@ -45,6 +45,8 @@ type Constraint struct {
 	RuntimeID string
 	Params    map[string]string
 	Placement v1.Placement
+	// The install the slot's launches run, the runtime's default when empty
+	InstallID string
 }
 
 // Narrows a plan to a slot
@@ -70,8 +72,14 @@ type Inspector struct {
 	// Parameter values a runtime's plans start from, under the slot's and the request's own, nil when the daemon keeps none
 	Defaults func(runtimeID string) map[string]string
 	Log      *slog.Logger
+	// The install a launch runs, by id or else the runtime's default, nil when the daemon tracks none
+	Install func(ctx context.Context, runtimeID, installID string) (*v1.Install, error)
+	// Runs a runtime's tool to its end and returns its output, the process's own runner when nil
+	Run func(ctx context.Context, cmd *runtimes.Command) (string, error)
 	// Descriptors read from local files, keyed by path, size, and modification time
 	headers sync.Map
+	// What runtimes' own tools sized for the launches planned so far
+	projections projections
 }
 
 func (i *Inspector) installed(rt runtimes.Runtime) bool {
@@ -269,8 +277,17 @@ func (i *Inspector) Raw(ctx context.Context, src sources.Source, model *v1.Model
 	return raw, nil
 }
 
-// Builds the descriptor for one group
+// Builds the descriptor for one group, with what its repository's listing says of it beside what its own files do
 func (i *Inspector) Describe(ctx context.Context, src sources.Source, model *v1.Model, g *formats.Group) (*v1.Descriptor, error) {
+	d, err := i.own(ctx, src, model, g)
+	if err != nil {
+		return nil, err
+	}
+	return i.placed(ctx, src, model, g, d), nil
+}
+
+// Builds the descriptor a group's own files give
+func (i *Inspector) own(ctx context.Context, src sources.Source, model *v1.Model, g *formats.Group) (*v1.Descriptor, error) {
 	raw, err := i.Raw(ctx, src, model, g)
 	if err != nil {
 		return nil, err
@@ -411,11 +428,16 @@ func shards(path string) []string {
 
 // Plans memory use as the runtime will run it, with what the plan leaves uncounted
 func (i *Inspector) Plan(ctx context.Context, rt runtimes.Runtime, d *v1.Descriptor, profile *v1.HostProfile, overrides map[string]string, free bool, placement v1.Placement, repo string, self *v1.StoredModel, companions []*v1.StoredModel) (*v1.MemoryPlan, string, error) {
-	return i.plan(ctx, rt, d, profile, overrides, free, placement, repo, self, companions, false)
+	return i.plan(ctx, rt, d, profile, overrides, free, placement, repo, self, companions, false, "")
+}
+
+// Plans memory use for a launch on one install, whose own tool sizes the plan when it carries one
+func (i *Inspector) PlanOn(ctx context.Context, rt runtimes.Runtime, installID string, d *v1.Descriptor, profile *v1.HostProfile, overrides map[string]string, free bool, placement v1.Placement, repo string, self *v1.StoredModel, companions []*v1.StoredModel) (*v1.MemoryPlan, string, error) {
+	return i.plan(ctx, rt, d, profile, overrides, free, placement, repo, self, companions, false, installID)
 }
 
 // Plans memory use, an unset context as the runtime will pick it or, to reach, as the largest that fits
-func (i *Inspector) plan(ctx context.Context, rt runtimes.Runtime, d *v1.Descriptor, profile *v1.HostProfile, overrides map[string]string, free bool, placement v1.Placement, repo string, self *v1.StoredModel, companions []*v1.StoredModel, reach bool) (*v1.MemoryPlan, string, error) {
+func (i *Inspector) plan(ctx context.Context, rt runtimes.Runtime, d *v1.Descriptor, profile *v1.HostProfile, overrides map[string]string, free bool, placement v1.Placement, repo string, self *v1.StoredModel, companions []*v1.StoredModel, reach bool, installID string) (*v1.MemoryPlan, string, error) {
 	in, err := i.input(ctx, rt, d, profile, overrides, free, placement, repo, self, companions)
 	if err != nil {
 		return nil, "", err
@@ -425,6 +447,7 @@ func (i *Inspector) plan(ctx context.Context, rt runtimes.Runtime, d *v1.Descrip
 	if err != nil {
 		return nil, "", err
 	}
+	in, plan = i.projected(ctx, rt, in, plan, self, installID)
 	return plan, rt.Policy().PlanWarning(in, plan), nil
 }
 
@@ -439,7 +462,8 @@ func (i *Inspector) Inspect(ctx context.Context, req *v1.InspectRequest) (*v1.In
 		return nil, err
 	}
 	profile := c.Profile
-	groups := selectGroups(i.Formats.Groups(model), req.GetGroups())
+	listed := i.Formats.Groups(model)
+	groups := selectGroups(listed, req.GetGroups())
 	// Use requested runtimes, the slot's runtime, or all compatible runtimes.
 	ids := req.GetRuntimeIds()
 	if len(ids) == 0 && c.RuntimeID != "" {
@@ -530,10 +554,11 @@ func (i *Inspector) Inspect(ctx context.Context, req *v1.InspectRequest) (*v1.In
 				overrides := withContext(runtimes.Merge(i.defaults(rt), layered), rt.Policy().ContextParam, n)
 				// Report fit against both available and total memory.
 				self := i.stored(req.GetSourceId(), req.GetRepo(), d.GetGroup())
-				plan, warning, err := i.plan(ctx, rt, d, profile, overrides, false, c.Placement, req.GetRepo(), self, companions, n == 0)
+				beside := withListedParts(companions, model, listed, groups[idx], d)
+				plan, warning, err := i.plan(ctx, rt, d, profile, overrides, false, c.Placement, req.GetRepo(), self, beside, n == 0, c.InstallID)
 				var now *v1.MemoryPlan
 				if err == nil {
-					now, _, err = i.plan(ctx, rt, d, profile, overrides, true, c.Placement, req.GetRepo(), self, companions, n == 0)
+					now, _, err = i.plan(ctx, rt, d, profile, overrides, true, c.Placement, req.GetRepo(), self, beside, n == 0, c.InstallID)
 				}
 				if err != nil {
 					warn("%s", planFailure(d, rt, err))
@@ -565,7 +590,7 @@ func (i *Inspector) remote(ctx context.Context, req *v1.EstimateRequest) (source
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	g, err := formats.FindGroup(i.Formats.Groups(model), req.GetGroup())
+	g, err := i.Group(ctx, src, model, req.GetGroup())
 	return src, model, g, err
 }
 
@@ -621,6 +646,10 @@ func (i *Inspector) Estimate(ctx context.Context, req *v1.EstimateRequest) (*v1.
 	if err != nil {
 		return nil, err
 	}
+	// A group asked of its source is sized with the parts its listing shows, a stored one with the ones stored beside it
+	if g != nil {
+		companions = withListedParts(companions, model, i.Formats.Groups(model), g, d)
+	}
 	in, err := i.input(ctx, rt, d, profile, overrides, req.GetFree(), c.Placement, req.GetRepo(), self, companions)
 	if err != nil {
 		return nil, err
@@ -629,6 +658,13 @@ func (i *Inspector) Estimate(ctx context.Context, req *v1.EstimateRequest) (*v1.
 	if err != nil {
 		return nil, err
 	}
+	// The slot's pinned install runs the launch unless the request names its own, carries every
+	// setting itself, or names a runtime other than the slot's, as a run into the slot resolves it
+	installID := req.GetInstallId()
+	if installID == "" && !req.GetExact() && c.RuntimeID == rt.ID() {
+		installID = c.InstallID
+	}
+	in, plan = i.projected(ctx, rt, in, plan, self, installID)
 	parts := rt.Policy().MissingParts(in, plan)
 	// Only parts the plan lacks are looked up at the source, which a stored group was not asked until here
 	if len(parts) > 0 && g == nil {

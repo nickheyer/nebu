@@ -238,9 +238,12 @@ func (e *env) basePoolSpec(ctx context.Context, id, file string) (*v1.PoolSpec, 
 	return nil, err
 }
 
+// What a pool may say its servers take in and give back
+var poolModalities = []string{"text", "image", "audio", "video", "embedding", "rerank", "speech", "transcription"}
+
 // Defines pool spec flags and returns a function setting the given ones on a spec
 func poolFlags(fs *flag.FlagSet) func(*v1.PoolSpec) error {
-	var ports, statics, selector multi
+	var ports, statics, selector, modalities multi
 	var concurrency u32
 	model := fs.String("model", "", "the base model every endpoint serves")
 	runtimeID := fs.String("runtime", "", "the runtime endpoints run")
@@ -252,8 +255,24 @@ func poolFlags(fs *flag.FlagSet) func(*v1.PoolSpec) error {
 	export := fs.Bool("export", false, "offer the pool to every member of the mesh")
 	fs.Var(&concurrency, "concurrency", "`count` of requests one endpoint runs at once when its runtime reports no capacity")
 	fs.Var(&selector, "selector", "label an endpoint carries to join as name=value, repeatable, replacing the current selector")
+	fs.Var(&modalities, "modality", "what servers nebu does not launch take in and give back: text, image, audio, video, embedding, rerank, speech, or transcription, repeatable, replacing the current list")
 	return func(spec *v1.PoolSpec) error {
 		set := given(fs)
+		if set["modality"] {
+			if spec.Inventory == nil {
+				spec.Inventory = &v1.RuntimeInventory{}
+			}
+			spec.Inventory.Modalities = nil
+			for _, m := range modalities {
+				m = strings.ToLower(strings.TrimSpace(m))
+				if !slices.Contains(poolModalities, m) {
+					return fmt.Errorf("modality %q is not one of %s", m, strings.Join(poolModalities, ", "))
+				}
+				if !slices.Contains(spec.Inventory.Modalities, m) {
+					spec.Inventory.Modalities = append(spec.Inventory.Modalities, m)
+				}
+			}
+		}
 		if set["model"] {
 			spec.Model = *model
 		}

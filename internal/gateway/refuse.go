@@ -19,8 +19,8 @@ import (
 	"github.com/nickheyer/nebu/pkg/transcode"
 )
 
-// Bytes a request body may hold, room for inline images without letting one request exhaust memory
-const maxBody = 64 << 20
+// Bytes of an answer the gateway turns down that are read past so its connection is reused, a longer one closing it
+const drainMost = 1 << 20
 
 // Status answered when a request crossed more gateways than the mesh allows
 const statusLoop = http.StatusLoopDetected
@@ -40,23 +40,17 @@ func bad(format string, args ...any) error {
 	return &chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: "bad request: " + fmt.Sprintf(format, args...)}
 }
 
-// Reads a bounded body as chunks of at most bodyparse.ChunkBytes, an oversized one failing with bodyparse.ErrTooLarge
+// Reads a body whole, whatever its size, as chunks of at most bodyparse.ChunkBytes
 func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
 	if r.Body == nil || r.Body == http.NoBody {
 		return nil, nil
 	}
-	chunks := bodyparse.NewReader(r.Body, maxBody)
+	chunks := bodyparse.NewReader(r.Body, 0)
 	var body []byte
-	if r.ContentLength > 0 && r.ContentLength <= maxBody {
-		body = make([]byte, 0, r.ContentLength)
-	}
 	for {
 		chunk, last, err := chunks.Next()
 		if errors.Is(err, io.EOF) {
 			break
-		}
-		if errors.Is(err, bodyparse.ErrTooLarge) {
-			return nil, fmt.Errorf("%w: request body is over %d bytes", bodyparse.ErrTooLarge, maxBody)
 		}
 		if err != nil {
 			return nil, bad("could not read request body: %v", err)
@@ -121,8 +115,6 @@ func (g *Gateway) refusal(err error, model string, route *v1.Route, pool datalay
 		return chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: "the request names no model and more than one is served"}
 	case errors.Is(err, requestcontrol.ErrInvalidHeader), errors.Is(err, bodyparse.ErrNotJSON):
 		return chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: err.Error()}
-	case errors.Is(err, bodyparse.ErrTooLarge):
-		return chat.Failure{Status: http.StatusRequestEntityTooLarge, Code: chat.CodeTooLarge, Message: err.Error()}
 	}
 	return upstreamFailure(model, err)
 }
@@ -152,9 +144,6 @@ func upstreamFailure(model string, err error) chat.Failure {
 func failureOf(err error) chat.Failure {
 	if f, ok := errors.AsType[*chat.Failure](err); ok {
 		return *f
-	}
-	if errors.Is(err, bodyparse.ErrTooLarge) {
-		return chat.Failure{Status: http.StatusRequestEntityTooLarge, Code: chat.CodeTooLarge, Message: err.Error()}
 	}
 	return chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: err.Error()}
 }

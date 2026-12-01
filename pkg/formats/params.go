@@ -25,10 +25,21 @@ type Params struct {
 	RopeDim           float64
 	SlidingWindow     float64
 	SlidingPattern    float64
+	// Whether the header sets its sliding window to zero, which turns the windows of its architecture off
+	NoSliding bool
+	// Key and value width of a head on a sliding window layer, the full attention widths when the header gives none
+	HeadDimSWA  float64
+	HeadDimVSWA float64
+	// The layers a loop runs again, from LoopStart up to LoopEnd, LoopCount passes in all, each pass keeping a cache of its own
+	LoopStart float64
+	LoopEnd   float64
+	LoopCount float64
 	// Elements of the word embedding, for headers that count no vocabulary
 	EmbeddingElements float64
 	// KV heads of each layer when the header counts them per layer, zero on a layer without attention
 	HeadsKVLayers []float64
+	// Whether each layer keeps a sliding window, when the header marks them layer by layer
+	SlidingLayers []bool
 }
 
 // Fills the parameters that follow from others, layersSeen being the layers counted among the tensors
@@ -74,15 +85,32 @@ func (p Params) Map() map[string]float64 {
 	put("rope_dim", p.RopeDim)
 	put("n_swa", p.SlidingWindow)
 	put("swa_pattern", p.SlidingPattern)
+	if p.NoSliding {
+		put("no_swa", 1)
+	}
+	put("head_dim_swa", p.HeadDimSWA)
+	put("head_dim_v_swa", p.HeadDimVSWA)
+	put("loop_start", p.LoopStart)
+	put("loop_end", p.LoopEnd)
+	put("loop_count", p.LoopCount)
 	put("n_head_kv_layers", float64(len(p.HeadsKVLayers)))
 	for il, n := range p.HeadsKVLayers {
 		put(headsKVKey+strconv.Itoa(il), n)
+	}
+	put("n_swa_layers", float64(len(p.SlidingLayers)))
+	for il, swa := range p.SlidingLayers {
+		if swa {
+			put(slidingKey+strconv.Itoa(il), 1)
+		}
 	}
 	return out
 }
 
 // Prefix of the per layer KV head counts in the map, one key per layer that has attention
 const headsKVKey = "n_head_kv."
+
+// Prefix of the per layer sliding window marks in the map, one key per layer that keeps a window
+const slidingKey = "swa."
 
 // Reads the parameters back from the map a descriptor carries
 func ParamsOf(m map[string]float64) Params {
@@ -103,8 +131,32 @@ func ParamsOf(m map[string]float64) Params {
 		RopeDim:           m["rope_dim"],
 		SlidingWindow:     m["n_swa"],
 		SlidingPattern:    m["swa_pattern"],
+		NoSliding:         m["no_swa"] != 0,
+		HeadDimSWA:        m["head_dim_swa"],
+		HeadDimVSWA:       m["head_dim_v_swa"],
+		LoopStart:         m["loop_start"],
+		LoopEnd:           m["loop_end"],
+		LoopCount:         m["loop_count"],
 		HeadsKVLayers:     headsKVLayers(m),
+		SlidingLayers:     slidingLayers(m),
 	}
+}
+
+// Rebuilds the per layer sliding window marks, layers absent from the map keeping the full context
+func slidingLayers(m map[string]float64) []bool {
+	n := int(m["n_swa_layers"])
+	if n <= 0 {
+		return nil
+	}
+	out := make([]bool, n)
+	for k, v := range m {
+		if rest, ok := strings.CutPrefix(k, slidingKey); ok {
+			if il, err := strconv.Atoi(rest); err == nil && il >= 0 && il < n {
+				out[il] = v != 0
+			}
+		}
+	}
+	return out
 }
 
 // Rebuilds the per layer KV head counts, layers absent from the map holding none
@@ -144,4 +196,23 @@ func PerLayer(list string) []float64 {
 		}
 	}
 	return nil
+}
+
+// Per layer marks from a header list of booleans or of zeros and ones, nil when the header gives one value or none
+func Marks(list string) []bool {
+	if !strings.Contains(list, ",") {
+		return nil
+	}
+	parts := strings.Split(list, ",")
+	out := make([]bool, len(parts))
+	for i, part := range parts {
+		switch strings.TrimSpace(part) {
+		case "true", "1":
+			out[i] = true
+		case "false", "0":
+		default:
+			return nil
+		}
+	}
+	return out
 }

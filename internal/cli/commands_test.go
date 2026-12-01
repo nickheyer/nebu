@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -243,6 +245,39 @@ type fakeRuns struct {
 	slots   []*v1.Slot
 	creates []*v1.CreateSlotRequest
 	updates []*v1.UpdateSlotRequest
+	// Every start, stop, relaunch and restart asked for, in order
+	lifecycle []string
+}
+
+func (f *fakeRuns) StartInstance(_ context.Context, req *connect.Request[v1.StartInstanceRequest]) (*connect.Response[v1.StartInstanceResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lifecycle = append(f.lifecycle, "start "+req.Msg.GetId())
+	return connect.NewResponse(&v1.StartInstanceResponse{Instance: &v1.Instance{Id: "in1", Name: "llama", RuntimeId: "vllm", State: v1.InstanceState_INSTANCE_STATE_STARTING}, Task: &v1.Task{Id: "task3"}}), nil
+}
+
+func (f *fakeRuns) StopSlot(_ context.Context, req *connect.Request[v1.StopSlotRequest]) (*connect.Response[v1.StopSlotResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lifecycle = append(f.lifecycle, "stop slot "+req.Msg.GetId())
+	stopped := proto.Clone(f.slots[0]).(*v1.Slot)
+	stopped.State = v1.SlotState_SLOT_STATE_STOPPED
+	return connect.NewResponse(&v1.StopSlotResponse{Slot: stopped}), nil
+}
+
+func (f *fakeRuns) RelaunchSlot(_ context.Context, req *connect.Request[v1.RelaunchSlotRequest]) (*connect.Response[v1.RelaunchSlotResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lifecycle = append(f.lifecycle, "relaunch slot "+req.Msg.GetId())
+	// A woken idle occupant comes back with no task of its own
+	return connect.NewResponse(&v1.RelaunchSlotResponse{Slot: &v1.Slot{Id: "s1", Name: "main", State: v1.SlotState_SLOT_STATE_IDLE}, Instance: &v1.Instance{Id: "in1", Name: "main"}}), nil
+}
+
+func (f *fakeRuns) RestartSlot(_ context.Context, req *connect.Request[v1.RestartSlotRequest]) (*connect.Response[v1.RestartSlotResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lifecycle = append(f.lifecycle, fmt.Sprintf("restart slot %s drain first %v", req.Msg.GetId(), req.Msg.GetDrainFirst()))
+	return connect.NewResponse(&v1.RestartSlotResponse{Slot: &v1.Slot{Id: "s1", Name: "main", State: v1.SlotState_SLOT_STATE_SWAPPING}, Task: &v1.Task{Id: "task4"}}), nil
 }
 
 func (f *fakeRuns) LoadAdapter(_ context.Context, req *connect.Request[v1.LoadAdapterRequest]) (*connect.Response[v1.LoadAdapterResponse], error) {
@@ -333,6 +368,7 @@ type fakeDaemon struct {
 	mesh    *fakeMesh
 	auth    *fakeAuth
 	runs    *fakeRuns
+	voices  *fakeVoices
 }
 
 // Serves the fakes on loopback, a TLS listener when secure
@@ -343,8 +379,11 @@ func startDaemon(t *testing.T, secure bool) *fakeDaemon {
 		mesh:    &fakeMesh{},
 		auth:    &fakeAuth{},
 		runs:    &fakeRuns{slots: []*v1.Slot{{Id: "s1", Name: "main", State: v1.SlotState_SLOT_STATE_READY, Request: &v1.RunRequest{Repo: "org/qwen", Group: "q4"}}}},
+		voices:  &fakeVoices{held: map[string]*v1.Voice{}},
 	}
 	mux := http.NewServeMux()
+	mux.Handle(nebuv1connect.NewVoiceServiceHandler(d.voices))
+	d.voices.mount(mux)
 	mux.Handle(nebuv1connect.NewGatewayServiceHandler(d.gateway))
 	mux.Handle(nebuv1connect.NewMeshServiceHandler(d.mesh))
 	mux.Handle(nebuv1connect.NewAuthServiceHandler(d.auth))
@@ -704,6 +743,22 @@ func TestAdapterCommands(t *testing.T) {
 	defer d.runs.mu.Unlock()
 	if want := []string{"load llama sql /adapters/sql", "unload llama sql"}; strings.Join(d.runs.loads, ",") != strings.Join(want, ",") {
 		t.Fatalf("calls %v", d.runs.loads)
+	}
+}
+
+// Start, slot stop, relaunch and restart each reach their own procedure, a relaunch that started no task following none
+func TestLifecycleCommands(t *testing.T) {
+	d := startDaemon(t, false)
+	contains(t, d.run(t, "start", "llama"), "instance in1 llama on vllm", "model llama")
+	contains(t, d.run(t, "slots", "stop", "main"), "main", "STOPPED", "org/qwen:q4")
+	contains(t, d.run(t, "slots", "relaunch", "main"), "slot main idle", "READY")
+	contains(t, d.run(t, "slots", "restart", "main", "--drain-first"), "slot main swapping", "READY")
+	d.run(t, "slots", "restart", "main")
+	d.runs.mu.Lock()
+	defer d.runs.mu.Unlock()
+	want := []string{"start llama", "stop slot main", "relaunch slot main", "restart slot main drain first true", "restart slot main drain first false"}
+	if !slices.Equal(d.runs.lifecycle, want) {
+		t.Fatalf("calls %v, want %v", d.runs.lifecycle, want)
 	}
 }
 

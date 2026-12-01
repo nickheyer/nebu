@@ -192,7 +192,7 @@ func (x *exchange) attempt(ctx context.Context, out *upstream, eps []datalayer.E
 			}
 			return nil, ep, err
 		case !final && refused(resp.StatusCode):
-			io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
+			io.Copy(io.Discard, io.LimitReader(resp.Body, drainMost))
 			resp.Body.Close()
 			x.fellBack(ep, resp.Status, written)
 			continue

@@ -384,9 +384,11 @@ type fakeInstances map[string][]string
 func (f fakeInstances) ToolSupport(string) v1.ToolSupport {
 	return v1.ToolSupport_TOOL_SUPPORT_UNSPECIFIED
 }
-func (fakeInstances) StripsBillingHeader(string) bool { return true }
-func (f fakeInstances) Modes(id string) []string      { return f[id] }
-func (fakeInstances) Audio(string) ([]string, bool)   { return nil, true }
+func (fakeInstances) StripsBillingHeader(string) bool       { return true }
+func (f fakeInstances) Modes(id string) []string            { return f[id] }
+func (fakeInstances) Param(string, string) string           { return "" }
+func (fakeInstances) Inputs(string, string) map[string]bool { return nil }
+func (fakeInstances) Audio(string) ([]string, bool)         { return nil, true }
 func (f fakeInstances) Efforts(string) ([]string, map[string]string, string) {
 	return nil, nil, ""
 }

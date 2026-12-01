@@ -116,7 +116,8 @@ CREATE TABLE instance_plans (
   cache_bytes INTEGER NOT NULL,
   overhead_bytes INTEGER NOT NULL,
   detail TEXT NOT NULL DEFAULT '',
-  overhead_delta REAL NOT NULL DEFAULT 0
+  overhead_delta REAL NOT NULL DEFAULT 0,
+  serving_bytes INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE instance_plan_pools (
@@ -566,6 +567,24 @@ CREATE TABLE chat_files (
 );
 CREATE INDEX chat_files_owner ON chat_files (provider, subject);
 CREATE INDEX chat_files_digest ON chat_files (digest);
+
+-- Voices, owned like conversations and offered to every account when shared, the clip each speaks from in the content
+-- store under the digest and the rest of the record in the body
+CREATE TABLE voices (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind INTEGER NOT NULL DEFAULT 0,
+  shared INTEGER NOT NULL DEFAULT 0,
+  body TEXT NOT NULL DEFAULT '{}',
+  digest TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX voices_owner_name ON voices (provider, subject, name);
+CREATE INDEX voices_shared ON voices (shared, name);
+CREATE INDEX voices_digest ON voices (digest);
 
 -- This node's random 128 bit id and Ed25519 identity key pair, made on first start
 CREATE TABLE mesh_identity (

@@ -12,8 +12,9 @@
 <p align="center">Nebu manages model weights and inference runtimes. Named after the Nebuchadnezzar from The Matrix.</p>
 
 <table>
-  <tr><td><b>Runtimes</b></td><td>llama.cpp, vLLM, SGLang, NeMo, stable-diffusion.cpp</td></tr>
+  <tr><td><b>Runtimes</b></td><td>llama.cpp, vLLM, SGLang, NeMo, stable-diffusion.cpp, vLLM-Omni</td></tr>
   <tr><td><b>Diffusers</b></td><td>image and video generation</td></tr>
+  <tr><td><b>Speech</b></td><td>text to speech with cloned, designed, and preset voices, and spoken conversations over the OpenAI Realtime protocol</td></tr>
   <tr><td><b>Runtime installation</b></td><td>use an existing binary, download one, or build from source</td></tr>
   <tr><td><b>Model sources</b></td><td>Hugging Face, GitHub, Ollama, ModelScope, Civitai, Kaggle, NGC, CSGHub, OCI registries, git, mirrors, and local directories</td></tr>
   <tr><td><b>APIs</b></td><td>OpenAI, Anthropic, Ollama</td></tr>

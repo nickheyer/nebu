@@ -115,7 +115,7 @@ func newForwardedJobs() *forwardedJobs { return &forwardedJobs{byID: map[string]
 
 // Reads the job id out of the conductor's answer and keeps the conductor for it, the answer handed back whole
 func (j *forwardedJobs) remember(resp *http.Response, node, owner string) error {
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if err != nil {
 		return err

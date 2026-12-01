@@ -126,9 +126,10 @@ func cmakeBuild(b *Build) []string {
 	return compile
 }
 
-// The server and the rpc server under whatever name this revision builds it
+// The server, the rpc server under whatever name this revision builds it, and the fit tool plans
+// are sized with, where the revision has one and the targets build it
 func (LlamaCpp) Outputs() []string {
-	return []string{"build/bin/llama-server", "build/bin/*rpc-server*"}
+	return []string{"build/bin/llama-server", "build/bin/*rpc-server*", "build/bin/llama-fit-param*"}
 }
 func (LlamaCpp) Binary() string         { return "llama-server" }
 func (LlamaCpp) Timeout() time.Duration { return 3 * time.Hour }

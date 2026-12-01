@@ -30,7 +30,7 @@ func (x *exchange) openRound(ctx context.Context, req *chat.Request, path string
 		// A body for the Responses API alone names no stream_options, so nothing it is answered says how the provider takes them
 		if err == nil && req.Stream && !req.NoStreamOptions && x.upstream == v1.ApiFlavor_API_FLAVOR_OPENAI && !x.runtime.Traits().ResponsesOnly && x.streamOptionsDoubted(resp.StatusCode) {
 			// The round goes once more rendered without the option
-			io.Copy(io.Discard, io.LimitReader(resp.Body, maxBody))
+			io.Copy(io.Discard, io.LimitReader(resp.Body, drainMost))
 			resp.Body.Close()
 			x.fellBack(ep, resp.Status+" with stream_options", true)
 			req.NoStreamOptions = true
@@ -138,7 +138,7 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 				held = append(held, c)
 				continue
 			}
-			run := x.plan.run(ctx, c, round >= maxToolRounds)
+			run := x.plan.run(ctx, c)
 			runs = append(runs, run)
 			total.Runs = append(total.Runs, run)
 			t.ToolCalls = append(t.ToolCalls, traceRun(run))
@@ -174,9 +174,6 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 		// A forced first call has been made, the rest of the turn is the model's
 		if req.ToolChoice != "" && req.ToolChoice != "auto" && req.ToolChoice != "none" {
 			req.ToolChoice = "auto"
-		}
-		if round >= maxToolRounds {
-			x.plan.withdraw(req)
 		}
 	}
 	sink.result(total)
@@ -236,7 +233,7 @@ func mergeExtra(into, from map[string]json.RawMessage) map[string]json.RawMessag
 func (x *exchange) round(resp *http.Response, req *chat.Request, emit func(chat.Event) error) (*chat.Result, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		raw, _ := io.ReadAll(resp.Body)
 		x.sink.refused(raw)
 		return nil, x.refusalOf(x.runtime, resp, raw)
 	}
@@ -264,7 +261,7 @@ func (x *exchange) round(resp *http.Response, req *chat.Request, emit func(chat.
 		final.Thinking = thinking.String()
 		return final, nil
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, err
 	}

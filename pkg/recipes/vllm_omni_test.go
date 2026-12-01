@@ -1,0 +1,60 @@
+package recipes
+
+import (
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The steps are the ones that built the install OmniVoice was served from: the host's Python makes an environment
+// for uv alone, uv fetches the Python the server runs on and makes its environment, and one install resolves vllm
+// and the plugin at one version with the torch build for the host's driver
+func TestVLLMOmniSteps(t *testing.T) {
+	steps := VLLMOmni{}.Steps(&Build{Out: "/out", Vars: map[string]string{"version": "0.32.0", "python": "3.12", "backend": "--torch-backend=auto"}})
+	want := [][]string{
+		{"python3", "-m", "venv", "/out/boot"},
+		{"/out/boot/bin/python", "-m", "pip", "install", "--upgrade", "pip", "uv"},
+		{"/out/boot/bin/uv", "venv", "--python", "3.12", "/out/venv"},
+		{"/out/boot/bin/uv", "pip", "install", "--python", "/out/venv/bin/python", "vllm==0.32.0", "vllm-omni==0.32.0", "--torch-backend=auto"},
+	}
+	if len(steps) != len(want) {
+		t.Fatalf("%d steps", len(steps))
+	}
+	for i, step := range steps {
+		if !slices.Equal(step.Command, want[i]) {
+			t.Fatalf("step %s runs %v, want %v", step.Name, step.Command, want[i])
+		}
+	}
+	// The Python uv fetches lands inside the install, so removing the install removes it
+	for _, step := range steps[2:] {
+		if step.Env["UV_PYTHON_INSTALL_DIR"] != "/out/python" {
+			t.Fatalf("step %s fetches its Python to %q", step.Name, step.Env["UV_PYTHON_INSTALL_DIR"])
+		}
+	}
+	// Unpinned, the plugin names the vllm it needs, and extras ride as arguments of their own
+	loose := VLLMOmni{}.Steps(&Build{Out: "/out", Vars: map[string]string{"python": "3.12", "extras": " vllm-omni[demo]  soundfile "}})[3].Command
+	if !slices.Equal(loose[5:], []string{"vllm-omni", "vllm-omni[demo]", "soundfile"}) || slices.Contains(loose, "") {
+		t.Fatalf("unpinned install %v", loose)
+	}
+	r := VLLMOmni{}
+	if r.Binary() != "venv/bin/vllm" || r.RuntimeID() != "vllm-omni" || r.Source().Fetched() || !slices.Contains(r.Tools(), "python3") {
+		t.Fatalf("recipe %s builds %s from %v", r.ID(), r.Binary(), r.Source())
+	}
+	variants := r.Variants()
+	if len(variants) != 1 || variants[0].ID != "cuda" || !strings.Contains(variants[0].Vars(nvidiaLinux())["backend"], "--torch-backend") {
+		t.Fatalf("variants %+v", variants)
+	}
+	var names []string
+	for _, v := range r.Vars() {
+		if v.Description == "" {
+			t.Fatalf("var %s says nothing of itself", v.Name)
+		}
+		names = append(names, v.Name)
+	}
+	if !slices.Equal(names, []string{"version", "python", "extras"}) {
+		t.Fatalf("vars %v", names)
+	}
+	if !slices.ContainsFunc(All(), func(x Recipe) bool { return x.ID() == r.ID() }) {
+		t.Fatal("the recipe ships")
+	}
+}

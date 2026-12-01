@@ -26,6 +26,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/logger"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/text"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -55,6 +56,7 @@ type clients struct {
 	bots      nebuv1connect.BotServiceClient
 	auth      nebuv1connect.AuthServiceClient
 	mesh      nebuv1connect.MeshServiceClient
+	voices    nebuv1connect.VoiceServiceClient
 	// Daemon base URL and the transport beneath the bearer token, for signing in as an account
 	base      string
 	transport http.RoundTripper
@@ -223,6 +225,7 @@ func (e *env) clients() (*clients, error) {
 		bots:      nebuv1connect.NewBotServiceClient(httpClient, base),
 		auth:      nebuv1connect.NewAuthServiceClient(httpClient, base),
 		mesh:      nebuv1connect.NewMeshServiceClient(httpClient, base),
+		voices:    nebuv1connect.NewVoiceServiceClient(httpClient, base),
 	}
 	return e.cl, nil
 }
@@ -426,18 +429,38 @@ func (e *env) onlyGroup(ctx context.Context, source, repo, group string) (string
 		return "", err
 	}
 	var names []string
+	kinds := map[string]v1.ModelKind{}
 	for _, m := range resp.Msg.GetModels() {
 		if m.GetSourceId() == source && m.GetRepo() == repo {
 			names = append(names, m.GetGroup())
+			kinds[m.GetGroup()] = m.GetDescriptor_().GetKind()
 		}
 	}
-	switch len(names) {
-	case 0:
+	if len(names) == 0 {
 		return "", fmt.Errorf("%s is not stored", repo)
-	case 1:
-		return names[0], nil
+	}
+	if name, ok := soleGroup(names, kinds); ok {
+		return name, nil
 	}
 	return "", fmt.Errorf("%s has groups %s, pass --group", repo, strings.Join(names, ", "))
+}
+
+// The group a repository is meant by when none is named: the only one, or the speech checkpoint every other group
+// is a part of, since a part is no model anyone runs
+func soleGroup(names []string, kinds map[string]v1.ModelKind) (string, bool) {
+	if len(names) == 1 {
+		return names[0], true
+	}
+	holder, ok := speech.Holder(names)
+	if !ok || kinds[holder] != v1.ModelKind_MODEL_KIND_SPEECH {
+		return "", false
+	}
+	for _, name := range names {
+		if name != holder && kinds[name] != v1.ModelKind_MODEL_KIND_COMPONENT {
+			return "", false
+		}
+	}
+	return holder, true
 }
 
 // Resolves a repository and group stored on any member of the mesh, this node included
@@ -450,6 +473,7 @@ func (e *env) meshModel(ctx context.Context, source, repo, group string) (string
 		return "", "", err
 	}
 	groups := map[string]string{}
+	kinds := map[string]v1.ModelKind{}
 	var names []string
 	for _, n := range resp.Msg.GetNodes() {
 		for _, s := range n.GetStored() {
@@ -458,15 +482,16 @@ func (e *env) meshModel(ctx context.Context, source, repo, group string) (string
 			}
 			if _, ok := groups[s.GetGroup()]; !ok {
 				groups[s.GetGroup()] = s.GetSourceId()
+				kinds[s.GetGroup()] = s.GetKind()
 				names = append(names, s.GetGroup())
 			}
 		}
 	}
-	switch len(names) {
-	case 0:
+	if len(names) == 0 {
 		return "", "", fmt.Errorf("%s is stored on no member of the mesh, pull it first", repo)
-	case 1:
-		return groups[names[0]], names[0], nil
+	}
+	if name, ok := soleGroup(names, kinds); ok {
+		return groups[name], name, nil
 	}
 	return "", "", fmt.Errorf("%s has groups %s on the mesh, pass --group", repo, strings.Join(names, ", "))
 }

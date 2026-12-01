@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nickheyer/nebu/internal/calibrate"
 	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/internal/tasks"
 	"github.com/nickheyer/nebu/pkg/chattemplate"
@@ -316,7 +317,8 @@ func (m *Manager) becomeReady(ctx context.Context, h *tasks.Handle, in *instance
 		}
 	}
 	// The runtime's allocated cache teaches the architecture's cache factor, then the plan is drawn again with it
-	if m.learnCache(ctx, h.Logf, in, p.descriptor, measurements) {
+	learned, missized := m.learnCache(ctx, h.Logf, in, p.descriptor, measurements)
+	if learned {
 		m.replan(ctx, h.Logf, in, p, picked)
 	}
 	if after, perr := m.Host.Profile(ctx, true); perr == nil {
@@ -326,9 +328,9 @@ func (m *Manager) becomeReady(ctx context.Context, h *tasks.Handle, in *instance
 		}
 		if used > 0 {
 			measurements = append(measurements, &v1.Measurement{Key: estimate.DeviceUsedKey, Bytes: used})
-			if plan := in.snapshot().GetPlan(); plan != nil && m.Calibration != nil {
-				base := max(float64(estimate.PlannedDevice(plan))-plan.GetOverheadDelta(), 0)
-				if cerr := m.Calibration.Record(ctx, in.rt.ID(), p.descriptor.GetArchitecture(), used, uint64(base)); cerr != nil {
+			// A run whose cache the plan missized says nothing of its overhead, the device total carrying the cache's error
+			if plan := in.snapshot().GetPlan(); plan != nil && m.Calibration != nil && !missized {
+				if cerr := m.Calibration.Record(ctx, in.rt.ID(), p.descriptor.GetArchitecture(), used, estimate.IdleDevice(plan)); cerr != nil {
 					m.Log.Warn("calibration write failed", "err", cerr)
 				}
 			}
@@ -482,23 +484,42 @@ func (m *Manager) waitReady(ctx context.Context, h *tasks.Handle, in *instance, 
 	return err
 }
 
-// Records the cache the runtime reports against the plan's cache before its factor, true when one was read
-func (m *Manager) learnCache(ctx context.Context, logf func(string, ...any), in *instance, d *v1.Descriptor, measurements []*v1.Measurement) bool {
+// Records the cache the runtime reports against the plan's cache before its factor. Learned says
+// the factor moved and the plan is to be drawn again, missized that the allocation is further
+// from the plan than a factor corrects, so the plan keeps the size its family computes. A plan
+// holding what the runtime's own tool sized teaches the formulas' factor all the same, and is
+// missized only when the allocation is far from what the tool sized
+func (m *Manager) learnCache(ctx context.Context, logf func(string, ...any), in *instance, d *v1.Descriptor, measurements []*v1.Measurement) (learned, missized bool) {
 	plan := in.snapshot().GetPlan()
 	measured := cacheMeasured(measurements)
 	if m.Calibration == nil || plan == nil || plan.GetCacheBytes() == 0 || measured == 0 {
-		return false
+		return false, false
 	}
-	base := float64(plan.GetCacheBytes())
+	planned := float64(plan.GetCacheBytes())
+	base := planned
 	if r := plan.GetCacheRatio(); r > 0 {
 		base /= r
 	}
 	if err := m.Calibration.RecordCache(ctx, in.rt.ID(), d.GetArchitecture(), measured, uint64(base)); err != nil {
 		m.Log.Warn("cache calibration write failed", "err", err)
-		return false
+		return false, false
+	}
+	if plan.GetProjected() && !calibrate.Trusted(float64(measured)/base) {
+		// The formulas are far off and the plan did not hold them, so what it says of its own cache is judged against the tool's size
+		logf("cache %s allocated against %s sized by %s's own tool and %s by the planner: %s lays its cache out in a way its %s family does not size, so no factor is learned from this run", estimate.Human(measured), estimate.Human(uint64(planned)), in.rt.ID(), estimate.Human(uint64(base)), d.GetArchitecture(), d.GetFamily())
+		if calibrate.Trusted(float64(measured) / planned) {
+			return false, false
+		}
+		m.Log.Warn("planned cache is far from the allocated one", "name", in.snapshot().GetName(), "architecture", d.GetArchitecture(), "family", d.GetFamily(), "allocated", measured, "planned", uint64(planned), "projected", true)
+		return false, true
+	}
+	if !calibrate.Trusted(float64(measured) / base) {
+		logf("cache %s allocated against %s planned: %s lays its cache out in a way its %s family does not size, so plans keep the computed size and no factor is learned from this run", estimate.Human(measured), estimate.Human(uint64(base)), d.GetArchitecture(), d.GetFamily())
+		m.Log.Warn("planned cache is far from the allocated one", "name", in.snapshot().GetName(), "architecture", d.GetArchitecture(), "family", d.GetFamily(), "allocated", measured, "planned", uint64(base))
+		return false, true
 	}
 	logf("cache %s allocated against %s planned, %s plans now scale their cache by %.2f", estimate.Human(measured), estimate.Human(uint64(base)), d.GetArchitecture(), m.Calibration.Ratio(in.rt.ID(), d.GetArchitecture()))
-	return true
+	return true, false
 }
 
 // The cache bytes a runtime's log reported on every side
@@ -566,7 +587,7 @@ func (m *Manager) replan(ctx context.Context, logf func(string, ...any), in *ins
 	if p.plan == nil || p.rt.Policy() == nil {
 		return
 	}
-	plan, warning, err := m.Inspector.Plan(ctx, p.rt, p.descriptor, p.planned, runtimes.Merge(p.layered, picked), true, p.res.placement(), p.stored.GetRepo(), p.stored, p.companions)
+	plan, warning, err := m.Inspector.PlanOn(ctx, p.rt, p.install.GetId(), p.descriptor, p.planned, runtimes.Merge(p.layered, picked), true, p.res.placement(), p.stored.GetRepo(), p.stored, p.companions)
 	if err != nil {
 		logf("plan at the chosen values failed: %v", err)
 		return
@@ -583,6 +604,17 @@ func (m *Manager) remote(runtimeID string) bool {
 	return err == nil && rt.Policy() == nil
 }
 
+// Whether a launch answers no chat, so that no template renders a prompt for it whatever its repository carries
+// beside the weights: a speech checkpoint built on a language model ships that model's template
+func chatless(rt runtimes.Runtime, rec *v1.Instance) bool {
+	a, ok := rt.(runtimes.AudioServer)
+	if !ok {
+		return false
+	}
+	_, chats := a.Audio(rec.GetParams(), rec.GetInventory())
+	return !chats
+}
+
 // Reads the chat template the launch runs, or for a diffusion runtime the generation modes it serves
 func (m *Manager) readTemplate(ctx context.Context, logf func(string, ...any), in *instance) (*v1.ChatTemplate, error) {
 	rec := in.snapshot()
@@ -591,6 +623,9 @@ func (m *Manager) readTemplate(ctx context.Context, logf func(string, ...any), i
 	}
 	// A provider renders the prompts of its own model, so the relay of one has no template to read
 	if m.remote(rec.GetRuntimeId()) {
+		return nil, nil
+	}
+	if chatless(in.rt, rec) {
 		return nil, nil
 	}
 	tpl := chattemplate.Describe(m.launchTemplate(rec))
@@ -611,10 +646,10 @@ func (m *Manager) readModes(ctx context.Context, logf func(string, ...any), in *
 	ctx, cancel := context.WithTimeout(ctx, modesTimeout)
 	defer cancel()
 	for {
-		modes, err := diffusionModes(ctx, rec.GetEndpoint())
+		modes, inputs, err := diffusionModes(ctx, rec.GetEndpoint())
 		if err == nil {
 			in.mu.Lock()
-			in.modes = modes
+			in.modes, in.inputs = modes, inputs
 			in.mu.Unlock()
 			logf("generates %s", strings.Join(modes, ", "))
 			return nil
@@ -816,14 +851,17 @@ func (m *Manager) relaunchAll(ctx context.Context, list []*instance) {
 func (in *instance) revive() {
 	in.mu.Lock()
 	in.exited, in.exitOnce = make(chan struct{}), &sync.Once{}
-	gen := in.rec.GetGeneration()
 	in.mu.Unlock()
-	in.update(func(r *v1.Instance) {
-		r.State, r.Error, r.StoppedAt, r.ReadyAt = v1.InstanceState_INSTANCE_STATE_STARTING, "", nil, nil
-		unhealthy(r)
-		r.Conditions = SetCondition(r.Conditions, CondLaunched, false, ReasonLaunching, db.RestartNote, gen)
-		r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonStarting, db.RestartNote, gen)
-	})
+	in.update(func(r *v1.Instance) { reopen(r, db.RestartNote) })
+}
+
+// Marks a reopened record starting with its last run's error, what triage read of it, times and health cleared, the note saying why it starts again
+func reopen(r *v1.Instance, note string) {
+	gen := r.GetGeneration()
+	r.State, r.Error, r.Triage, r.StoppedAt, r.ReadyAt = v1.InstanceState_INSTANCE_STATE_STARTING, "", nil, nil, nil
+	unhealthy(r)
+	r.Conditions = SetCondition(r.Conditions, CondLaunched, false, ReasonLaunching, note, gen)
+	r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonStarting, note, gen)
 }
 
 // Adopts every rank of a live runtime, restoring a missing inventory, serving at once when healthy, else verifying in a task

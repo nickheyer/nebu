@@ -8,6 +8,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/formats/relay"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/nickheyer/nebu/pkg/speech"
 )
 
 // How the instance's chat template offers tools, unspecified for an instance this node does not run
@@ -37,6 +38,25 @@ func (m *Manager) Modes(id string) []string {
 	return in.modesOf()
 }
 
+// What a request may give a diffusion instance's model to work from in a mode, by the server's own names such as
+// init_image, ref_images and ref_videos, nil for a server that said nothing of it and for an instance this node does not run
+func (m *Manager) Inputs(id, mode string) map[string]bool {
+	in, err := m.find(id)
+	if err != nil {
+		return nil
+	}
+	return in.inputsOf(mode)
+}
+
+// What the instance's launch set a param to, empty for one left unset and for an instance this node does not run
+func (m *Manager) Param(id, name string) string {
+	in, err := m.find(id)
+	if err != nil {
+		return ""
+	}
+	return in.snapshot().GetParams()[name]
+}
+
 func (m *Manager) Audio(id string) ([]string, bool) {
 	in, err := m.find(id)
 	if err != nil {
@@ -48,6 +68,54 @@ func (m *Manager) Audio(id string) ([]string, bool) {
 	}
 	rec := in.snapshot()
 	return a.Audio(rec.GetParams(), rec.GetInventory())
+}
+
+// The descriptor of the model an instance serves: the one its launch resolved, else its stored manifest's, nil
+// for an instance whose model is not in this node's store
+func (m *Manager) servedDescriptor(in *instance) *v1.Descriptor {
+	in.mu.Lock()
+	p := in.prepared
+	in.mu.Unlock()
+	if p != nil && p.descriptor != nil {
+		return p.descriptor
+	}
+	if m.Store == nil {
+		return nil
+	}
+	rec := in.snapshot()
+	stored, err := m.Store.ReadManifest(rec.GetSourceId(), rec.GetRepo(), rec.GetGroup())
+	if err != nil {
+		return nil
+	}
+	return stored.GetDescriptor_()
+}
+
+// What the instance's speech endpoint takes, nil for an instance this node does not run, a runtime that serves no
+// speech, and a model that does not speak
+func (m *Manager) Speech(id string) *runtimes.SpeechTraits {
+	in, err := m.find(id)
+	if err != nil {
+		return nil
+	}
+	s, ok := in.rt.(runtimes.SpeechServer)
+	if !ok {
+		return nil
+	}
+	d := m.servedDescriptor(in)
+	if d == nil {
+		return nil
+	}
+	return s.Speech(in.snapshot().GetParams(), d)
+}
+
+// The speech family of the model the instance serves, as its descriptor keeps it, empty for an instance this node
+// does not run and a model that does not speak
+func (m *Manager) SpeechFamily(id string) string {
+	in, err := m.find(id)
+	if err != nil {
+		return ""
+	}
+	return speech.FamilyOf(m.servedDescriptor(in).GetMetadata())
 }
 
 // Reasoning effort levels

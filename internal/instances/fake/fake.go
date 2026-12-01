@@ -25,6 +25,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/triage"
 )
 
@@ -54,6 +55,8 @@ const (
 	ParamFail = "fail"
 	// A solo run that exits at every start with a line triage reads nothing in
 	ParamFailQuiet = "fail_quiet"
+	// A solo run whose health path fails until a test sets it healthy, so its launch waits
+	ParamHang = "hang"
 	// Launches of a run that find their port taken before one binds
 	ParamPortTaken = "port_taken"
 	// A run that serves gRPC on the port after its HTTP port
@@ -115,6 +118,7 @@ func (Runtime) Params() []*v1.Param {
 		{Name: ParamExtraPart, Type: v1.ParamType_PARAM_TYPE_PATH, Label: "Extra part"},
 		{Name: ParamFail, Type: v1.ParamType_PARAM_TYPE_BOOL, Label: "Fails at start"},
 		{Name: ParamFailQuiet, Type: v1.ParamType_PARAM_TYPE_BOOL, Label: "Fails at start without a word"},
+		{Name: ParamHang, Type: v1.ParamType_PARAM_TYPE_BOOL, Label: "Never answers health"},
 		{Name: ParamPortTaken, Type: v1.ParamType_PARAM_TYPE_INT, Label: "Launches finding the port taken"},
 		{Name: ParamGRPC, Type: v1.ParamType_PARAM_TYPE_BOOL, Label: "Serves gRPC"},
 		{Name: ParamLoRA, Type: v1.ParamType_PARAM_TYPE_BOOL, Label: "Adapters at runtime"},
@@ -194,6 +198,9 @@ func (Runtime) Launch(in runtimes.Launch) (*runtimes.Command, error) {
 	}
 	if in.Params.Bool(ParamFailQuiet) {
 		args = append(args, "--fail-quiet")
+	}
+	if in.Params.Bool(ParamHang) {
+		args = append(args, "--hang")
 	}
 	if n, _ := in.Params[ParamPortTaken].(int64); n > 0 {
 		args = append(args, "--port-taken", strconv.FormatInt(n, 10))
@@ -602,7 +609,9 @@ type Proc struct {
 	// Whether the health path fails, the server sleeps, and the adapters it applies by name
 	unhealthy bool
 	asleep    bool
-	adapters  map[string]string
+	// Whether the health path fails for good, with the answer the runtime calls final
+	spent    bool
+	adapters map[string]string
 	// Sleep and wake calls the server took
 	Sleeps, Wakes atomic.Int32
 	// Closed to let held chat completions answer, nil while none is held
@@ -747,7 +756,7 @@ func (l *Launcher) Launch(ctx context.Context, spec launch.Spec) (launch.Handle,
 	if served == "" {
 		served = name
 	}
-	p := &Proc{Name: name, Served: served, Kind: kind, Args: spec.Args, cmd: cmd, log: launch.NewLog(200), file: file, done: make(chan struct{}), LaunchedAt: time.Now(), l: l, adapters: map[string]string{}}
+	p := &Proc{Name: name, Served: served, Kind: kind, Args: spec.Args, cmd: cmd, log: launch.NewLog(200), file: file, done: make(chan struct{}), LaunchedAt: time.Now(), l: l, adapters: map[string]string{}, unhealthy: hasArg(spec.Args, "--hang")}
 	go func() {
 		p.err = cmd.Wait()
 		p.mu.Lock()
@@ -866,6 +875,34 @@ func (l *Launcher) Crash(name string) bool {
 	return true
 }
 
+// The fake speaks when the model it serves does, at the rate the model's descriptor keeps
+func (Runtime) Speech(_ map[string]string, d *v1.Descriptor) *runtimes.SpeechTraits {
+	if speech.FamilyOf(d.GetMetadata()) == "" {
+		return nil
+	}
+	return &runtimes.SpeechTraits{Formats: []string{"wav", "pcm"}, Rate: speech.RateOf(d.GetMetadata())}
+}
+
+// What the health path answers once the process will never serve again
+const SpentBody = `{"status":"spent"}`
+
+// The fake calls one health answer final: the one a spent process gives, a failing one of any other kind being a wait
+func (Runtime) FinalHealth(status int, body string) (string, bool) {
+	if status == http.StatusServiceUnavailable && strings.Contains(body, SpentBody) {
+		return "the fake answered its health as spent", true
+	}
+	return "", false
+}
+
+// Makes the latest process under a name fail its health path for good, the process living on
+func (l *Launcher) Spend(name string) {
+	if p := l.Proc(name); p != nil {
+		p.mu.Lock()
+		p.spent = true
+		p.mu.Unlock()
+	}
+}
+
 // Makes the latest process under a name fail or pass its health path
 func (l *Launcher) SetHealthy(name string, healthy bool) {
 	if p := l.Proc(name); p != nil {
@@ -940,8 +977,12 @@ func (p *Proc) serveHTTP(addr string, prefill, slow bool) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
-		unhealthy := p.unhealthy
+		unhealthy, spent := p.unhealthy, p.spent
 		p.mu.Unlock()
+		if spent {
+			http.Error(w, SpentBody, http.StatusServiceUnavailable)
+			return
+		}
 		if unhealthy || slow && time.Since(started) < 3*time.Second {
 			http.Error(w, "loading", http.StatusServiceUnavailable)
 			return

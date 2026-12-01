@@ -35,7 +35,7 @@
 	const inst = $derived(live.instances.get(slot.instanceId));
 	const failed = $derived(slot.state === SlotState.FAILED);
 	const occupied = $derived(slot.instanceId !== '');
-	// The model in the slot, the error of a failed one, a dash while it holds none
+	// The model in the slot or the one a stop kept for the next start, the error of a failed one, a dash while it holds none
 	const occupant = $derived(failed && slot.error ? slot.error : slot.state === SlotState.EMPTY ? '\u2014' : modelPhrase(inst ?? slot.request));
 	const devices = $derived(
 		slot.deviceIds.map((id) => {
@@ -64,12 +64,32 @@
 	const canaryLine = $derived(slot.conditions.find((c) => c.type === 'Canary')?.message || swapTask?.progress?.message || '');
 	const timeLeft = $derived(share === undefined ? '' : canaryTimeLeft(swapTask, clockTick.now));
 
-	async function relaunch() {
+	// Launches the saved model again, or wakes an idle occupant, which answers no task of its own
+	async function start() {
 		try {
 			const res = await rpc.slots.relaunchSlot({ id: slot.id });
-			followTask(res.task, `Relaunch ${slot.name}`);
+			if (res.task) followTask(res.task, `Start ${slot.name}`);
+			else toast.success(`Waking ${slot.name}`);
 		} catch (err) {
-			toast.error('Relaunch failed', reason(err));
+			toast.error('Start failed', reason(err));
+		}
+	}
+
+	async function stop() {
+		try {
+			await rpc.slots.stopSlot({ id: slot.id });
+			toast.success(`Stopped ${slot.name}`);
+		} catch (err) {
+			toast.error('Stop failed', reason(err));
+		}
+	}
+
+	async function restart() {
+		try {
+			const res = await rpc.slots.restartSlot({ id: slot.id });
+			followTask(res.task, `Restart ${slot.name}`);
+		} catch (err) {
+			toast.error('Restart failed', reason(err));
 		}
 	}
 
@@ -82,21 +102,38 @@
 		}
 	}
 
-	// An occupied slot opens its instance, an empty one its settings
+	// An occupied slot opens its instance, an empty or stopped one its settings
 	function open() {
 		void goto(occupied ? `/serve/${encodeURIComponent(slot.instanceId)}` : slotHref(slot.id));
 	}
 
-	// The move the slot's state allows comes first, launch while empty, swap while serving, relaunch after a failure or idle unload
+	// The moves the slot's state allows come first: launch while empty, stop while starting, restart, swap or stop while serving, start or stop while idle, start after a stop or failure
 	const menu = $derived.by((): MenuItem[] => {
 		const items: MenuItem[] = [];
-		if (slot.state === SlotState.EMPTY) items.push({ label: launchEntry(live).label, href: launchEntry(live, `?slot=${slot.id}`).href });
-		else if (slot.state === SlotState.READY) items.push({ label: 'Swap', href: `/serve/launch?swap=${slot.id}` });
-		else if (failed || slot.state === SlotState.IDLE) items.push({ label: 'Relaunch', onclick: relaunch });
+		const stopItem: MenuItem = { label: 'Stop', confirm: `Stop ${slot.name}?`, onclick: stop, danger: true };
+		const startItem: MenuItem = { label: 'Start', onclick: start };
+		switch (slot.state) {
+			case SlotState.EMPTY:
+				items.push({ label: launchEntry(live).label, href: launchEntry(live, `?slot=${slot.id}`).href });
+				break;
+			case SlotState.STARTING:
+				items.push(stopItem);
+				break;
+			case SlotState.READY:
+				items.push({ label: 'Restart', onclick: restart }, { label: 'Swap', href: `/serve/launch?swap=${slot.id}` }, stopItem);
+				break;
+			case SlotState.IDLE:
+				items.push(startItem, stopItem);
+				break;
+			case SlotState.STOPPED:
+			case SlotState.FAILED:
+				items.push(startItem);
+				break;
+		}
 		items.push(
 			{ label: 'Edit', href: slotHref(slot.id), divider: items.length > 0 },
 			{ label: 'Logs', href: `/serve/${encodeURIComponent(slot.instanceId)}?tab=logs`, disabled: !occupied },
-			{ label: 'Evict', confirm: `Evict ${slot.name}?`, onclick: evict, danger: true, disabled: !occupied },
+			{ label: 'Evict', confirm: `Evict ${slot.name}?`, onclick: evict, danger: true, disabled: slot.state === SlotState.EMPTY },
 			{ label: 'Delete', onclick: () => ondelete(slot), danger: true, divider: true }
 		);
 		return items;

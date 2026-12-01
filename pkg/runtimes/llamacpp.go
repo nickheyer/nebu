@@ -245,6 +245,7 @@ func (LlamaCpp) Params() []*v1.Param {
 		named("-1", "no limit", placeholder("-1", intParam("n_predict", "Generation limit", groupContext, "--n-predict", "", "tokens", "most tokens a request generates unless it asks for fewer, -1 for no limit", 1, 0, 1, true))),
 		placeholder("off", switchParam("context_shift", "Context shift", groupContext, "drop the oldest tokens when a generation fills the context instead of stopping")),
 		boolParam("swa_full", "Full sliding window cache", groupContext, "--swa-full", "keep the whole cache for sliding window attention layers, which costs memory and allows cache reuse past the window"),
+		placeholder("on", strParam("fit", "Fit to memory", groupPlacement, "--fit", "", "llama.cpp sizes the launch and places the model itself, cutting an unset context and the layers on the device to free memory, and the plan holds the sizes its own tool gives. Off leaves the placement to the values set here, sized by the planner's formulas", []string{"", "on", "off"}, false)),
 		{Name: "n_gpu_layers", Label: "GPU layers", Type: v1.ParamType_PARAM_TYPE_INT, Default: Auto, Solved: true, Unit: "layers", Min: 0, Step: 1, Group: groupPlacement, Flag: "--n-gpu-layers",
 			Rule: llamaLayersRule},
 		{Name: "n_cpu_moe", Label: "Expert layers on CPU", Type: v1.ParamType_PARAM_TYPE_INT, Default: Auto, Solved: true, Unit: "layers", Min: 0, Step: 1, Group: groupPlacement, Flag: "--n-cpu-moe",
@@ -268,7 +269,6 @@ func (LlamaCpp) Params() []*v1.Param {
 		placeholder("on", switchParam("op_offload", "Offload host operations", groupPlacement, "run operations on host tensors on the device")),
 		placeholder("on", switchParam("repack", "Weight repacking", groupPlacement, "repack weights for the CPU backend's kernels")),
 		boolParam("no_host", "Bypass host buffers", groupPlacement, "--no-host", "skip the host buffer so extra buffer types are used"),
-		placeholder("on", strParam("fit", "Fit to memory", groupPlacement, "--fit", "", "let llama.cpp cut unset context and layers to free device memory", []string{"", "on", "off"}, true)),
 		placeholder("4096", intParam("fit_ctx", "Fit context floor", groupPlacement, "--fit-ctx", "", "tokens", "smallest context the fit may cut to", 256, contextSpan, 256, true)),
 		placeholder("1024", strParam("fit_target", "Fit margin", groupPlacement, "--fit-target", "", "MiB left free on each device by the fit, one value or one per device", nil, true)),
 		{Name: "cache_type_k", Label: "Key cache type", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: llamaCacheChoices, Group: groupCache, Flag: "--cache-type-k",
@@ -795,7 +795,7 @@ func (LlamaCpp) Policy() *estimate.Policy {
 			if g.GetKind() != v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT {
 				return 0, nil
 			}
-			run := archs.Run{Context: float64(s.Params.Int("n_ctx")), UBatch: float64(s.Params.Int("n_ubatch"))}
+			run := llamaRun(s.Params)
 			if g.GetId() == llamaDraftGroup {
 				elems, err := llamaDraftElements(s, run)
 				return uint64(run.Context * elems * llamaDraftCacheBytes), err
@@ -860,9 +860,9 @@ func (LlamaCpp) Policy() *estimate.Policy {
 				bounds("draft_threads_batch", 1, threads, 1),
 			}
 		},
-		Shape: func(p estimate.Params) archs.Run {
-			return archs.Run{Context: float64(p.Int("n_ctx")), UBatch: float64(p.Int("n_ubatch"))}
-		},
+		Shape:   llamaRun,
+		Warning: llamaWarning,
+		Locks:   llamaLocks,
 		Solve: func(s *estimate.Scope) {
 			if method := llamaDraftMethod(s); method != "" && s.Params.Str("spec_type") == "" {
 				s.Params["spec_type"] = method
@@ -880,6 +880,73 @@ func (LlamaCpp) Policy() *estimate.Policy {
 				llamaWiden(s)
 			}
 		},
+	}
+}
+
+// The params llama.cpp's fit decides: the layers it puts on the device and the weights it leaves
+// in system memory. Setting one takes the placement from the fit
+var llamaFitted = []string{"n_gpu_layers", "n_cpu_moe", "cpu_moe", "n_cpu_ffn", "tensor_split", "override_tensor"}
+
+// Why a param the fit decides takes no value
+const llamaFitLock = "llama.cpp places the model while Fit to memory is on, turn it off to place it yourself"
+
+// The params of the fit that are still unset while the fit is on, which stay its own. One already
+// holding a value keeps it, as the fit leaves a set placement alone
+func llamaLocks(s *estimate.Scope) map[string]string {
+	if !llamaFits(s) {
+		return nil
+	}
+	out := map[string]string{}
+	for _, name := range llamaFitted {
+		switch v := s.Params[name].(type) {
+		case nil:
+			out[name] = llamaFitLock
+		case string:
+			if v == "" || v == Auto {
+				out[name] = llamaFitLock
+			}
+		case bool:
+			if !v {
+				out[name] = llamaFitLock
+			}
+		}
+	}
+	return out
+}
+
+// What the cache plan could not account for: a sliding window in the header of an architecture
+// no family lays out, whose window layers are then planned at the whole context
+func llamaWarning(s *estimate.Scope) string {
+	m := s.Model
+	if m.SlidingWindow <= 0 || len(m.SlidingLayers) > 0 || s.Descriptor.GetFamily() != (archs.Default{}).ID() {
+		return ""
+	}
+	return fmt.Sprintf("the header gives %s a sliding window of %d tokens and marks no layer with it, and nebu knows no window layout for the architecture, so the cache is planned at the whole context on every layer, which llama.cpp may allocate less than", s.Descriptor.GetArchitecture(), int64(m.SlidingWindow))
+}
+
+// Slots llama.cpp serves when it picks the count itself
+const llamaAutoSlots = 4
+
+// The dimensions llama.cpp sizes its cache by: the pool, the sequences that share or split it, and
+// the compute pass a sliding window keeps beside itself, which it caps at the batch and the context
+func llamaRun(p estimate.Params) archs.Run {
+	ctx, parallel := p.Int("n_ctx"), p.Int("n_parallel")
+	ubatch := p.Int("n_ubatch")
+	for _, limit := range []int64{p.Int("n_batch"), ctx} {
+		if limit > 0 && (ubatch == 0 || ubatch > limit) {
+			ubatch = limit
+		}
+	}
+	sequences := parallel
+	if sequences < 0 {
+		sequences = llamaAutoSlots
+	}
+	return archs.Run{
+		Context:     float64(ctx),
+		UBatch:      float64(ubatch),
+		Sequences:   float64(max(sequences, 1)),
+		Unified:     switchOn(p, "kv_unified", parallel < 0),
+		FullWindows: p.Bool("swa_full"),
 	}
 }
 

@@ -122,6 +122,10 @@ type Manager struct {
 	merged map[string]time.Time
 	// Seat relaunches of replicas formations under way, cancelled by a stop, by formation and seat
 	reseats map[string]map[string]*reseat
+	// Seats of replicas formations whose relaunch a person cancelled, kept out until the formation stops, by formation and seat
+	parked map[string]map[string]bool
+	// Why each seat a replicas formation serves on without stays out, a relaunch cancelled or failed too often, by formation and seat
+	out map[string]map[string]string
 	// The next seat relaunch delay of each replicas formation and since when it has served whole
 	backoffs map[string]*seatBackoff
 	base     context.Context
@@ -139,6 +143,8 @@ func (m *Manager) Open(ctx context.Context) error {
 	m.stopping = map[string]bool{}
 	m.merged = map[string]time.Time{}
 	m.reseats = map[string]map[string]*reseat{}
+	m.parked = map[string]map[string]bool{}
+	m.out = map[string]map[string]string{}
 	m.backoffs = map[string]*seatBackoff{}
 	m.base, m.cancel = context.WithCancel(context.Background())
 	records, err := m.DB.ListFormations(ctx)

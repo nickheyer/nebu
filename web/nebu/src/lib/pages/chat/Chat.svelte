@@ -30,8 +30,7 @@
 	import Skeleton from '#lib/ui/Skeleton.svelte';
 	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
 	import Picker from '#lib/ui/fields/Picker.svelte';
-	import Select from '#lib/ui/fields/Select.svelte';
-	import Slider from '#lib/ui/fields/Slider.svelte';
+	import NumberField from '#lib/ui/fields/Number.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 	import Textarea from '#lib/ui/fields/Textarea.svelte';
 	import Card from '#lib/ui/layout/Card.svelte';
@@ -39,8 +38,10 @@
 	import PanelHeader from '#lib/ui/layout/PanelHeader.svelte';
 	import Sheet from '#lib/ui/layout/Sheet.svelte';
 	import Toolbar from '#lib/ui/layout/Toolbar.svelte';
-	import { byDay, ChatSession, chooseFiles, imageSizes, modelMode, modelOptions, takesAudio, takesImages, videoFps, voiceOnly, type PendingCall } from '#lib/pages/chat/chat.svelte.js';
-	import { canRecord, clock, kindOf, Recorder, sendable, speaks, toWav, transcribes, voice } from '#lib/pages/chat/voice.svelte.js';
+	import { byDay, ChatSession, chooseFiles, modelMode, modelOptions, takesAudio, takesImages, takesReferences, voiceOnly, type PendingCall } from '#lib/pages/chat/chat.svelte.js';
+	import { Call, phaseLabel } from '#lib/pages/chat/talk.svelte.js';
+	import { browserVoice, canRecord, clock, kindOf, Recorder, sendable, speaks, toWav, transcribes, typeOf, voice, type FileKind } from '#lib/pages/chat/voice.svelte.js';
+	import { canListen } from '#lib/audio/pcm.js';
 	import SettingsPanel from '#lib/pages/chat/SettingsPanel.svelte';
 	import Effort from '#lib/pages/chat/Effort.svelte';
 	import { effortOf } from '#lib/pages/chat/effort.svelte.js';
@@ -51,6 +52,9 @@
 	import ChatsCircleIcon from 'phosphor-svelte/lib/ChatsCircleIcon';
 	import ChatsIcon from 'phosphor-svelte/lib/ChatsIcon';
 	import MicrophoneIcon from 'phosphor-svelte/lib/MicrophoneIcon';
+	import MicrophoneSlashIcon from 'phosphor-svelte/lib/MicrophoneSlashIcon';
+	import PhoneCallIcon from 'phosphor-svelte/lib/PhoneCallIcon';
+	import PhoneDisconnectIcon from 'phosphor-svelte/lib/PhoneDisconnectIcon';
 	import PaperclipIcon from 'phosphor-svelte/lib/PaperclipIcon';
 	import PaperPlaneRightIcon from 'phosphor-svelte/lib/PaperPlaneRightIcon';
 	import PlayIcon from 'phosphor-svelte/lib/PlayIcon';
@@ -69,6 +73,8 @@
 		}
 	});
 	const recorder = new Recorder();
+	const call = new Call();
+	let calling = $state(false);
 	let hearing = $state(false);
 	let models = $state<ModelEntry[]>([]);
 	// The chosen model as the gateway lists it, with the reasoning effort levels it takes
@@ -124,6 +130,7 @@
 			clearTimeout(toolTimer);
 			stops.forEach((stop) => stop());
 			recorder.cancel();
+			call.end();
 			voice.stop();
 		};
 	});
@@ -166,12 +173,14 @@
 			pinned = true;
 			if (!want) {
 				if (!session.isNew) {
+					call.end();
 					voice.stop();
 					session.newConversation();
 				}
 				return;
 			}
 			if (session.conversation.id === want) return;
+			call.end();
 			voice.stop();
 			session.open(want).catch((err) => {
 				openError = reason(err);
@@ -188,21 +197,42 @@
 	const current = $derived(models.find((m) => m.id === session.model));
 	const mode = $derived(modelMode(current));
 	const media = $derived(mode === 'image' || mode === 'video');
-	const reads = $derived({ image: takesImages(current), audio: takesAudio(current) });
-	const attach = $derived(reads.image || reads.audio);
-	const attachLabel = $derived(reads.image && reads.audio ? 'Attach images or audio' : reads.audio ? 'Attach audio' : 'Attach images');
+	// What the model takes with a message: what a text model reads, and what one that makes images or videos works from
+	const reads = $derived(media ? takesReferences(current) : { image: takesImages(current), audio: takesAudio(current), video: false });
+	const kindWords: Record<FileKind, string> = { image: 'images', video: 'videos', audio: 'audio' };
+	const taken = $derived((['image', 'video', 'audio'] as const).filter((k) => reads[k]).map((k) => kindWords[k]));
+	const attach = $derived(taken.length > 0);
+	const attachLabel = $derived(`${media ? 'Give it' : 'Attach'} ${taken.length > 1 ? `${taken.slice(0, -1).join(', ')} or ${taken[taken.length - 1]}` : (taken[0] ?? '')}${media ? ' to work from' : ''}`);
 	const transcriber = $derived(models.find(transcribes));
 	const mic = $derived(session.model === '' ? '' : !media && reads.audio ? 'attach' : transcriber ? 'transcribe' : '');
 	const micLabel = $derived(!canRecord ? 'The microphone needs the page served over https or from localhost' : recorder.on ? 'Stop recording' : mic === 'attach' ? 'Record a voice message' : `Dictate, written out by ${transcriber?.id ?? ''}`);
-	const unread = $derived(media ? [] : attachments.filter((f) => !reads[kindOf(f) ?? 'image']));
+	const unread = $derived(attachments.filter((f) => !reads[kindOf(f) ?? 'image']));
 	const note = $derived.by(() => {
-		if (unread.length) return `${session.model} reads no ${[...new Set(unread.map((f) => (kindOf(f) === 'audio' ? 'audio' : 'images')))].join(' or ')}, remove ${unread.length === 1 ? 'that attachment' : 'those attachments'} or pick a model that does`;
+		if (unread.length) return `${session.model} ${media ? 'works from' : 'reads'} no ${[...new Set(unread.map((f) => kindWords[kindOf(f) ?? 'image']))].join(' or ')}, remove ${unread.length === 1 ? 'that attachment' : 'those attachments'} or pick a model that does`;
 		const audio = session.carriesAudio || (!media && attachments.some((f) => kindOf(f) === 'audio'));
 		if (audio && (session.settings.dialect === 'anthropic' || session.settings.dialect === 'ollama')) return 'Audio goes over the OpenAI API, the only one of the three that carries it';
 		return '';
 	});
 	const anyReady = $derived(models.some((m) => m.ready && !voiceOnly(m)));
 	const canSend = $derived((text.trim() !== '' || (!media && attachments.length > 0)) && unread.length === 0 && !recorder.on && !hearing && session.model !== '' && !session.busy && !session.opening);
+	// What a call still lacks, empty once the model can be talked with: something to hear by, and something to speak by
+	const callNeeds = $derived.by(() => {
+		if (!canListen) return 'The microphone needs the page served over https or from localhost';
+		if (voice.chosen === browserVoice) return 'Talking needs a running model that speaks';
+		if (!transcriber && !reads.audio) return 'Talking needs a running model that transcribes';
+		return '';
+	});
+	const callLabel = $derived(call.on ? 'Hang up' : callNeeds || `Talk with ${session.model}`);
+
+	// With answers read aloud as they are written, each sentence is spoken as soon as the next one has begun
+	$effect(() => {
+		if (session.busy) untrack(() => voice.begin());
+	});
+	$effect(() => {
+		const written = session.draft;
+		if (!voice.auto || !session.busy || call.on || mode !== 'text' || !written) return;
+		untrack(() => voice.follow(written));
+	});
 	const shown = $derived(session.turns.filter((t) => t.role !== 'tool'));
 	const lastAssistant = $derived(session.turns.findLast((t) => t.role === 'assistant'));
 	const userFallback = $derived(account.displayName || 'You');
@@ -243,8 +273,6 @@
 		} else if (e.key === 'Escape' && theater && !typing && !e.defaultPrevented) prefs.chatTheater = false;
 		else if ((e.key === 't' || e.key === 'T') && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) prefs.chatTheater = !theater;
 	}
-	const sizeOptions = imageSizes.map((s) => ({ value: s, label: s }));
-	const fpsOptions = videoFps.map((f) => ({ value: f, label: String(f) }));
 
 	// Follows the thread as it grows until the person scrolls up
 	$effect(() => {
@@ -266,21 +294,76 @@
 	}
 
 	function stop() {
+		if (call.on) call.interrupt();
+		voice.stop();
 		session.stop();
 		focusBox();
+	}
+
+	// What the model is told of a call when the conversation has a prompt of its own, which stands in place of the one
+	// a spoken conversation is given
+	const spokenHint = 'Your words are read aloud. Answer the way people talk, in short plain sentences, with no lists, headings or markup.';
+
+	// Starts a spoken conversation that carries on from this one, or hangs up the one under way. What is said both
+	// ways joins the thread as it is said
+	async function talk() {
+		if (call.on) return call.end();
+		if (callNeeds) return void toast.error('A call cannot start', callNeeds);
+		voice.stop();
+		session.stop();
+		calling = true;
+		const system = session.settings.system.trim();
+		try {
+			await call.start(
+				{
+					model: session.model,
+					voice: voice.spoken,
+					speak: voice.source && voice.source !== browserVoice ? voice.source : '',
+					listen: voice.listen,
+					instructions: system ? `${system}\n\n${spokenHint}` : '',
+					history: session.turns.filter((t) => (t.role === 'user' || t.role === 'assistant') && t.text !== '').map((t) => ({ role: t.role as 'user' | 'assistant', text: t.text }))
+				},
+				{
+					heard: (said) => {
+						pinned = true;
+						void session.said('user', said);
+					},
+					words: (_item, words) => session.voicing(words),
+					settled: (item, words) => {
+						session.voicing();
+						void session.said('assistant', words, item).then(() => conversations.refresh());
+					},
+					failed: (message) => toast.error('Call', message),
+					ended: () => {
+						session.voicing();
+						focusBox();
+					}
+				}
+			);
+		} catch (err) {
+			toast.error('The call failed to start', reason(err));
+		} finally {
+			calling = false;
+		}
 	}
 
 	async function send() {
 		if (!canSend) return;
 		const prompt = text.trim();
-		const files = media ? [] : attachments;
+		const files = attachments;
 		text = '';
 		attachments = [];
 		pinned = true;
 		focusBox();
+		// In a call, what is typed is said into it and answered aloud
+		if (call.on && mode === 'text' && files.length === 0) {
+			call.say(prompt);
+			void session.said('user', prompt);
+			return;
+		}
 		try {
-			if (mode === 'image') await session.makeImages(prompt);
-			else if (mode === 'video') await session.makeVideo(prompt);
+			if (mode === 'image') await session.makeImages(prompt, files);
+			else if (mode === 'video') await session.makeVideo(prompt, files);
 			else await session.send(prompt, files, servers);
 		} catch (err) {
 			text = prompt;
@@ -308,18 +391,21 @@
 	}
 
 	async function attachFiles() {
-		const picked = await chooseFiles([reads.image ? 'image/*' : '', reads.audio ? 'audio/*' : ''].filter(Boolean).join(','));
+		const picked = await chooseFiles((['image', 'video', 'audio'] as const).filter((k) => reads[k]).map((k) => `${k}/*`).join(','));
 		const kept: File[] = [];
-		hearing = picked.some((f) => kindOf(f) === 'audio');
+		// A text model hears audio the browser has made a format it reads, a model working from audio is given the file as it is
+		hearing = !media && picked.some((f) => kindOf(f) === 'audio');
 		try {
-			for (const f of picked) {
-				const kind = kindOf(f);
+			for (const picked_ of picked) {
+				const kind = kindOf(picked_);
 				if (!kind || !reads[kind]) {
-					toast.error(`${f.name} was not attached`, `${session.model} reads ${reads.image && reads.audio ? 'images and audio' : reads.audio ? 'audio' : 'images'}`);
+					toast.error(`${picked_.name} was not attached`, `${session.model} ${media ? 'works from' : 'reads'} ${taken.join(', ')}`);
 					continue;
 				}
+				// A file the browser gave no media type is given the one its name stands for
+				const f = picked_.type ? picked_ : new File([picked_], picked_.name, { type: typeOf(picked_) });
 				try {
-					kept.push(kind === 'audio' ? await sendable(f) : f);
+					kept.push(kind === 'audio' && !media ? await sendable(f) : f);
 				} catch (err) {
 					toast.error(`${f.name} could not be read as audio`, reason(err));
 				}
@@ -327,7 +413,7 @@
 		} finally {
 			hearing = false;
 		}
-		attachments = [...attachments, ...kept].slice(0, 8);
+		attachments = [...attachments, ...kept];
 	}
 
 	async function record() {
@@ -351,7 +437,7 @@
 				if (heard) text = text.trim() ? `${text.trimEnd()} ${heard}` : heard;
 				else toast.info('Nothing was heard in the recording');
 			} else {
-				attachments = [...attachments, new File([wav], `Recording ${clock(seconds)}.wav`, { type: 'audio/wav' })].slice(0, 8);
+				attachments = [...attachments, new File([wav], `Recording ${clock(seconds)}.wav`, { type: 'audio/wav' })];
 			}
 		} catch (err) {
 			toast.error(into === 'transcribe' ? 'Transcription failed' : 'Recording failed', reason(err));
@@ -560,7 +646,7 @@
 		{:else if mode === 'image'}
 			<Turn turn={draftTurn} {session} name={assistantName} streaming>
 				<div class="tiles">
-					{#each { length: session.media.imageCount } as _, i (i)}
+					{#each { length: session.media.count || 1 } as _, i (i)}
 						<NeoSkeletonText lines={1} width="256px" height="256px" />
 					{/each}
 				</div>
@@ -583,21 +669,38 @@
 {#snippet composer()}
 	<div class="dock">
 		{#if media}
+			<!-- Every box starts empty, and an empty or zero one is not sent: the runtime makes the answer at what its launch set -->
 			<FieldRow>
-				<Select value={session.media.imageSize} options={sizeOptions} label="Size" onchange={(v) => v && (session.media.imageSize = v)} />
-				<Slider bind:value={() => session.media.imageSteps, (n) => (session.media.imageSteps = n ?? 1)} min={1} max={100} label="Steps" />
+				<NumberField bind:value={session.media.width} min={0} unit="px" label="Width" unset="the runtime's" emptyZero optional plain />
+				<NumberField bind:value={session.media.height} min={0} unit="px" label="Height" unset="the runtime's" emptyZero optional plain />
+				<NumberField bind:value={session.media.steps} min={0} label="Steps" unset="the runtime's" emptyZero optional plain />
 				{#if mode === 'image'}
-					<Slider bind:value={() => session.media.imageCount, (n) => (session.media.imageCount = n ?? 1)} min={1} max={4} label="Images" />
+					<NumberField bind:value={session.media.count} min={0} label="Images" unset="the runtime's" emptyZero optional plain />
 				{:else}
-					<Slider bind:value={() => session.media.videoSeconds, (n) => (session.media.videoSeconds = n ?? 1)} min={1} max={30} unit="s" label="Length" />
-					<Select value={session.media.videoFps} options={fpsOptions} label="Frames per second" onchange={(v) => v && (session.media.videoFps = v)} />
+					<NumberField bind:value={session.media.seconds} min={0} unit="s" label="Length" unset="the runtime's" emptyZero optional plain fraction />
+					<NumberField bind:value={session.media.fps} min={0} unit="fps" label="Frame rate" unset="the runtime's" emptyZero optional plain />
 				{/if}
 			</FieldRow>
-		{:else if attachments.length}
+		{/if}
+		{#if attachments.length}
 			<div class="pills">
 				{#each attachments as f, i (i)}
 					<NeoPill size="small" close label={f.name} color={unread.includes(f) ? 'warning' : undefined} onClose={() => (attachments = attachments.filter((_, j) => j !== i))} />
 				{/each}
+			</div>
+		{/if}
+		{#if call.on}
+			<div class="rec" role="status">
+				<span class="ring" class:theirs={call.phase === 'speaking'} style:--level={call.muted && call.phase !== 'speaking' ? 0 : call.level} aria-hidden="true"></span>
+				<span>{phaseLabel[call.phase]}</span>
+				<span class="num">{clock(call.seconds)}</span>
+				<span class="secondary">{call.phase === 'speaking' ? 'Talk over it to stop it' : call.muted ? 'The microphone is off' : `${assistantName} is listening`}</span>
+				<span class="recacts">
+					<NeoButton text aria-pressed={call.muted} onclick={() => (call.muted = !call.muted)}>
+						{#snippet icon()}{#if call.muted}<MicrophoneSlashIcon size={16} />{:else}<MicrophoneIcon size={16} />{/if}{/snippet}{call.muted ? 'Unmute' : 'Mute'}
+					</NeoButton>
+					<NeoButton text color="error" onclick={() => call.end()}>{#snippet icon()}<PhoneDisconnectIcon size={16} weight="fill" />{/snippet}Hang up</NeoButton>
+				</span>
 			</div>
 		{/if}
 		{#if recorder.on || hearing}
@@ -617,13 +720,20 @@
 			</div>
 		{/if}
 		<div class="line">
-			{#if attach && !media}
+			{#if attach}
 				<span class="beside"><NeoButton text aria-label={attachLabel} title={attachLabel} disabled={hearing} onclick={attachFiles}>{#snippet icon()}<PaperclipIcon size={20} />{/snippet}</NeoButton></span>
 			{/if}
 			{#if mic}
 				<span class="beside">
-					<NeoButton text aria-label={micLabel} title={micLabel} aria-pressed={recorder.on} color={recorder.on ? 'error' : undefined} disabled={hearing} onclick={record}>
+					<NeoButton text aria-label={micLabel} title={micLabel} aria-pressed={recorder.on} color={recorder.on ? 'error' : undefined} disabled={hearing || call.on} onclick={record}>
 						{#snippet icon()}{#if recorder.on}<StopIcon size={20} weight="fill" />{:else}<MicrophoneIcon size={20} />{/if}{/snippet}
+					</NeoButton>
+				</span>
+			{/if}
+			{#if mode === 'text' && session.model !== ''}
+				<span class="beside">
+					<NeoButton text aria-label={callLabel} title={callLabel} aria-pressed={call.on} color={call.on ? 'error' : undefined} loading={calling} disabled={hearing || recorder.on} onclick={talk}>
+						{#snippet icon()}{#if call.on}<PhoneDisconnectIcon size={20} weight="fill" />{:else}<PhoneCallIcon size={20} />{/if}{/snippet}
 					</NeoButton>
 				</span>
 			{/if}
@@ -637,7 +747,7 @@
 			{#if note}
 				<span class="note">{note}</span>
 			{:else}
-				<span class="hint">{recorder.on ? 'Escape cancels the recording' : 'Enter sends, Shift and Enter starts a new line'}</span>
+				<span class="hint">{recorder.on ? 'Escape cancels the recording' : call.on ? 'Enter says what you type into the call' : 'Enter sends, Shift and Enter starts a new line'}</span>
 			{/if}
 			{#if contextUsed > 0 && contextMax > 0}
 				<span class="gauge" title="{num(contextUsed)} of {num(contextMax)} context tokens used">
@@ -912,6 +1022,20 @@
 		50% {
 			opacity: 0.35;
 		}
+	}
+	/* Whoever is making sound in a call swells the ring, the person's in the accent and the model's in green */
+	.ring {
+		width: 10px;
+		height: 10px;
+		margin: 0 6px;
+		background: var(--neo-color-primary);
+		border-radius: 50%;
+		box-shadow: 0 0 0 calc(var(--level, 0) * 9px) color-mix(in srgb, var(--neo-color-primary) 30%, transparent);
+		transition: box-shadow 80ms linear;
+	}
+	.ring.theirs {
+		background: var(--neo-color-success);
+		box-shadow: 0 0 0 calc(var(--level, 0) * 9px) color-mix(in srgb, var(--neo-color-success) 30%, transparent);
 	}
 	.recacts {
 		display: inline-flex;

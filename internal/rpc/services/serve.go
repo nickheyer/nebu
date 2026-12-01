@@ -62,6 +62,11 @@ func (s *InstanceService) StopInstance(ctx context.Context, req *connect.Request
 	return reply(&v1.StopInstanceResponse{Instance: in}, err)
 }
 
+func (s *InstanceService) StartInstance(ctx context.Context, req *connect.Request[v1.StartInstanceRequest]) (*connect.Response[v1.StartInstanceResponse], error) {
+	in, task, err := s.instances.Start(ctx, req.Msg.GetId())
+	return reply(&v1.StartInstanceResponse{Instance: in, Task: task}, err)
+}
+
 func (s *InstanceService) Logs(ctx context.Context, req *connect.Request[v1.LogsRequest], stream *connect.ServerStream[v1.LogsResponse]) error {
 	return wrap(s.instances.Logs(ctx, req.Msg.GetId(), req.Msg.GetFollow(), int(req.Msg.GetTail()), func(lines []string) error {
 		return stream.Send(&v1.LogsResponse{Lines: lines})
@@ -150,6 +155,16 @@ func (s *SlotService) EvictSlot(ctx context.Context, req *connect.Request[v1.Evi
 func (s *SlotService) RelaunchSlot(ctx context.Context, req *connect.Request[v1.RelaunchSlotRequest]) (*connect.Response[v1.RelaunchSlotResponse], error) {
 	slot, in, task, err := s.slots.Relaunch(ctx, req.Msg.GetId())
 	return reply(&v1.RelaunchSlotResponse{Slot: slot, Instance: in, Task: task}, err)
+}
+
+func (s *SlotService) StopSlot(ctx context.Context, req *connect.Request[v1.StopSlotRequest]) (*connect.Response[v1.StopSlotResponse], error) {
+	slot, err := s.slots.Stop(ctx, req.Msg.GetId())
+	return reply(&v1.StopSlotResponse{Slot: slot}, err)
+}
+
+func (s *SlotService) RestartSlot(ctx context.Context, req *connect.Request[v1.RestartSlotRequest]) (*connect.Response[v1.RestartSlotResponse], error) {
+	slot, task, err := s.slots.Restart(ctx, req.Msg.GetId(), req.Msg.GetDrainFirst())
+	return reply(&v1.RestartSlotResponse{Slot: slot, Task: task}, err)
 }
 
 // Serves task listing and watching

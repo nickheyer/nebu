@@ -20,6 +20,7 @@ import (
 	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/internal/tools"
+	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/chattemplate"
 	"github.com/nickheyer/nebu/pkg/datalayer"
 	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
@@ -29,6 +30,8 @@ import (
 	"github.com/nickheyer/nebu/pkg/metrics"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/nickheyer/nebu/pkg/speech"
+	blobstore "github.com/nickheyer/nebu/pkg/store"
 	"github.com/nickheyer/nebu/pkg/stub"
 	"github.com/nickheyer/nebu/pkg/telemetry"
 	"github.com/prometheus/client_golang/prometheus"
@@ -41,6 +44,17 @@ const testNode = "n1"
 type fakeRuntimes struct {
 	api     map[string]v1.ApiFlavor
 	handoff map[string]string
+	// What a runtime's speech takes for a model known by name alone, runtimes absent here saying nothing
+	speech map[string]*runtimes.SpeechTraits
+}
+
+func (r fakeRuntimes) Speech(id, model string) *runtimes.SpeechTraits { return r.speech[id] }
+
+func (r fakeRuntimes) SpeechFamily(id, model string) string {
+	if r.speech[id] == nil {
+		return ""
+	}
+	return speech.Named(model)
 }
 
 func (r fakeRuntimes) API(id string) v1.ApiFlavor {
@@ -67,6 +81,32 @@ type fakeInstances struct {
 	// The reasoning effort levels of each instance, instances absent here taking none
 	efforts map[string]fakeEfforts
 	vllm    map[string]map[string]string
+	// What each instance's speech endpoint takes, instances absent here saying nothing
+	speech map[string]*runtimes.SpeechTraits
+	// What an instance serves beside chat when a test says so outright
+	caps map[string][]string
+	// The params each instance's launch set, instances absent here setting none
+	params map[string]map[string]string
+	// What each instance's model takes to work from by mode, instances absent here saying nothing
+	inputs map[string]map[string]map[string]bool
+}
+
+func (f *fakeInstances) Inputs(id, mode string) map[string]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.inputs[id][mode]
+}
+
+func (f *fakeInstances) Param(id, name string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.params[id][name]
+}
+
+func (f *fakeInstances) Speech(id string) *runtimes.SpeechTraits {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.speech[id]
 }
 
 // The reasoning effort levels of a model, lowest first, the provider's word on some, and its default
@@ -123,6 +163,12 @@ func (f *fakeInstances) Modes(id string) []string {
 func (f *fakeInstances) Audio(id string) ([]string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if caps, ok := f.caps[id]; ok {
+		return caps, false
+	}
+	if f.speech[id] != nil {
+		return []string{runtimes.CapabilitySpeech}, false
+	}
 	return runtimes.VLLM{}.Audio(f.vllm[id], nil)
 }
 
@@ -150,6 +196,8 @@ type harness struct {
 	hreg  *health.Registry
 	// Every sampled span as it ends
 	spans *tracetest.InMemoryExporter
+	// The voices callers speak with, nil unless the test asked for them
+	voices *voices.Manager
 }
 
 // Options a test changes on the gateway it starts
@@ -171,6 +219,10 @@ type setup struct {
 	adapters Adapters
 	// The credentials provider sources are reached with, none when nil
 	creds Credentials
+	// Keeps voices over the gateway's own database
+	voices bool
+	// The routes and the voice a request naming none falls back to
+	defaults *v1.VoiceDefaults
 }
 
 func newHarness(t *testing.T, opts ...func(*setup)) *harness {
@@ -217,7 +269,16 @@ func newHarness(t *testing.T, opts ...func(*setup)) *harness {
 	}
 	inst := &fakeInstances{support: map[string]v1.ToolSupport{}, modes: map[string][]string{}, templates: map[string]*chattemplate.Template{}, files: map[string]string{}}
 	hreg := health.NewRegistry()
+	var kept *voices.Manager
+	if s.voices {
+		blobs, err := blobstore.Open(filepath.Join(t.TempDir(), "store"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept = &voices.Manager{DB: d, Blobs: blobs, Log: log}
+	}
 	g, err := New(Deps{
+		Voices: kept, VoiceDefaults: func() *v1.VoiceDefaults { return s.defaults },
 		Pools: mgr, Resolver: mgr, Manager: mgr, Store: mgr.Store(), Sampler: mgr.Sampler(), DB: d, Events: bus, Guard: s.guard,
 		Tools: tools.New(log, bus), Peers: s.peers, Runtimes: s.runtimes, Instances: inst, Adapters: s.adapters, Credentials: s.creds,
 		Metrics: mreg, Telemetry: tp, Health: hreg, Logger: log,
@@ -254,7 +315,7 @@ func newHarness(t *testing.T, opts ...func(*setup)) *harness {
 		shutdown(context.Background())
 		d.Close()
 	})
-	return &harness{t: t, g: g, mgr: mgr, db: d, bus: bus, store: mgr.Store(), inst: inst, srv: srv, reg: reg, hreg: hreg, spans: spans}
+	return &harness{t: t, g: g, mgr: mgr, db: d, bus: bus, store: mgr.Store(), inst: inst, srv: srv, reg: reg, hreg: hreg, spans: spans, voices: kept}
 }
 
 // A model key per test model name

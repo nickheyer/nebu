@@ -21,6 +21,11 @@ logging:
 # gateway:
 #   listen: 127.0.0.1:8486         # a listener of its own, the API listener when unset
 #   trace_retention: 168h
+#   realtime:                      # spoken conversations over /v1/realtime, unbounded unless a bound is set
+#     max_session: 60m             # the longest one may run
+#     max_sessions: 16             # how many are held at once
+#     max_buffer: 5m               # audio sent and not yet taken by a turn
+#     idle: 10m                    # how long one may sit with no audio and no event
 #   flow_control:
 #     queue_capacity: 1024
 #     queue_timeout_ms: 30000

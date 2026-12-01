@@ -26,8 +26,6 @@ const (
 	MaxTitle = 200
 	// Characters of the first message a generated title keeps
 	titleChars = 60
-	// Largest image stored, in bytes
-	MaxFileBytes = 16 << 20
 	// Characters of a conversation or file id
 	maxID = 64
 	// Owner of conversations made with the daemon token or with auth.disabled
@@ -341,9 +339,6 @@ func (m *Manager) PutFile(ctx context.Context, owner db.ChatOwner, f *v1.ChatFil
 	}
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: file %s is empty", ErrChat, f.GetId())
-	}
-	if len(data) > MaxFileBytes {
-		return nil, fmt.Errorf("%w: file %s is %d bytes, more than the %d allowed", ErrChat, f.GetId(), len(data), MaxFileBytes)
 	}
 	saved := proto.Clone(f).(*v1.ChatFile)
 	saved.SizeBytes = uint64(len(data))

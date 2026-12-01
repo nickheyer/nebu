@@ -2,13 +2,18 @@ package instances
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/internal/instances/fake"
 	"github.com/nickheyer/nebu/internal/pools"
+	"github.com/nickheyer/nebu/internal/tasks"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/runtimes"
 )
 
 // The argument after a flag in a fake process command line
@@ -131,5 +136,231 @@ func TestIdleWindowCountsScrapedLoad(t *testing.T) {
 	m.Load = nil
 	if _, _, err := m.Run(ctx, run); err == nil || !strings.Contains(err.Error(), "scraped load") {
 		t.Fatalf("idle unload without a scrape reader is refused: %v", err)
+	}
+}
+
+// The run tasks of an instance other than the one given
+func otherRuns(m *Manager, id, task string) []string {
+	var out []string
+	for _, t := range m.Tasks.List(false) {
+		if t.GetLabels()["instance"] == id && t.GetId() != task {
+			out = append(out, t.GetTitle())
+		}
+	}
+	return out
+}
+
+// Cancelling an instance's launch task stops it as a stop request does, its intent cleared and no launch tried again
+func TestCancelledLaunchTaskStopsTheInstance(t *testing.T) {
+	quickBackoff(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSeatNode(t, ctx)
+	m := n.manager(t, ctx, nil)
+	in, task, err := m.Run(ctx, soloRun(map[string]string{fake.ParamHang: "true"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the process launched", func() bool { return n.launcher.Launches("solo") == 1 })
+	if _, err := m.Tasks.Cancel(task.GetId()); err != nil {
+		t.Fatal(err)
+	}
+	stopped := waitState(t, m, in.GetId(), v1.InstanceState_INSTANCE_STATE_STOPPED)
+	if stopped.GetDesiredRunning() {
+		t.Fatal("a cancelled launch keeps the instance wanted")
+	}
+	if final, err := m.Tasks.Wait(ctx, task.GetId()); err != nil || final.GetState() != v1.TaskState_TASK_STATE_CANCELED {
+		t.Fatalf("the launch task ended %v %v", final.GetState(), err)
+	}
+	// Several restart delays pass and nothing launches again
+	time.Sleep(300 * time.Millisecond)
+	if got := n.launcher.Launches("solo"); got != 1 {
+		t.Fatalf("%d launches after the cancel, want the one cancelled", got)
+	}
+	if rec := current(t, m, in.GetId()); rec.GetState() != v1.InstanceState_INSTANCE_STATE_STOPPED || rec.GetDesiredRunning() {
+		t.Fatalf("state %s desired %v", rec.GetState(), rec.GetDesiredRunning())
+	}
+	if others := otherRuns(m, in.GetId(), task.GetId()); len(others) != 0 {
+		t.Fatalf("tasks started after the cancel %v", others)
+	}
+	if _, ok := n.registrar.Named("solo"); ok {
+		t.Fatal("a stopped instance keeps no route")
+	}
+}
+
+// A daemon closing during a launch, or its task manager shutting down, keeps the instance wanted for the next daemon
+func TestShutdownDuringLaunchKeepsIntent(t *testing.T) {
+	quickBackoff(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSeatNode(t, ctx)
+	m := n.manager(t, ctx, nil)
+	in, _, err := m.Run(ctx, soloRun(map[string]string{fake.ParamHang: "true"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the process launched", func() bool { return n.launcher.Launches("solo") == 1 })
+	m.Close()
+	if rec := current(t, m, in.GetId()); rec.GetState() != v1.InstanceState_INSTANCE_STATE_STOPPED || !rec.GetDesiredRunning() {
+		t.Fatalf("closed during a launch: state %s desired %v", rec.GetState(), rec.GetDesiredRunning())
+	}
+
+	// The task manager's own context ending cancels the task without it counting as a person's cancel
+	other := n.manager(t, ctx, nil)
+	base, closeTasks := context.WithCancel(ctx)
+	other.Tasks = tasks.New(base, other.Log, n.db, other.Events)
+	again, task, err := other.Run(ctx, &v1.RunRequest{SourceId: "src", Repo: "org/model", Group: "q4", RuntimeId: fake.RuntimeID, Name: "held", Params: map[string]string{fake.ParamHang: "true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the second process launched", func() bool { return n.launcher.Launches("held") == 1 })
+	closeTasks()
+	if final, err := other.Tasks.Wait(ctx, task.GetId()); err != nil || final.GetState() != v1.TaskState_TASK_STATE_CANCELED {
+		t.Fatalf("the launch task ended %v %v", final.GetState(), err)
+	}
+	if !current(t, other, again.GetId()).GetDesiredRunning() {
+		t.Fatal("the task manager shutting down cleared the instance's intent")
+	}
+	other.Close()
+	if rec := current(t, other, again.GetId()); !Terminal(rec.GetState()) || !rec.GetDesiredRunning() {
+		t.Fatalf("closed after its task manager: state %s desired %v", rec.GetState(), rec.GetDesiredRunning())
+	}
+}
+
+// An attempt started after a stop was asked for ends before its launch begins, the stop having found no attempt to cancel
+func TestAttemptAfterStopEndsAtOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSeatNode(t, ctx)
+	m := n.manager(t, ctx, nil)
+	in := m.newInstance(&v1.Instance{Id: db.NewID(), Name: "late", State: v1.InstanceState_INSTANCE_STATE_STARTING}, fake.Runtime{})
+	ran := make(chan struct{}, 1)
+	a := in.startAttempt("run late", func(ctx context.Context, h *tasks.Handle) error {
+		ran <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	select {
+	case <-a.finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an attempt after a stop kept running")
+	}
+	if len(ran) != 0 || !errors.Is(a.err, errStopped) {
+		t.Fatalf("the launch ran %v, error %v", len(ran) != 0, a.err)
+	}
+}
+
+// A stopped record and a failed one a previous daemon left start again in place under their ids, a live one, a slot's or a seat's refused
+func TestStartRelaunchesInPlace(t *testing.T) {
+	quickBackoff(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSeatNode(t, ctx)
+	m := n.manager(t, ctx, nil)
+	in, _, err := m.Run(ctx, soloRun(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, m, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
+	if _, _, err := m.Start(ctx, in.GetId()); !errors.Is(err, runtimes.ErrParam) || !strings.Contains(err.Error(), "already") {
+		t.Fatalf("starting a live instance: %v", err)
+	}
+	if _, err := m.Stop(ctx, in.GetId()); err != nil {
+		t.Fatal(err)
+	}
+	// Two starts at once start one run
+	var wg sync.WaitGroup
+	results := make([]error, 2)
+	starts := make([]*v1.Task, 2)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, starts[i], results[i] = m.Start(ctx, in.GetId())
+		}()
+	}
+	wg.Wait()
+	var task *v1.Task
+	for i, err := range results {
+		switch {
+		case err == nil && task == nil:
+			task = starts[i]
+		case err == nil:
+			t.Fatal("two starts at once both started a run")
+		case !errors.Is(err, runtimes.ErrParam):
+			t.Fatalf("the second start: %v", err)
+		}
+	}
+	if task == nil || task.GetTitle() != "start solo" {
+		t.Fatalf("the start answered task %v, errors %v", task, results)
+	}
+	ready := waitState(t, m, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
+	if ready.GetId() != in.GetId() || !ready.GetDesiredRunning() || ready.GetError() != "" || n.launcher.Launches("solo") != 2 {
+		t.Fatalf("started again as %s desired %v error %q after %d launches", ready.GetId(), ready.GetDesiredRunning(), ready.GetError(), n.launcher.Launches("solo"))
+	}
+	if _, ok := n.registrar.Named("solo"); !ok {
+		t.Fatal("the start names its route again")
+	}
+	if _, err := m.Stop(ctx, in.GetId()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another live instance holding the name refuses the start
+	taken, _, err := m.Run(ctx, soloRun(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, m, taken.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
+	if _, _, err := m.Start(ctx, in.GetId()); !errors.Is(err, runtimes.ErrParam) || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("starting under a name another instance holds: %v", err)
+	}
+	if _, err := m.Stop(ctx, taken.GetId()); err != nil {
+		t.Fatal(err)
+	}
+
+	// A slot's occupant and a seat start with their slot and formation
+	for _, rec := range []*v1.Instance{
+		{Id: db.NewID(), Name: "slotted", SlotId: "s1", State: v1.InstanceState_INSTANCE_STATE_STOPPED, Request: soloRun(nil)},
+		{Id: db.NewID(), Name: "seated", Seat: &v1.SeatSpec{FormationId: "f1", Name: "chain"}, State: v1.InstanceState_INSTANCE_STATE_FAILED, Request: soloRun(nil)},
+	} {
+		m.mu.Lock()
+		m.list = append(m.list, m.newInstance(rec, fake.Runtime{}))
+		m.mu.Unlock()
+		want := "run the formation"
+		if rec.GetSlotId() != "" {
+			want = "start the slot"
+		}
+		if _, _, err := m.Start(ctx, rec.GetId()); !errors.Is(err, runtimes.ErrParam) || !strings.Contains(err.Error(), want) {
+			t.Fatalf("starting %s: %v", rec.GetName(), err)
+		}
+	}
+
+	// A record that failed under a previous daemon starts again with its error and what triage read of it cleared
+	failed := current(t, m, in.GetId())
+	failed.State, failed.Error = v1.InstanceState_INSTANCE_STATE_FAILED, "boom"
+	failed.Triage = []*v1.TriageHit{{Id: "boom", Summary: "the last run went boom", Line: "boom"}}
+	if err := n.db.PutInstance(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	second := n.manager(t, ctx, nil)
+	if err := second.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rec := current(t, second, in.GetId()); rec.GetState() != v1.InstanceState_INSTANCE_STATE_FAILED || rec.GetDesiredRunning() {
+		t.Fatalf("recovered %s desired %v", rec.GetState(), rec.GetDesiredRunning())
+	}
+	started, _, err := second.Start(ctx, in.GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.GetId() != in.GetId() || started.GetError() != "" || len(started.GetTriage()) != 0 || started.GetState() != v1.InstanceState_INSTANCE_STATE_STARTING {
+		t.Fatalf("started %v", started)
+	}
+	again := waitState(t, second, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
+	if again.GetId() != in.GetId() || n.launcher.Launches("solo") != 4 {
+		t.Fatalf("started the failed record as %s after %d launches", again.GetId(), n.launcher.Launches("solo"))
+	}
+	if _, err := second.Stop(ctx, in.GetId()); err != nil {
+		t.Fatal(err)
 	}
 }

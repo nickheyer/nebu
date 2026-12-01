@@ -23,6 +23,10 @@ type Family struct {
 // Language is the blueprint for models served by language runtimes.
 const Language = "language"
 
+// Speech is the blueprint for models that answer in audio. Its slots are the checkpoint's own files, and the parts
+// it loads beside them are whatever weight groups its repository keeps in the subdirectories of its own
+const Speech = "speech"
+
 func req(slot string, p Part) Fill { return Fill{Part: p, Slot: slot, Required: true} }
 func opt(slot string, p Part) Fill { return Fill{Part: p, Slot: slot} }
 
@@ -237,6 +241,12 @@ var families = []Family{
 			req(SlotConfig, Part{Kind: "config", Name: "architecture config"}),
 			opt(SlotTokenizer, Part{Kind: "tokenizer", Name: "tokenizer and chat template"}),
 			opt(SlotProjector, Part{Kind: "projector", Name: "vision or audio projector"}),
+		}},
+	{ID: Speech, Name: "Speech model", Pipeline: "speech", Makes: "speech from text, in a voice cloned from a clip, described in words, or the model's own",
+		Fills: []Fill{
+			req(SlotWeights, Part{Kind: "weights", Name: "weights"}),
+			req(SlotConfig, Part{Kind: "config", Name: "architecture config"}),
+			opt(SlotTokenizer, Part{Kind: "tokenizer", Name: "tokenizer"}),
 		}},
 }
 

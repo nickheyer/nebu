@@ -22,12 +22,8 @@ import (
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
-const (
-	// Maximum attachment size to read.
-	attachmentMax = 25 << 20
-	// Gateway trace ID header.
-	traceHeader = "X-Nebu-Trace"
-)
+// Gateway trace ID header.
+const traceHeader = "X-Nebu-Trace"
 
 var (
 	// Video polling interval.
@@ -109,7 +105,7 @@ func (r *runner) chat(ctx context.Context, p *v1.Persona, model string, req *cha
 		return out, gatewayError(flavor, resp)
 	}
 	if !req.Stream {
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, attachmentMax))
+		raw, err := io.ReadAll(resp.Body)
 		if err != nil {
 			return out, err
 		}
@@ -140,6 +136,7 @@ func (r *runner) chat(ctx context.Context, p *v1.Persona, model string, req *cha
 }
 
 // Generates images using the persona's model and returns files.
+// A count, size or steps left unset is not sent, so the runtime's own settings apply.
 func (r *runner) images(ctx context.Context, p *v1.Persona, model, prompt, initImage string, count int) ([]file, string, error) {
 	media := r.spec.GetMedia()
 	if style := strings.TrimSpace(p.GetImageStyle()); style != "" {
@@ -148,7 +145,13 @@ func (r *runner) images(ctx context.Context, p *v1.Persona, model, prompt, initI
 	if count <= 0 {
 		count = int(media.GetImageCount())
 	}
-	req := map[string]any{"model": model, "prompt": prompt, "n": count, "size": media.GetImageSize(), "response_format": "b64_json"}
+	req := map[string]any{"model": model, "prompt": prompt, "response_format": "b64_json"}
+	if count > 0 {
+		req["n"] = count
+	}
+	if size := media.GetImageSize(); size != "" {
+		req["size"] = size
+	}
 	if neg := p.GetNegativePrompt(); neg != "" {
 		req["negative_prompt"] = neg
 	}
@@ -174,7 +177,7 @@ func (r *runner) images(ctx context.Context, p *v1.Persona, model, prompt, initI
 			B64JSON string `json:"b64_json"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, attachmentMax*4)).Decode(&res); err != nil {
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return nil, trace, fmt.Errorf("the gateway answered in a shape the bot could not read: %w", err)
 	}
 	format := strings.ToLower(res.OutputFormat)
@@ -196,6 +199,7 @@ func (r *runner) images(ctx context.Context, p *v1.Persona, model, prompt, initI
 }
 
 // Generates a video and returns the completed file.
+// A size, length or frame rate left unset is not sent, so the runtime's own settings apply.
 func (r *runner) video(ctx context.Context, p *v1.Persona, model, prompt, initImage string, controlFrames []string) (*file, string, error) {
 	media := r.spec.GetMedia()
 	req := map[string]any{"model": model, "prompt": prompt}
@@ -275,7 +279,12 @@ func (r *runner) video(ctx context.Context, p *v1.Persona, model, prompt, initIm
 			if err != nil {
 				return nil, trace, err
 			}
-			data, err := io.ReadAll(io.LimitReader(content.Body, int64(media.GetMaxUploadBytes())+1))
+			// One byte past a limit the bot was given is enough to tell the video is over it, and with none it is read whole
+			var body io.Reader = content.Body
+			if limit := media.GetMaxUploadBytes(); limit > 0 {
+				body = io.LimitReader(content.Body, int64(limit)+1)
+			}
+			data, err := io.ReadAll(body)
 			content.Body.Close()
 			if err != nil {
 				return nil, trace, err
@@ -355,11 +364,8 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// Reads an attachment within the size limit.
-func (r *runner) download(ctx context.Context, url string, size int) ([]byte, error) {
-	if size > attachmentMax {
-		return nil, fmt.Errorf("attachment is %d bytes, over the %d the bot reads", size, attachmentMax)
-	}
+// Reads an attachment whole.
+func (r *runner) download(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -372,14 +378,7 @@ func (r *runner) download(ctx context.Context, url string, size int) ([]byte, er
 	if resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, fmt.Errorf("attachment answered %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, attachmentMax+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > attachmentMax {
-		return nil, fmt.Errorf("attachment is over the %d bytes the bot reads", attachmentMax)
-	}
-	return data, nil
+	return io.ReadAll(resp.Body)
 }
 
 func isImage(a *discordgo.MessageAttachment) bool {
@@ -398,7 +397,7 @@ func (r *runner) attachmentParts(ctx context.Context, m *discordgo.Message) ([]c
 	for _, a := range m.Attachments {
 		switch {
 		case isImage(a):
-			data, err := r.download(ctx, a.URL, a.Size)
+			data, err := r.download(ctx, a.URL)
 			if err != nil {
 				return nil, nil, fmt.Errorf("image %s: %w", a.Filename, err)
 			}
@@ -409,7 +408,7 @@ func (r *runner) attachmentParts(ctx context.Context, m *discordgo.Message) ([]c
 				notes = append(notes, "[video attachment: "+a.Filename+"]")
 				continue
 			}
-			data, err := r.download(ctx, a.URL, a.Size)
+			data, err := r.download(ctx, a.URL)
 			if err != nil {
 				return nil, nil, fmt.Errorf("video %s: %w", a.Filename, err)
 			}
@@ -447,10 +446,11 @@ func (r *runner) frames(ctx context.Context, data []byte, name string, want int)
 	if err := os.WriteFile(in, data, 0o600); err != nil {
 		return nil, err
 	}
-	// Sample at 1 fps, up to twice the requested count, then thin long clips.
+	// Sample at 1 fps, up to four times the requested count, then thin long clips.
+	// Frames keep the video's own size, the model's runtime deciding what it takes.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "-hide_banner", "-loglevel", "error", "-i", in, "-vf", "fps=1,scale='min(768,iw)':-2", "-frames:v", fmt.Sprint(want*4), filepath.Join(dir, "frame-%04d.png"))
+	cmd := exec.CommandContext(ctx, path, "-hide_banner", "-loglevel", "error", "-i", in, "-vf", "fps=1", "-frames:v", fmt.Sprint(want*4), filepath.Join(dir, "frame-%04d.png"))
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("ffmpeg: %s", strings.TrimSpace(firstNonEmpty(string(out), err.Error())))
 	}

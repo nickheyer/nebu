@@ -253,7 +253,7 @@ func (m *Manager) chatTemplate(in *instance) *v1.ChatTemplate {
 	if tp.GetError() != "" || chattemplate.Probed(tp) {
 		return tp
 	}
-	if m.Store == nil || m.Runtimes.API(rec.GetRuntimeId()) == v1.ApiFlavor_API_FLAVOR_SDCPP || m.remote(rec.GetRuntimeId()) {
+	if m.Store == nil || m.Runtimes.API(rec.GetRuntimeId()) == v1.ApiFlavor_API_FLAVOR_SDCPP || m.remote(rec.GetRuntimeId()) || chatless(in.rt, rec) {
 		return nil
 	}
 	probed := chattemplate.Describe(m.launchTemplate(rec))
@@ -335,34 +335,56 @@ func (m *Manager) dropRoute(ctx context.Context, in *instance) {
 	m.Registrar.Unpublish(ctx, ownerOf(rec.GetId()))
 }
 
-// Reads the img_gen and vid_gen modes a stable-diffusion.cpp server supports
-func diffusionModes(ctx context.Context, endpoint string) ([]string, error) {
+// Reads the img_gen and vid_gen modes a stable-diffusion.cpp server supports and, by mode, what a request may give
+// its model to work from: init_image, end_image, ref_images, ref_videos, ref_audios and the rest by the server's own
+// names, nil from a server that lists none
+func diffusionModes(ctx context.Context, endpoint string) ([]string, map[string]map[string]bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(endpoint, "/")+sdcppCapabilities, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("capabilities answered %d", resp.StatusCode)
+		return nil, nil, fmt.Errorf("capabilities answered %d", resp.StatusCode)
 	}
+	return readCapabilities(raw)
+}
+
+// The modes and inputs in a capabilities answer, a feature that is not plainly on or off left out
+func readCapabilities(raw []byte) ([]string, map[string]map[string]bool, error) {
 	var caps struct {
-		SupportedModes []string `json:"supported_modes"`
+		SupportedModes []string                  `json:"supported_modes"`
+		FeaturesByMode map[string]map[string]any `json:"features_by_mode"`
 	}
 	if err := json.Unmarshal(raw, &caps); err != nil {
-		return nil, fmt.Errorf("capabilities: %w", err)
+		return nil, nil, fmt.Errorf("capabilities: %w", err)
 	}
 	if len(caps.SupportedModes) == 0 {
-		return nil, fmt.Errorf("capabilities list no generation mode")
+		return nil, nil, fmt.Errorf("capabilities list no generation mode")
 	}
-	return caps.SupportedModes, nil
+	var inputs map[string]map[string]bool
+	for mode, features := range caps.FeaturesByMode {
+		for name, on := range features {
+			if on, plain := on.(bool); plain {
+				if inputs == nil {
+					inputs = map[string]map[string]bool{}
+				}
+				if inputs[mode] == nil {
+					inputs[mode] = map[string]bool{}
+				}
+				inputs[mode][name] = on
+			}
+		}
+	}
+	return caps.SupportedModes, inputs, nil
 }
 
 // Adds the KV event and replay addresses of a rank to its labels when its runtime publishes them

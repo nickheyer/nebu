@@ -8,6 +8,7 @@ import PlayIcon from 'phosphor-svelte/lib/PlayIcon';
 import RobotIcon from 'phosphor-svelte/lib/RobotIcon';
 import ShareNetworkIcon from 'phosphor-svelte/lib/ShareNetworkIcon';
 import TreeStructureIcon from 'phosphor-svelte/lib/TreeStructureIcon';
+import UserSoundIcon from 'phosphor-svelte/lib/UserSoundIcon';
 import type { Role } from '#lib/auth/session.svelte.js';
 
 export type NavPage = {
@@ -28,6 +29,7 @@ const everyone: Role[] = ['inference', 'operator', 'admin'];
 export const pages: NavPage[] = [
 	{ id: 'host', path: '/', label: 'Host', icon: HardDrivesIcon, roles: operators, match: ['/', '/logs', '/tasks'], bottom: true, morpheus: true },
 	{ id: 'chat', path: '/chat', label: 'Chat', icon: ChatsCircleIcon, roles: everyone, match: ['/chat'], bottom: true },
+	{ id: 'voices', path: '/voices', label: 'Voices', icon: UserSoundIcon, roles: everyone, match: ['/voices'] },
 	{ id: 'models', path: '/models', label: 'Models', icon: CubeIcon, roles: operators, match: ['/models', '/discover'], morpheus: true },
 	{ id: 'serve', path: '/serve', label: 'Serve', icon: PlayIcon, roles: operators, match: ['/serve', '/runtimes'], bottom: true, morpheus: true },
 	{ id: 'gateway', path: '/traffic', label: 'Gateway', icon: TreeStructureIcon, roles: operators, match: ['/gateway', '/traffic'], bottom: true, morpheus: true },

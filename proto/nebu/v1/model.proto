@@ -52,8 +52,10 @@ enum ModelKind {
   MODEL_KIND_LANGUAGE = 1;
   // A diffusion model that generates images or video
   MODEL_KIND_DIFFUSION = 2;
-  // Diffusion component, such as an autoencoder or text encoder. Requires a diffusion model.
+  // A part another model loads and no runtime serves alone, such as a diffusion model's autoencoder or a speech model's codec
   MODEL_KIND_COMPONENT = 3;
+  // A model that answers in audio: speech synthesis, and omni models that talk
+  MODEL_KIND_SPEECH = 4;
 }
 
 // One file belonging to a model

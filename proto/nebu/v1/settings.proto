@@ -26,6 +26,18 @@ message Settings {
   Notifications notifications = 9;
   // Browser sessions and the proxies in front of them, the config file's when unset
   SignIn sign_in = 10;
+  // What speaks and listens when a request does not say
+  VoiceDefaults voice = 11;
+}
+
+// The routes and the voice a spoken conversation, a voice being made, or a request naming none falls back to
+message VoiceDefaults {
+  // The route that writes out what was said, the first ready one that transcribes when empty
+  string transcription_model = 1 [(buf.validate.field).string.max_len = 256];
+  // The route that speaks, the first ready one that does when empty
+  string speech_model = 2 [(buf.validate.field).string.max_len = 256];
+  // The voice spoken in, by name or id, the speech model's own choice when empty
+  string voice = 3 [(buf.validate.field).string.max_len = 128];
 }
 
 // What a webhook is told about

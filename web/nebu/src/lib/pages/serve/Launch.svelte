@@ -88,6 +88,8 @@
 	const model = $derived(modelPick ? (seen.get(modelPick) ?? live.models.get(modelPick)) : undefined);
 	const modelId = $derived(model ? modelKey(model) : '');
 	const diffusion = $derived(model?.descriptor?.kind === ModelKind.DIFFUSION);
+	// The kinds whose checkpoints run on parts kept apart from them: a diffusion model's encoders, a speech model's codec
+	const parted = $derived(diffusion || model?.descriptor?.kind === ModelKind.SPEECH);
 	let parts = $state<Part[]>([]);
 	let runtimes = $state<RuntimeStatus[] | undefined>(undefined);
 	let runtimeId = $state('');
@@ -360,7 +362,7 @@
 	$effect(() => {
 		const key = modelId;
 		parts = [];
-		if (!key || !diffusion) return;
+		if (!key || !parted) return;
 		const m = untrack(() => model);
 		if (!m) return;
 		const abort = new AbortController();
@@ -467,7 +469,7 @@
 				paramStates = [];
 				planWarning = res.plan?.detail ?? '';
 			} else {
-				const res = await rpc.estimate.estimate({ sourceId: m.sourceId, repo: m.repo, group: m.group, runtimeId, params: cleanParams(), slotId: slot?.id ?? '', exact: slot !== undefined, free }, { signal: abort.signal });
+				const res = await rpc.estimate.estimate({ sourceId: m.sourceId, repo: m.repo, group: m.group, runtimeId, installId, params: cleanParams(), slotId: slot?.id ?? '', exact: slot !== undefined, free }, { signal: abort.signal });
 				plan = res.plan;
 				paramStates = res.params;
 				planWarning = res.warning;
@@ -535,7 +537,7 @@
 		{:else}
 			<MemoryBars profile={live.host} instances={live.instances.values()} slots={live.slots.values()} {plan} only={chosenDevices} legend={false} />
 			<div class="verdict">
-				<Tip facts={[{ label: 'weights', value: bytes(plan.weightsBytes) }, { label: 'cache', value: bytes(plan.cacheBytes) }, { label: 'overhead', value: bytes(plan.overheadBytes) }, { label: 'host reserve', value: bytes(plan.reserveBytes) }]} tag="span">
+				<Tip facts={[{ label: 'weights', value: bytes(plan.weightsBytes) }, { label: 'cache', value: bytes(plan.cacheBytes) }, { label: 'overhead', value: bytes(plan.overheadBytes) }, { label: 'host reserve', value: bytes(plan.reserveBytes) }, { label: 'cache and overhead by', value: plan.projected ? `${runtime?.runtime?.name ?? 'the runtime'}'s own sizing` : "the planner's formulas" }]} tag="span">
 					<span class="reading"><Dot lamp={verdictLamp(verdict)} label={verdictLabel(verdict)} />{#if context > 0}<span class="muted">{contextLabel(context)} context</span>{/if}</span>
 				</Tip>
 				<span class="fill"></span>

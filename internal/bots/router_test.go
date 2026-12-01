@@ -2,6 +2,7 @@ package bots
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +203,12 @@ func TestPrefixCommandsMakeImagesAndVideo(t *testing.T) {
 	if job["kind"] != "img_gen" || job["request"].(map[string]any)["prompt"] != "a cat in a hat" {
 		t.Fatalf("job %v", job)
 	}
+	// Count and size left unset reach the runtime unsent, its own settings applying
+	for _, key := range []string{"batch_count", "width", "height"} {
+		if v, sent := job["request"].(map[string]any)[key]; sent {
+			t.Fatalf("unset %s reached the runtime as %v", key, v)
+		}
+	}
 	s.h.message(0, plain("31", "!video the cat waves"))
 	waitFor(t, "a video post", func() bool { return s.sentCount() == 2 })
 	if len(s.sent[1].msg.Files) != 1 || s.sent[1].msg.Files[0].Name != "video.webm" || s.sent[1].msg.Files[0].ContentType != "video/webm" {
@@ -220,6 +227,72 @@ func TestPrefixCommandsMakeImagesAndVideo(t *testing.T) {
 	waitFor(t, "models", func() bool { return s.sentCount() == 4 })
 	if !strings.Contains(s.sent[3].msg.Content, "`llm` chat") || !strings.Contains(s.sent[3].msg.Content, "`sd` images, video") {
 		t.Fatalf("models %q", s.sent[3].msg.Content)
+	}
+}
+
+// A count past Discord's files per message posts across several messages, the caption on the first
+func TestManyImagesPostAcrossMessages(t *testing.T) {
+	h := newHarness(t)
+	spec := quickSpec()
+	spec.Media = &v1.Media{ImageCount: 12, ImageSize: "1000x600"}
+	h.ready(t, spec)
+	s := h.session()
+	waitFor(t, "commands registered", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.commands["g1"]) == 7
+	})
+	s.mu.Lock()
+	for _, c := range s.commands["g1"] {
+		for _, o := range c.Options {
+			if c.Name == "imagine" && o.Name == "count" && (o.MaxValue != 0 || o.MinValue == nil || *o.MinValue != 1) {
+				t.Errorf("imagine count bounds min %v max %v", o.MinValue, o.MaxValue)
+			}
+		}
+	}
+	s.mu.Unlock()
+	s.h.message(0, plain("50", "!imagine a dozen cats"))
+	waitFor(t, "the image posts", func() bool { return s.sentCount() == 2 })
+	if len(s.sent[0].msg.Files) != discordFilesMax || !strings.Contains(s.sent[0].msg.Content, "a dozen cats") || s.sent[0].msg.Reference == nil {
+		t.Fatalf("first post %d files %q", len(s.sent[0].msg.Files), s.sent[0].msg.Content)
+	}
+	if len(s.sent[1].msg.Files) != 2 || s.sent[1].msg.Content != "" || s.sent[1].msg.Files[1].Name != "image-12.png" {
+		t.Fatalf("second post %d files %q", len(s.sent[1].msg.Files), s.sent[1].msg.Content)
+	}
+	req := h.upstream.lastJob()["request"].(map[string]any)
+	if req["batch_count"] != 12.0 || req["width"] != 1000.0 || req["height"] != 600.0 {
+		t.Fatalf("job %v", req)
+	}
+	imagine := &discordgo.Interaction{Type: discordgo.InteractionApplicationCommand, ChannelID: "c1", GuildID: "g1", Member: &discordgo.Member{User: &discordgo.User{ID: "u1", Username: "nick"}},
+		Data: discordgo.ApplicationCommandInteractionData{Name: "imagine", Options: []*discordgo.ApplicationCommandInteractionDataOption{
+			{Name: "prompt", Type: discordgo.ApplicationCommandOptionString, Value: "eleven dogs"},
+			{Name: "count", Type: discordgo.ApplicationCommandOptionInteger, Value: 11.0},
+		}}}
+	s.h.interact(0, imagine)
+	waitFor(t, "the image followups", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.followups) == 2
+	})
+	if len(s.followups[0].Files) != discordFilesMax || !strings.Contains(s.followups[0].Content, "eleven dogs") || len(s.followups[1].Files) != 1 || s.followups[1].Content != "" {
+		t.Fatalf("followups %d files %q, %d files %q", len(s.followups[0].Files), s.followups[0].Content, len(s.followups[1].Files), s.followups[1].Content)
+	}
+}
+
+func TestParcelsSplitTextAndFiles(t *testing.T) {
+	files := make([]file, 23)
+	for i := range files {
+		files[i] = file{name: fmt.Sprint(i)}
+	}
+	got := parcels(strings.Repeat("word ", 500), files)
+	if len(got) != 4 || got[0].text == "" || len(got[0].files) != 0 || got[1].text == "" || len(got[1].files) != 10 || got[2].text != "" || len(got[2].files) != 10 || len(got[3].files) != 3 || got[3].files[2].name != "22" {
+		t.Fatalf("parcels %+v", got)
+	}
+	if got := parcels("", nil); len(got) != 1 || got[0].text != "" || got[0].files != nil {
+		t.Fatalf("empty parcels %+v", got)
+	}
+	if got := parcels("hi", files[:10]); len(got) != 1 || got[0].text != "hi" || len(got[0].files) != 10 {
+		t.Fatalf("one message %+v", got)
 	}
 }
 

@@ -23,7 +23,7 @@ func registry(t *testing.T) *Registry {
 
 func TestShippedRuntimesAreComplete(t *testing.T) {
 	r := registry(t)
-	if len(r.List()) != 7 {
+	if len(r.List()) != 8 {
 		t.Fatalf("runtimes %d", len(r.List()))
 	}
 	for _, rt := range r.List() {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -39,13 +40,7 @@ func runChat(ctx context.Context, e *env, args []string) error {
 	if err := e.routeReady(ctx, positional[0]); err != nil {
 		return err
 	}
-	apiKey := *key
-	if apiKey == "" && len(e.cfg.GetGateway().GetApiKeys()) > 0 {
-		apiKey = e.cfg.GetGateway().GetApiKeys()[0]
-	}
-	if apiKey == "" {
-		apiKey = e.token()
-	}
+	apiKey := e.gatewayKey(*key)
 	base := e.gatewayBase(ctx)
 	session := &chatSession{
 		out: e.out, url: base + "/v1/chat/completions", model: positional[0], key: apiKey,
@@ -59,7 +54,7 @@ func runChat(ctx context.Context, e *env, args []string) error {
 	}
 	fmt.Fprintf(e.errw, "chatting with %s through %s\n/reset: clear history, /system: set prompt, ctrl-c: stop answer, ctrl-d: exit\n", session.model, session.url)
 	sc := bufio.NewScanner(e.in)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	sc.Buffer(make([]byte, 1<<20), math.MaxInt)
 	lines := make(chan string)
 	go func() {
 		defer close(lines)
@@ -211,7 +206,7 @@ func (s *chatSession) ask(ctx context.Context, text string) error {
 	tokens := 0
 	var failed error
 	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 64<<10), 16<<20)
+	sc.Buffer(make([]byte, 64<<10), math.MaxInt)
 	for sc.Scan() && failed == nil {
 		// Check error fields and lines for interrupted answers
 		field, payload, ok := strings.Cut(sc.Text(), ":")

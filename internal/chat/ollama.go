@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -309,7 +310,7 @@ func (ollama) renderResult(c *Request, r *Result) ([]byte, error) {
 
 func (ollama) ParseStream(rd io.Reader, emit func(Event) error) error {
 	sc := bufio.NewScanner(rd)
-	sc.Buffer(make([]byte, 64<<10), 16<<20)
+	sc.Buffer(make([]byte, 64<<10), math.MaxInt)
 	final := &Result{}
 	started := false
 	index := 0

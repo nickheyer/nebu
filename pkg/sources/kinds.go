@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/text"
 )
 
@@ -15,7 +16,7 @@ import (
 const (
 	FacetFormat  = "format"
 	FacetRuntime = "runtime"
-	// Model kinds by name: language, diffusion, or component
+	// Model kinds by name: language, diffusion, speech, or component
 	FacetKind = "kind"
 )
 
@@ -26,7 +27,7 @@ var SharedFacets = []string{FacetFormat, FacetRuntime, FacetKind}
 func SharedColumns() []*v1.HitColumn {
 	return []*v1.HitColumn{
 		{Id: "formats", Label: "Formats", Type: AsList, Shown: true},
-		{Id: "kind", Label: "Kind", Type: AsText, Description: "Language model, diffusion model, or a component of one"},
+		{Id: "kind", Label: "Kind", Type: AsText, Description: "Language model, diffusion model, speech model, or a component of one"},
 		{Id: "runtimes", Label: "Runs on", Type: AsList, Description: "Runtimes here that serve the model"},
 	}
 }
@@ -40,7 +41,7 @@ func Kinds(req *v1.SearchRequest) ([]v1.ModelKind, error) {
 	for _, name := range Filter(req, FacetKind) {
 		n, ok := v1.ModelKind_value["MODEL_KIND_"+strings.ToUpper(name)]
 		if !ok || n == 0 {
-			return nil, fmt.Errorf("%w: no model kind %q, one of language, diffusion, or component", ErrSource, name)
+			return nil, fmt.Errorf("%w: no model kind %q, one of language, diffusion, speech, or component", ErrSource, name)
 		}
 		if !slices.Contains(out, v1.ModelKind(n)) {
 			out = append(out, v1.ModelKind(n))
@@ -91,6 +92,9 @@ var languageTasks = map[string]bool{
 	"zero-shot-classification": true, "table-question-answering": true, "text-ranking": true, "audio-text-to-text": true, "video-text-to-text": true,
 }
 
+// The task of a model that takes and answers in more than text, which says nothing of whether it talks
+const anyToAny = "any-to-any"
+
 // Civitai's model types, by what each is to a runtime
 var civitaiKinds = map[string]v1.ModelKind{
 	"Checkpoint": v1.ModelKind_MODEL_KIND_DIFFUSION, "UNet": v1.ModelKind_MODEL_KIND_DIFFUSION, "MotionModule": v1.ModelKind_MODEL_KIND_COMPONENT,
@@ -101,7 +105,8 @@ var civitaiKinds = map[string]v1.ModelKind{
 }
 
 // Kind infers model kind from catalog task, library, and tags. Insufficient metadata returns
-// unspecified.
+// unspecified. A model that answers in audio is speech by its task, its library or a tag naming its family, which
+// an omni model filed under a task of text keeps
 func Kind(h *v1.SearchHit) v1.ModelKind {
 	task := strings.ToLower(strings.TrimSpace(h.GetTask()))
 	if k, ok := civitaiKinds[strings.TrimSpace(h.GetTask())]; ok {
@@ -110,6 +115,11 @@ func Kind(h *v1.SearchHit) v1.ModelKind {
 	switch {
 	case diffusionTasks[task]:
 		return v1.ModelKind_MODEL_KIND_DIFFUSION
+	case speech.Task(task) || speech.Hub(h.GetLibrary(), h.GetTags()):
+		return v1.ModelKind_MODEL_KIND_SPEECH
+	case (task == "" || task == anyToAny) && slices.ContainsFunc(h.GetTags(), speech.Task):
+		// An omni model is filed under any-to-any and tagged with what it answers in
+		return v1.ModelKind_MODEL_KIND_SPEECH
 	case languageTasks[task]:
 		return v1.ModelKind_MODEL_KIND_LANGUAGE
 	}

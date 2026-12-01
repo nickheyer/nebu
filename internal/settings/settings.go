@@ -315,6 +315,12 @@ func tidySections(next *v1.Settings) error {
 	for _, w := range next.GetDownloads().GetWindows() {
 		w.Days, w.From, w.To = strings.TrimSpace(w.GetDays()), strings.TrimSpace(w.GetFrom()), strings.TrimSpace(w.GetTo())
 	}
+	if v := next.GetVoice(); v != nil {
+		v.SpeechModel, v.TranscriptionModel, v.Voice = strings.TrimSpace(v.GetSpeechModel()), strings.TrimSpace(v.GetTranscriptionModel()), strings.TrimSpace(v.GetVoice())
+		if v.GetSpeechModel() == "" && v.GetTranscriptionModel() == "" && v.GetVoice() == "" {
+			next.Voice = nil
+		}
+	}
 	return nil
 }
 

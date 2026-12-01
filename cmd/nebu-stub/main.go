@@ -1,4 +1,5 @@
-// Command nebu-stub serves an emulated LLM inference server for scheduler tests
+// Command nebu-stub serves an emulated inference server for scheduler tests: chat and completions over an emulated
+// engine, speech as a tone as long as its text, and transcription of any recording as a transcript it is told
 package main
 
 import (
@@ -60,6 +61,8 @@ func parse(args []string) (options, error) {
 	fs.Float64Var(&o.cfg.Speedup, "speedup", 1, "wall time divisor in ratio mode")
 	fs.IntVar(&o.cfg.DefaultMaxTokens, "default-max-tokens", 16, "output words when a request sets no max_tokens")
 	fs.IntVar(&o.cfg.Records, "records", 100000, "per request records kept for /stub/stats, zero keeping all")
+	fs.DurationVar(&o.cfg.SpeechPerSecond, "speech-per-second", 0, "emulated cost of each second of audio /v1/audio/speech answers")
+	fs.StringVar(&o.cfg.Transcript, "transcript", "", "what /v1/audio/transcriptions hears in a recording sent without a prompt, default stub transcript")
 	if err := fs.Parse(args); err != nil {
 		return o, err
 	}

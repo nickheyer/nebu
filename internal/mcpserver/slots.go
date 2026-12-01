@@ -176,7 +176,7 @@ func (n *nebu) addSlotTools(s *mcp.Server) {
 		}
 		return n.as(false)(launched, nil)
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "relaunch_slot", Description: "Launches a slot's model again with the slot's settings as they are now, whether it runs, failed, or stopped, and returns the slot, instance, and task"}, func(ctx context.Context, _ *mcp.CallToolRequest, in relaunchSlotIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "relaunch_slot", Description: "Starts a slot's model again with the slot's settings as they are now, whether it runs, failed, or stopped, and returns the slot and its task, with the new instance when none ran. A running model is restarted in place, serving until its replacement does when both fit"}, func(ctx context.Context, _ *mcp.CallToolRequest, in relaunchSlotIn) (*mcp.CallToolResult, any, error) {
 		return n.as(false)(n.relaunch(ctx, in.ID, in.DrainFirst))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "delete_slot", Description: "Deletes a slot and its routes", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true)}}, func(ctx context.Context, _ *mcp.CallToolRequest, in deleteSlotIn) (*mcp.CallToolResult, any, error) {
@@ -199,6 +199,5 @@ func (n *nebu) relaunch(ctx context.Context, id string, drainFirst bool) (proto.
 	if !live {
 		return msgOf(n.slots.RelaunchSlot(ctx, connect.NewRequest(&v1.RelaunchSlotRequest{Id: slot.GetId()})))
 	}
-	run := &v1.RunRequest{SourceId: held.GetSourceId(), Repo: held.GetRepo(), Group: held.GetGroup()}
-	return msgOf(n.slots.Swap(ctx, connect.NewRequest(&v1.SwapRequest{SlotId: slot.GetId(), DrainFirst: drainFirst, Run: run})))
+	return msgOf(n.slots.RestartSlot(ctx, connect.NewRequest(&v1.RestartSlotRequest{Id: slot.GetId(), DrainFirst: drainFirst})))
 }

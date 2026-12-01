@@ -37,7 +37,8 @@ func (r *runner) commandDefinitions() []*discordgo.ApplicationCommand {
 	add("imagine", "Make an image from a prompt",
 		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "prompt", Description: "What to draw", Required: true},
 		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionAttachment, Name: "image", Description: "An image to start from"},
-		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionInteger, Name: "count", Description: "How many images", MinValue: ptr(1.0), MaxValue: maxImageCount},
+		// No upper bound: the runtime decides how many it makes, and answers past Discord's files per message post across several messages
+		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionInteger, Name: "count", Description: "How many images", MinValue: ptr(1.0)},
 		persona,
 	)
 	add("video", "Make a video from a prompt",
@@ -120,18 +121,10 @@ type invocation struct {
 // Answers a command with text and files
 func (r *runner) respond(in *invocation, p *v1.Persona, text string, files []file) error {
 	if in.interaction != nil {
-		var attached []*discordgo.File
-		for _, f := range files {
-			attached = append(attached, &discordgo.File{Name: f.name, ContentType: f.mime, Reader: bytes.NewReader(f.data)})
-		}
-		chunks := chunk(text, discordMessageMax)
-		if len(chunks) == 0 {
-			chunks = []string{""}
-		}
-		for i, piece := range chunks {
-			params := &discordgo.WebhookParams{Content: piece, AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{discordgo.AllowedMentionTypeUsers}}}
-			if i == len(chunks)-1 {
-				params.Files = attached
+		for _, pc := range parcels(text, files) {
+			params := &discordgo.WebhookParams{Content: pc.text, AllowedMentions: &discordgo.MessageAllowedMentions{Parse: []discordgo.AllowedMentionType{discordgo.AllowedMentionTypeUsers}}}
+			for _, f := range pc.files {
+				params.Files = append(params.Files, &discordgo.File{Name: f.name, ContentType: f.mime, Reader: bytes.NewReader(f.data)})
 			}
 			if in.private {
 				params.Flags = discordgo.MessageFlagsEphemeral
@@ -364,7 +357,7 @@ func (r *runner) command(in *invocation, role, prompt, personaID, personaName st
 				fail(fmt.Errorf("%s is not an image", attachment.Filename), "")
 				return
 			}
-			data, err := r.download(ctx, attachment.URL, attachment.Size)
+			data, err := r.download(ctx, attachment.URL)
 			if err != nil {
 				fail(err, "")
 				return
@@ -397,7 +390,7 @@ func (r *runner) command(in *invocation, role, prompt, personaID, personaName st
 		init := ""
 		var frames []string
 		if attachment != nil {
-			data, err := r.download(ctx, attachment.URL, attachment.Size)
+			data, err := r.download(ctx, attachment.URL)
 			if err != nil {
 				fail(err, "")
 				return

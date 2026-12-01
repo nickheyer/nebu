@@ -1,0 +1,114 @@
+package runtimes
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nickheyer/nebu/pkg/estimate"
+)
+
+// The help of a fit tool that prints sizes, as far as the flags a projection may pass
+const fitHelp = `-m,    --model FNAME
+-c,    --ctx-size N
+-b,    --batch-size N
+-ub,   --ubatch-size N
+-ctk,  --cache-type-k TYPE
+-ctv,  --cache-type-v TYPE
+--swa-full
+-fa,   --flash-attn [on|off|auto]
+-dev,  --device <dev1,dev2,..>
+-np,   --parallel N
+-fit,  --fit [on|off]
+-fitp, --fit-print [on|off]
+`
+
+func projection(t *testing.T, help string, overrides map[string]string) (*Command, estimate.Params) {
+	t.Helper()
+	rt := LlamaCpp{}
+	params, err := Resolve(rt, overrides)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, sized, err := rt.Project(Launch{Params: params, Artifacts: map[string]string{"weights": "/w.gguf"}}, "/bin/llama-fit-params", help)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmd, sized
+}
+
+// The fit tool sizes a launch at its context, batches and cache types on the CPU backend, with
+// every device hidden, and is asked nothing while the fit is off or the context is unset
+func TestLlamaCppProjectCommand(t *testing.T) {
+	cmd, sized := projection(t, fitHelp, map[string]string{"n_ctx": "32768", "n_parallel": "4", "kv_unified": "off", "cache_type_k": "q8_0", "swa_full": "true", "n_batch": "2048", "n_ubatch": "512", "flash_attn": "auto"})
+	if cmd == nil {
+		t.Fatal("a set context with the fit on is sized")
+	}
+	args := " " + strings.Join(cmd.Args, " ") + " "
+	for _, want := range []string{" --model /w.gguf ", " --device none ", " --fit off ", " --fit-print on ", " --ctx-size 32768 ", " --batch-size 2048 ", " --ubatch-size 512 ", " --cache-type-k q8_0 ", " --swa-full ", " --flash-attn auto ", " --parallel 4 "} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("args %q lack %q", args, want)
+		}
+	}
+	if cmd.Command != "/bin/llama-fit-params" || cmd.Env["CUDA_VISIBLE_DEVICES"] != "" || cmd.Env["GGML_NO_BACKTRACE"] != "1" || len(sized) != 0 {
+		t.Fatalf("command %q env %v sized %v", cmd.Command, cmd.Env, sized)
+	}
+	if _, hidden := cmd.Env["CUDA_VISIBLE_DEVICES"]; !hidden {
+		t.Fatal("the devices are hidden from the tool")
+	}
+	// A unified pool, which the tool takes no flag for, is sized as the one sequence whose cells it is
+	for _, overrides := range []map[string]string{{"n_ctx": "32768"}, {"n_ctx": "32768", "n_parallel": "4", "kv_unified": "on"}} {
+		cmd, sized = projection(t, fitHelp, overrides)
+		if cmd == nil || strings.Contains(strings.Join(cmd.Args, " "), "--parallel") || sized.Int("n_parallel") != 1 || sized.Str("kv_unified") != "off" {
+			t.Fatalf("%v: unified pool sized as %v with %v", overrides, sized, cmd)
+		}
+	}
+	// A tool without the parallel flag sizes a split pool as one sequence too
+	cmd, sized = projection(t, strings.ReplaceAll(fitHelp, "-np,   --parallel N\n", ""), map[string]string{"n_ctx": "32768", "n_parallel": "4", "kv_unified": "off"})
+	if cmd == nil || sized.Int("n_parallel") != 1 {
+		t.Fatalf("no parallel flag: %v %v", cmd, sized)
+	}
+	for name, c := range map[string]struct {
+		help      string
+		overrides map[string]string
+	}{
+		"the fit off":                    {fitHelp, map[string]string{"n_ctx": "32768", "fit": "off"}},
+		"an unset context":               {fitHelp, nil},
+		"a tool that prints no sizes":    {strings.ReplaceAll(fitHelp, "-fitp, --fit-print [on|off]\n", ""), map[string]string{"n_ctx": "32768"}},
+		"a tool lacking a launch's flag": {strings.ReplaceAll(fitHelp, "--swa-full\n", ""), map[string]string{"n_ctx": "32768", "swa_full": "true"}},
+	} {
+		if cmd, _ := projection(t, c.help, c.overrides); cmd != nil {
+			t.Fatalf("%s is not sized, got %v", name, cmd.Args)
+		}
+	}
+	if cmd, _, err := (LlamaCpp{}).Project(Launch{Params: estimate.Params{"n_ctx": int64(4096)}}, "/bin/llama-fit-params", fitHelp); cmd != nil || err != nil {
+		t.Fatalf("no weights file is not sized: %v %v", cmd, err)
+	}
+}
+
+// The tool prints one row for each device and one for host memory, MiB of model, context and compute
+func TestLlamaCppProjected(t *testing.T) {
+	rt := LlamaCpp{}
+	got, err := rt.Projected("Host 909 814 575 \n")
+	if err != nil || got.Cache != 814<<20 || got.Compute != 575<<20 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	got, err = rt.Projected("0.00.068.488 I llama_fit_params: printing estimated memory in MiB to stdout (device, model, context, compute) ...\nCUDA0 17904 384 898 \nCUDA1 100 16 2 \nHost 58259 0 12 \n")
+	if err != nil || got.Cache != 400<<20 || got.Compute != 912<<20 {
+		t.Fatalf("rows summed over devices and host: %+v %v", got, err)
+	}
+	if _, err := rt.Projected("error: failed to load model\n"); err == nil {
+		t.Fatal("output without a row is an error")
+	}
+}
+
+// The tool sits beside the server, or in the source tree of a build made before the recipe kept it
+func TestFitParamsCandidates(t *testing.T) {
+	got := fitParamsCandidates(Install{Path: "/b/abc/out/llama-server", Dir: "/b/abc/out"})
+	if len(got) != 2 || got[0] != filepath.FromSlash("/b/abc/out/llama-fit-params") || got[1] != filepath.FromSlash("/b/abc/src/build/bin/llama-fit-params") {
+		t.Fatalf("%v", got)
+	}
+	if (LlamaCpp{}).ProjectTool(recorded(map[string]string{factFitParams: " /x/llama-fit-params "})) != "/x/llama-fit-params" {
+		t.Fatal("the tool is the install's fact")
+	}
+}

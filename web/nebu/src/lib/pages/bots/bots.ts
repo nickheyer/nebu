@@ -82,9 +82,15 @@ export const presenceStatuses = [
 export const activityTypes = ['playing', 'listening', 'watching', 'competing', 'custom'].map((a) => ({ value: a, label: a[0]!.toUpperCase() + a.slice(1) }));
 
 export const commandRoles = ['ask', 'imagine', 'video', 'persona', 'models', 'reset', 'help'];
-export const imageSizes = ['512x512', '768x768', '1024x1024', '1024x768', '768x1024'];
-export const videoSizes = ['512x512', '768x432', '432x768', '640x360', '1024x576'];
-export const fpsOptions = [8, 12, 16, 24, 30];
+
+// What is wrong with a typed WIDTHxHEIGHT size, nothing when it is empty or two whole numbers above zero, the runtime deciding which it takes
+export function sizeError(size: string): string | undefined {
+	const typed = size.trim().toLowerCase();
+	const m = /^(\d+)x(\d+)$/.exec(typed);
+	if (typed === '' || (m && Number(m[1]) > 0 && Number(m[2]) > 0)) return undefined;
+	return 'WIDTHxHEIGHT in whole pixels';
+}
+
 // The placeholders a template may hold, written as they are typed
 export const templateHelp = ['Content', 'Author', 'Channel', 'Guild', 'Now', 'Persona', 'Bot'].map((v) => `{{.${v}}}`).join('  ');
 

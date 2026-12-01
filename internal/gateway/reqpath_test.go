@@ -68,8 +68,8 @@ func TestHeaderModelRoutesBeforeBody(t *testing.T) {
 			t.Fatal("the gateway waited for the body of a request it refuses on headers")
 		}
 	})
-	t.Run("oversized body refused after the decision", func(t *testing.T) {
-		big := `{"model":"x","pad":"` + strings.Repeat("a", maxBody+1024) + `"}`
+	t.Run("a body of any size is read whole", func(t *testing.T) {
+		big := `{"model":"x","messages":[{"role":"user","content":"hi"}],"pad":"` + strings.Repeat("a", 80<<20) + `"}`
 		req, _ := http.NewRequest(http.MethodPost, h.srv.URL+"/v1/chat/completions", strings.NewReader(big))
 		req.Header.Set(requestcontrol.HeaderModelName, "chat")
 		req.Header.Set("Content-Type", "application/json")
@@ -78,8 +78,12 @@ func TestHeaderModelRoutesBeforeBody(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("status %d", resp.StatusCode)
+		}
+		_, bodies := seat.got()
+		if pad, _ := bodies[len(bodies)-1]["pad"].(string); len(pad) != 80<<20 {
+			t.Fatalf("the seat got %d bytes of the body's padding", len(pad))
 		}
 	})
 	t.Run("body stages run on the attached body", func(t *testing.T) {
@@ -105,10 +109,6 @@ func TestBodyChunks(t *testing.T) {
 	got, err := readBody(rec, req)
 	if err != nil || !bytes.Equal(got, body) {
 		t.Fatalf("readBody %d bytes %v", len(got), err)
-	}
-	req = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(bytes.Repeat([]byte("y"), maxBody+1)))
-	if _, err := readBody(rec, req); !errors.Is(err, bodyparse.ErrTooLarge) {
-		t.Fatalf("oversized body err %v", err)
 	}
 	if got, err := readBody(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil)); err != nil || got != nil {
 		t.Fatalf("empty body %q %v", got, err)
@@ -793,7 +793,7 @@ func FuzzParseForm(f *testing.F) {
 		got, err := parseForm(req.Header.Get("Content-Type"), body)
 		ref := httptest.NewRequest(http.MethodPost, chat.OpenAIEdits, bytes.NewReader(body))
 		ref.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-		refErr := ref.ParseMultipartForm(int64(maxBody))
+		refErr := ref.ParseMultipartForm(64 << 20)
 		if err != nil {
 			if refErr == nil && len(ref.MultipartForm.Value) > 0 {
 				t.Fatalf("parseForm refused %q with %v, mime/multipart read %v", body, err, ref.MultipartForm.Value)

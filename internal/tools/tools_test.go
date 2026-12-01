@@ -256,7 +256,7 @@ func TestFetch(t *testing.T) {
 	if res := call(site.URL + "/text"); res.Failed || res.Page.Text != "plain words" || res.Page.MediaType != "text/plain" {
 		t.Fatalf("text: %+v", res)
 	}
-	for url, code := range map[string]string{site.URL + "/bin": "unsupported_content_type", site.URL + "/slow": "too_many_requests", site.URL + "/nope": "url_not_accessible", "ftp://x": "invalid_input", "": "invalid_input", "http://" + strings.Repeat("a", 3000) + ".example": "url_too_long"} {
+	for url, code := range map[string]string{site.URL + "/bin": "unsupported_content_type", site.URL + "/slow": "too_many_requests", site.URL + "/nope": "url_not_accessible", "ftp://x": "invalid_input", "": "invalid_input"} {
 		if res := call(url); !res.Failed || res.Code != code {
 			t.Errorf("%s: %+v", url, res)
 		}

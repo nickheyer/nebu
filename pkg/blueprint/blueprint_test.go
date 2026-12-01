@@ -15,7 +15,7 @@ func TestTableIsClosed(t *testing.T) {
 			t.Errorf("%s listed twice", f.ID)
 		}
 		seen[f.ID] = true
-		if f.ID != Language && !diffusion.Denoiser(f.ID) {
+		if f.ID != Language && f.ID != Speech && !diffusion.Denoiser(f.ID) {
 			t.Errorf("%s is not a recognized denoiser family", f.ID)
 		}
 		if f.Name == "" || f.Pipeline == "" || f.Makes == "" {

@@ -1,6 +1,6 @@
 import { create, clone } from '@bufbuild/protobuf';
 import { timestampNow } from '@bufbuild/protobuf/wkt';
-import { chat, images, pollVideo, startVideo, videoContent, type ChatMessage, type ChatParams, type Dialect, type ModelEntry } from '#lib/api/gateway.js';
+import { chat, deleteVideo, images, pollVideo, startVideo, videoContent, type ChatMessage, type ChatParams, type Dialect, type ModelEntry, type VideoJob } from '#lib/api/gateway.js';
 import { date, num } from '#lib/format.js';
 import { isCancel, reason, rpc } from '#lib/api/transport.js';
 import { ChatFileSchema, ChatSettingsSchema, ChatTurnSchema, ConversationSchema, type ChatFile, type ChatSettings, type ChatTurn, type Conversation } from '#lib/proto/nebu/v1/chat_pb.js';
@@ -11,10 +11,9 @@ import { toast } from '#lib/shell/notify.svelte.js';
 
 export type Mode = 'text' | 'image' | 'video' | 'other';
 
-export type MediaSettings = { imageSize: string; imageSteps: number; imageCount: number; videoSeconds: number; videoFps: number };
-
-export const imageSizes = ['512x512', '768x768', '1024x1024', '1024x768', '768x1024'];
-export const videoFps = [8, 12, 16, 24, 30];
+// What an image or a video is asked to be. Every setting starts unset, and one left unset is not sent, so the runtime
+// makes it at what its launch set
+export type MediaSettings = { width?: number; height?: number; steps?: number; count?: number; seconds?: number; fps?: number };
 
 // A tool call waiting for the person to run or skip it
 export type PendingCall = { id: string; name: string; arguments: string; server?: ToolServerStatus };
@@ -75,7 +74,7 @@ export class ChatSession {
 	draftCalls = $state<TraceToolCall[]>([]);
 	files = $state<Record<string, string>>({});
 	videoProgress = $state<number | null>(null);
-	media = $state<MediaSettings>({ imageSize: '1024x1024', imageSteps: 20, imageCount: 1, videoSeconds: 4, videoFps: 16 });
+	media = $state<MediaSettings>({});
 	#abort: AbortController | undefined;
 	#saved = $state('');
 	#options: ChatOptions;
@@ -200,8 +199,37 @@ export class ChatSession {
 		if (mode !== 'image' && mode !== 'video') return this.answer(servers);
 		const prompt = this.turns.findLast((t) => t.role === 'user');
 		if (!prompt) throw new Error(`no prompt comes before it to make ${mode === 'image' ? 'an image' : 'a video'} from`);
-		if (mode === 'image') await this.makeImages(prompt.text, false);
-		else await this.makeVideo(prompt.text, false);
+		if (mode === 'image') await this.makeImages(prompt.text, [], false);
+		else await this.makeVideo(prompt.text, [], false);
+	}
+
+	// The items of a call that became turns, each by the turn it became
+	#voiced = new Map<string, string>();
+
+	// Shows the words of an answer being spoken in a call as the answer being written, nothing once it is said
+	voicing(words?: string): void {
+		this.busy = words !== undefined;
+		this.draft = words ?? '';
+	}
+
+	// Adds a turn said in a call, which joins the conversation as a typed one does. An answer said again under the
+	// same key, as when it is cut back to what was heard of it, takes its new words, and leaves when none were heard
+	async said(role: 'user' | 'assistant', text: string, key = ''): Promise<void> {
+		const id = key ? this.#voiced.get(key) : undefined;
+		const known = id ? this.turns.find((t) => t.id === id) : undefined;
+		if (known) {
+			if (known.text === text) return;
+			if (text) known.text = text;
+			else this.conversation.turns = this.turns.filter((t) => t.id !== id);
+		} else if (text) {
+			const now = timestampNow();
+			const turn = create(ChatTurnSchema, { id: crypto.randomUUID(), role, text, startedAt: now, finishedAt: now, dialect: 'openai' });
+			if (key) this.#voiced.set(key, turn.id);
+			this.conversation.turns = [...this.turns, turn];
+		} else {
+			return;
+		}
+		await this.#persist();
 	}
 
 	// Saves the conversation, a failure raising a toast
@@ -232,7 +260,7 @@ export class ChatSession {
 			return {
 				role: t.role as ChatMessage['role'],
 				text: t.text,
-				images: t.images.filter((f) => !isAudio(f)).map((f) => this.fileUrl(f)).filter((u) => u.startsWith('data:') || u.startsWith('blob:')),
+				images: t.images.filter((f) => f.mediaType.startsWith('image/')).map((f) => this.fileUrl(f)).filter((u) => u.startsWith('data:') || u.startsWith('blob:')),
 				audio: audio.length ? audio : undefined,
 				toolCalls: calls.length ? calls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })) : undefined,
 				toolCallId: t.toolCallId || undefined
@@ -269,16 +297,47 @@ export class ChatSession {
 	// Appends a user turn with its images and asks the model for the answer
 	async send(text: string, attachments: File[], servers: ToolServerStatus[]): Promise<void> {
 		const turn = create(ChatTurnSchema, { id: crypto.randomUUID(), role: 'user', text, startedAt: timestampNow(), dialect: this.settings.dialect });
-		for (const file of attachments) {
-			const url = await dataUrl(file);
-			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: file.type || 'image/png', sizeBytes: BigInt(file.size), name: file.name }), data: bytesOf(url) });
-			if (stored.file) {
-				turn.images.push(stored.file);
-				this.files[stored.file.id] = url;
-			}
-		}
+		await this.#keep(turn, attachments);
 		this.conversation.turns = [...this.turns, turn];
 		await this.answer(servers);
+	}
+
+	// Keeps the files a person attached to a turn with the conversation, each shown from what was attached
+	async #keep(turn: ChatTurn, attachments: File[]): Promise<void> {
+		for (const file of attachments) {
+			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: file.type || 'image/png', sizeBytes: BigInt(file.size), name: file.name }), data: new Uint8Array(await file.arrayBuffer()) });
+			if (!stored.file) continue;
+			turn.images.push(stored.file);
+			this.files[stored.file.id] = file.type.startsWith('video/') ? URL.createObjectURL(file) : await dataUrl(file);
+		}
+	}
+
+	// The turn a prompt goes in: a new one holding the files attached to it, or the one the conversation already ends
+	// on. The session is busy from here on, and is not when the files could not be kept, which is thrown
+	async #prompted(prompt: string, attachments: File[], fresh: boolean): Promise<ChatTurn | undefined> {
+		this.busy = true;
+		if (!fresh) return this.turns.findLast((t) => t.role === 'user');
+		const turn = create(ChatTurnSchema, { id: crypto.randomUUID(), role: 'user', text: prompt, startedAt: timestampNow() });
+		try {
+			await this.#keep(turn, attachments);
+		} catch (err) {
+			this.busy = false;
+			throw err;
+		}
+		this.conversation.turns = [...this.turns, turn];
+		return turn;
+	}
+
+	// The files of a turn as the data URLs a model is given them to work from
+	async #references(turn: ChatTurn | undefined): Promise<string[]> {
+		const out: string[] = [];
+		for (const f of turn?.images ?? []) {
+			if (!this.files[f.id]) await this.loadFile(f);
+			const url = this.files[f.id];
+			if (!url) throw new Error(`${f.name || 'An attachment'} has not loaded, so it cannot be sent`);
+			out.push(url.startsWith('data:') ? url : await dataUrl(new Blob([await (await fetch(url)).blob()], { type: f.mediaType })));
+		}
+		return out;
 	}
 
 	// Asks the model to continue from the turns so far, running tool rounds until it answers
@@ -428,16 +487,25 @@ export class ChatSession {
 		await this.settle(call, 'skipped', true, servers);
 	}
 
-	// Makes images for a prompt, the prompt added as a new user turn unless the conversation already ends on it
-	async makeImages(prompt: string, fresh = true): Promise<void> {
-		this.busy = true;
+	// The media settings a request carries of the ones named, each only when it is set to a number above zero
+	#asked<K extends keyof MediaSettings>(names: K[]): Pick<MediaSettings, K> {
+		const out: Pick<MediaSettings, K> = {} as Pick<MediaSettings, K>;
+		for (const name of names) {
+			const n = this.media[name];
+			if (n !== undefined && Number.isFinite(n) && n > 0) out[name] = n;
+		}
+		return out;
+	}
+
+	// Makes images for a prompt from the files attached to it, the prompt added as a new user turn unless the conversation already ends on it
+	async makeImages(prompt: string, attachments: File[] = [], fresh = true): Promise<void> {
+		const asked = await this.#prompted(prompt, attachments, fresh);
 		const abort = new AbortController();
 		this.#abort = abort;
 		const assistant = create(ChatTurnSchema, { id: crypto.randomUUID(), role: 'assistant', startedAt: timestampNow() });
-		if (fresh) this.conversation.turns = [...this.turns, create(ChatTurnSchema, { id: crypto.randomUUID(), role: 'user', text: prompt, startedAt: timestampNow() })];
 		const conv = this.conversation;
 		try {
-			const res = await images({ model: this.model, prompt, size: this.media.imageSize, steps: this.media.imageSteps, count: this.media.imageCount }, abort.signal);
+			const res = await images({ model: this.model, prompt, ...this.#asked(['width', 'height', 'steps', 'count']), references: await this.#references(asked) }, abort.signal);
 			assistant.traceId = res.trace;
 			for (const [i, url] of res.urls.entries()) {
 				const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: 'image/png', name: `image-${i + 1}.png` }), data: bytesOf(url) });
@@ -463,17 +531,19 @@ export class ChatSession {
 		}
 	}
 
-	// Makes a video for a prompt, the prompt added as a new user turn unless the conversation already ends on it
-	async makeVideo(prompt: string, fresh = true): Promise<void> {
-		this.busy = true;
+	// Makes a video for a prompt from the pictures, videos and sound attached to it, the prompt added as a new user turn
+	// unless the conversation already ends on it
+	async makeVideo(prompt: string, attachments: File[] = [], fresh = true): Promise<void> {
+		const asked = await this.#prompted(prompt, attachments, fresh);
 		this.videoProgress = 0;
 		const abort = new AbortController();
 		this.#abort = abort;
 		const assistant = create(ChatTurnSchema, { id: crypto.randomUUID(), role: 'assistant', startedAt: timestampNow() });
-		if (fresh) this.conversation.turns = [...this.turns, create(ChatTurnSchema, { id: crypto.randomUUID(), role: 'user', text: prompt, startedAt: timestampNow() })];
 		const conv = this.conversation;
+		// The job once the gateway has taken it, so one the person stops is stopped there too
+		let job: VideoJob | undefined;
 		try {
-			let job = await startVideo({ model: this.model, prompt, size: this.media.imageSize, seconds: this.media.videoSeconds, fps: this.media.videoFps, steps: this.media.imageSteps }, abort.signal);
+			job = await startVideo({ model: this.model, prompt, ...this.#asked(['width', 'height', 'seconds', 'fps', 'steps']), references: await this.#references(asked) }, abort.signal);
 			assistant.traceId = job.trace ?? '';
 			while (job.status !== 'completed' && job.status !== 'failed') {
 				await new Promise((r) => setTimeout(r, 1500));
@@ -483,16 +553,19 @@ export class ChatSession {
 			}
 			if (job.status === 'failed') throw new Error(job.error?.message ?? 'video failed');
 			const blob = await videoContent(job.id, abort.signal);
-			const url = await dataUrl(blob);
-			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: blob.type || 'video/mp4', name: `${job.id}.${job.output_format ?? 'mp4'}`, sizeBytes: BigInt(blob.size) }), data: bytesOf(url) });
+			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: blob.type || 'video/webm', name: `${job.id}.${job.output_format ?? 'webm'}`, sizeBytes: BigInt(blob.size) }), data: new Uint8Array(await blob.arrayBuffer()) });
 			if (stored.file) {
 				assistant.media.push(stored.file);
 				this.files[stored.file.id] = URL.createObjectURL(blob);
+				// The conversation keeps the video now, so the gateway need not hold its copy
+				void deleteVideo(job.id).catch(() => undefined);
 			}
 			assistant.stop = 'stop';
 		} catch (err) {
-			if (isCancel(err) || abort.signal.aborted) assistant.stop = 'cancelled';
-			else assistant.error = reason(err);
+			if (isCancel(err) || abort.signal.aborted) {
+				assistant.stop = 'cancelled';
+				if (job) void deleteVideo(job.id).catch(() => undefined);
+			} else assistant.error = reason(err);
 		} finally {
 			assistant.finishedAt = timestampNow();
 			this.videoProgress = null;
@@ -545,6 +618,13 @@ export function takesImages(m: ModelEntry | undefined): boolean {
 
 export function takesAudio(m: ModelEntry | undefined): boolean {
 	return (m?.inventory.modalities ?? []).includes('audio') && modelMode(m) === 'text';
+}
+
+// What a model that makes images or videos takes to work from beside a prompt, as its runtime said of itself
+export function takesReferences(m: ModelEntry | undefined): { image: boolean; audio: boolean; video: boolean } {
+	const mode = modelMode(m);
+	const kinds = (mode === 'video' ? m?.references?.videos : mode === 'image' ? m?.references?.images : undefined) ?? [];
+	return { image: kinds.includes('image'), audio: kinds.includes('audio'), video: kinds.includes('video') };
 }
 
 export function voiceOnly(m: ModelEntry): boolean {

@@ -172,6 +172,30 @@ func runStop(ctx context.Context, e *env, args []string) error {
 	})
 }
 
+func runStart(ctx context.Context, e *env, args []string) error {
+	positional, err := e.parse(e.flags("start"), args, 1, 1, "start <name|id>")
+	if err != nil {
+		return err
+	}
+	resp, err := e.cl.instances.StartInstance(ctx, connect.NewRequest(&v1.StartInstanceRequest{Id: positional[0]}))
+	if err != nil {
+		return err
+	}
+	in := resp.Msg.GetInstance()
+	e.text("instance %s %s on %s\n", in.GetId(), in.GetName(), in.GetRuntimeId())
+	if _, err := e.follow(ctx, resp.Msg.GetTask().GetId()); err != nil {
+		return err
+	}
+	final, err := e.cl.instances.GetInstance(ctx, connect.NewRequest(&v1.GetInstanceRequest{Id: in.GetId()}))
+	if err != nil {
+		return err
+	}
+	if st := final.Msg.GetInstance(); st.GetState() != v1.InstanceState_INSTANCE_STATE_READY {
+		return fmt.Errorf("%s is %s: %s", in.GetName(), text.Enum(st.GetState()), st.GetError())
+	}
+	return e.print(final.Msg, func(w io.Writer) { fmt.Fprintf(w, "gateway %s/v1 model %s\n", e.gatewayBase(ctx), in.GetName()) })
+}
+
 func runLogs(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("logs")
 	follow := fs.Bool("follow", false, "keep streaming until the instance exits")
@@ -868,6 +892,18 @@ func runSlotsEvict(ctx context.Context, e *env, args []string) error {
 	return e.printSlots(ctx, resp.Msg, resp.Msg.GetSlot())
 }
 
+func runSlotsStop(ctx context.Context, e *env, args []string) error {
+	positional, err := e.parse(e.flags("slots stop"), args, 1, 1, "slots stop <name|id>")
+	if err != nil {
+		return err
+	}
+	resp, err := e.cl.slots.StopSlot(ctx, connect.NewRequest(&v1.StopSlotRequest{Id: positional[0]}))
+	if err != nil {
+		return err
+	}
+	return e.printSlots(ctx, resp.Msg, resp.Msg.GetSlot())
+}
+
 func runSlotsRelaunch(ctx context.Context, e *env, args []string) error {
 	positional, err := e.parse(e.flags("slots relaunch"), args, 1, 1, "slots relaunch <name|id>")
 	if err != nil {
@@ -877,11 +913,32 @@ func runSlotsRelaunch(ctx context.Context, e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	e.text("slot %s %s\n", resp.Msg.GetSlot().GetName(), text.Enum(resp.Msg.GetSlot().GetState()))
-	if _, err := e.follow(ctx, resp.Msg.GetTask().GetId()); err != nil {
+	return e.followSlot(ctx, resp.Msg.GetSlot(), resp.Msg.GetTask())
+}
+
+func runSlotsRestart(ctx context.Context, e *env, args []string) error {
+	fs := e.flags("slots restart")
+	drainFirst := fs.Bool("drain-first", false, "stop the running model before its replacement starts even when both fit")
+	positional, err := e.parse(fs, args, 1, 1, "slots restart <name|id> [--drain-first]")
+	if err != nil {
 		return err
 	}
-	final, err := e.cl.slots.GetSlot(ctx, connect.NewRequest(&v1.GetSlotRequest{Id: resp.Msg.GetSlot().GetId()}))
+	resp, err := e.cl.slots.RestartSlot(ctx, connect.NewRequest(&v1.RestartSlotRequest{Id: positional[0], DrainFirst: *drainFirst}))
+	if err != nil {
+		return err
+	}
+	return e.followSlot(ctx, resp.Msg.GetSlot(), resp.Msg.GetTask())
+}
+
+// Prints the slot's state, follows its task when it started one, and prints the slot as it ends up
+func (e *env) followSlot(ctx context.Context, s *v1.Slot, task *v1.Task) error {
+	e.text("slot %s %s\n", s.GetName(), text.Enum(s.GetState()))
+	if task != nil {
+		if _, err := e.follow(ctx, task.GetId()); err != nil {
+			return err
+		}
+	}
+	final, err := e.cl.slots.GetSlot(ctx, connect.NewRequest(&v1.GetSlotRequest{Id: s.GetId()}))
 	if err != nil {
 		return err
 	}

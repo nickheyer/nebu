@@ -31,6 +31,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/snapshot"
 	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/store"
 	"github.com/nickheyer/nebu/pkg/text"
 	"google.golang.org/protobuf/proto"
@@ -399,7 +400,7 @@ func (m *Manager) prepare(ctx context.Context, req *v1.RunRequest, self string) 
 		}
 	}
 	if rt.Policy() != nil {
-		if p.plan, p.warning, err = m.Inspector.Plan(ctx, rt, p.descriptor, p.planned, p.layered, true, p.res.placement(), p.stored.GetRepo(), p.stored, p.companions); err != nil {
+		if p.plan, p.warning, err = m.Inspector.PlanOn(ctx, rt, p.install.GetId(), p.descriptor, p.planned, p.layered, true, p.res.placement(), p.stored.GetRepo(), p.stored, p.companions); err != nil {
 			return nil, err
 		}
 		// Of the plan only what the model calls for and the runtime cannot find itself reaches the launch
@@ -682,7 +683,7 @@ func (m *Manager) Constrain(ctx context.Context, slotID string, profile *v1.Host
 	if err != nil {
 		return nil, err
 	}
-	return &inspect.Constraint{Profile: Constrain(profile, res.DeviceIDs, res.MemoryBytes, res.Placement, res.PoolBytes), RuntimeID: res.RuntimeID, Params: res.Params, Placement: res.Placement}, nil
+	return &inspect.Constraint{Profile: Constrain(profile, res.DeviceIDs, res.MemoryBytes, res.Placement, res.PoolBytes), RuntimeID: res.RuntimeID, Params: res.Params, Placement: res.Placement, InstallID: res.InstallID}, nil
 }
 
 // Lists live instances bound to a slot, newest first
@@ -850,7 +851,8 @@ func (m *Manager) RefreshDescriptors(ctx context.Context) {
 	}
 }
 
-// Reads a stored model's headers off the disk and builds its descriptor
+// Reads a stored model's headers off the disk and builds its descriptor, which keeps what the one it replaces was
+// told by its repository's listing: the parts a speech checkpoint loads, and the checkpoint a part belongs to
 func (m *Manager) rebuild(ctx context.Context, stored *v1.StoredModel) (*v1.Descriptor, error) {
 	f := m.Inspector.Formats.Get(stored.GetFormatId())
 	if f == nil {
@@ -871,7 +873,11 @@ func (m *Manager) rebuild(ctx context.Context, stored *v1.StoredModel) (*v1.Desc
 	if err != nil {
 		return nil, err
 	}
-	return m.Inspector.Builder.Build(raw)
+	d, err := m.Inspector.Builder.Build(raw)
+	if err != nil {
+		return nil, err
+	}
+	return speech.Kept(d, stored.GetDescriptor_()), nil
 }
 
 func (m *Manager) artifacts(stored *v1.StoredModel, rt runtimes.Runtime) map[string]string {

@@ -10,6 +10,7 @@ const (
 	RuntimeTRTLLMServe  = "trtllm-serve"
 	RuntimeLlamaCpp     = "llamacpp"
 	RuntimeNeMo         = "nemo"
+	RuntimeVLLMOmni     = "vllm-omni"
 )
 
 // The metric names and paths each supported runtime serves
@@ -79,6 +80,14 @@ var runtimes = map[string]datalayer.MetricCapabilities{
 		AdaptersPath:    "/lora-adapters",
 		AdaptersFormat:  datalayer.AdaptersLlamaCpp,
 		WorkCounter:     "llamacpp:n_decode_total",
+		Path:            "/metrics",
+		HealthPath:      "/health",
+	},
+	// The plugin exports gauges of its own and none of vLLM's, every series labelled with the directory it serves
+	RuntimeVLLMOmni: {
+		QueuedRequests:  "vllm_omni:num_requests_waiting",
+		RunningRequests: "vllm_omni:num_requests_running",
+		WorkCounter:     "vllm_omni:requests_success_total",
 		Path:            "/metrics",
 		HealthPath:      "/health",
 	},

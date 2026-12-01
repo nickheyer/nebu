@@ -1,14 +1,18 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/pkg/datalayer"
@@ -89,6 +93,184 @@ func TestMedia(t *testing.T) {
 	}
 	if got := h.do(http.MethodPost, "/v1/chat/completions", `{"model":"draw","messages":[{"role":"user","content":"hi"}]}`, alice...); got.status < http.StatusBadRequest {
 		t.Fatalf("a chat to a media pool answered %d", got.status)
+	}
+}
+
+// A stable-diffusion.cpp server keeping the jobs it is sent and finishing each with a video of a set size
+type sdRecorder struct {
+	mu   sync.Mutex
+	jobs []map[string]any
+	// The video every job finishes with
+	video []byte
+	srv   *httptest.Server
+}
+
+func newSDRecorder(t *testing.T) *sdRecorder {
+	t.Helper()
+	s := &sdRecorder{video: []byte("video")}
+	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && (r.URL.Path == sdcppImageJob || r.URL.Path == sdcppVideoJob):
+			var job map[string]any
+			json.NewDecoder(r.Body).Decode(&job)
+			s.mu.Lock()
+			s.jobs = append(s.jobs, job)
+			s.mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			io.WriteString(w, `{"id":"`+strings.TrimPrefix(r.URL.Path, "/sdcpp/v1/")+`","status":"queued"}`)
+		case r.URL.Path == sdcppJobs+"img_gen":
+			io.WriteString(w, `{"id":"img_gen","status":"completed","result":{"output_format":"png","images":[{"index":0,"b64_json":"aW1n"}]}}`)
+		case r.URL.Path == sdcppJobs+"vid_gen":
+			s.mu.Lock()
+			video := s.video
+			s.mu.Unlock()
+			io.WriteString(w, `{"id":"vid_gen","status":"completed","result":{"output_format":"webm","mime_type":"video/webm","fps":16,"frame_count":17,"b64_json":"`)
+			enc := base64.NewEncoder(base64.StdEncoding, w)
+			enc.Write(video)
+			enc.Close()
+			io.WriteString(w, `"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(s.srv.Close)
+	return s
+}
+
+// The job the server was sent last
+func (s *sdRecorder) last(t *testing.T) map[string]any {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.jobs) == 0 {
+		t.Fatal("the runtime was sent no job")
+	}
+	return s.jobs[len(s.jobs)-1]
+}
+
+// Publishes a recorder as the media route draw, its launch setting the given params
+func (h *harness) draws(t *testing.T, s *sdRecorder, params map[string]string) {
+	t.Helper()
+	pool := h.publish("draw", "sd", "sdcpp", datalayer.AppProtocolHTTP, true, pools.RouteSpec{ServedName: "sd"}, s.srv.URL)
+	h.inst.mu.Lock()
+	h.inst.modes["draw-"+hostOf(s.srv)] = []string{"img_gen", "vid_gen"}
+	h.inst.params = map[string]map[string]string{"draw-" + hostOf(s.srv): params}
+	h.inst.mu.Unlock()
+	waitFor(t, "media capacity", func() bool {
+		eps := h.store.Endpoints(pool, nil)
+		n, ok := datalayer.Attribute[int](eps[0], datalayer.CollectorCapacity)
+		return ok && n == 1
+	})
+}
+
+// Starts a video and waits for it, answering its id
+func (h *harness) video(t *testing.T, body string) string {
+	t.Helper()
+	r := h.do(http.MethodPost, "/v1/videos", body)
+	if r.status != http.StatusAccepted {
+		t.Fatalf("video %d: %s", r.status, r.body)
+	}
+	id := r.json(t)["id"].(string)
+	waitFor(t, "video done", func() bool {
+		got := h.do(http.MethodGet, "/v1/videos/"+id, "")
+		if strings.Contains(string(got.body), `"status":"failed"`) {
+			t.Fatalf("video failed: %s", got.body)
+		}
+		return got.status == http.StatusOK && strings.Contains(string(got.body), `"status":"completed"`)
+	})
+	return id
+}
+
+// A setting a request leaves out is left out of the job, so the runtime makes it at what its launch set, and no
+// size, count, rate or length is turned down or changed for being outside a range
+func TestMediaSendsOnlyWhatIsSet(t *testing.T) {
+	h := newHarness(t)
+	s := newSDRecorder(t)
+	h.draws(t, s, map[string]string{"fps": "24"})
+	shape := []string{"negative_prompt", "width", "height", "video_frames", "fps", "batch_count", "sample_params", "seed", "strength"}
+	bare := func(job map[string]any) {
+		t.Helper()
+		for _, name := range shape {
+			if v, set := job[name]; set {
+				t.Fatalf("a request naming no %s sent %v for it: %v", name, v, job)
+			}
+		}
+	}
+	h.video(t, `{"model":"draw","prompt":"a cat"}`)
+	bare(s.last(t))
+	if r := h.do(http.MethodPost, "/v1/images/generations", `{"model":"draw","prompt":"a cat"}`); r.status != http.StatusOK {
+		t.Fatalf("image %d: %s", r.status, r.body)
+	}
+	bare(s.last(t))
+
+	// A length alone is counted in frames at the rate the launch set, and the rate itself stays the runtime's
+	h.video(t, `{"model":"draw","prompt":"a cat","seconds":2}`)
+	if job := s.last(t); job["video_frames"] != float64(48) || job["fps"] != nil {
+		t.Fatalf("two seconds at a launch of 24 frames a second sent %v", job)
+	}
+	h.video(t, `{"model":"draw","prompt":"a cat","seconds":"2","fps":120}`)
+	if job := s.last(t); job["video_frames"] != float64(240) || job["fps"] != float64(120) {
+		t.Fatalf("two seconds at 120 frames a second sent %v", job)
+	}
+	h.video(t, `{"model":"draw","prompt":"a cat","frames":1000,"fps":1,"size":"8200x1000","steps":500}`)
+	job := s.last(t)
+	steps, _ := job["sample_params"].(map[string]any)
+	if job["video_frames"] != float64(1000) || job["fps"] != float64(1) || job["width"] != float64(8200) || job["height"] != float64(1000) || steps["sample_steps"] != float64(500) {
+		t.Fatalf("a long, wide, slow video sent %v", job)
+	}
+	if r := h.do(http.MethodPost, "/v1/images/generations", `{"model":"draw","prompt":"a cat","size":"1000x520","n":64}`); r.status != http.StatusOK {
+		t.Fatalf("image %d: %s", r.status, r.body)
+	}
+	if job := s.last(t); job["width"] != float64(1000) || job["height"] != float64(520) || job["batch_count"] != float64(64) {
+		t.Fatalf("sixty four images of 1000 by 520 sent %v", job)
+	}
+	// A width alone goes alone, the height staying the runtime's
+	h.video(t, `{"model":"draw","prompt":"a cat","width":768,"negative_prompt":"blur"}`)
+	if job := s.last(t); job["width"] != float64(768) || job["height"] != nil || job["negative_prompt"] != "blur" {
+		t.Fatalf("a width alone sent %v", job)
+	}
+}
+
+// A launch naming no frame rate plays at sd-server's own, which a length is counted at
+func TestMediaLengthAtRuntimeRate(t *testing.T) {
+	h := newHarness(t)
+	s := newSDRecorder(t)
+	h.draws(t, s, nil)
+	h.video(t, `{"model":"draw","prompt":"a cat","seconds":1}`)
+	if job := s.last(t); job["video_frames"] != float64(16) || job["fps"] != nil {
+		t.Fatalf("one second at sd-server's own rate sent %v", job)
+	}
+}
+
+// A video is kept whole however large the job's answer, past every size the gateway once stopped reading at
+func TestMediaLargeVideo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("makes a video of fifty megabytes")
+	}
+	h := newHarness(t)
+	s := newSDRecorder(t)
+	s.video = bytes.Repeat([]byte("nebu"), 50<<20/4)
+	h.draws(t, s, nil)
+	id := h.video(t, `{"model":"draw","prompt":"a long one"}`)
+	got := h.do(http.MethodGet, "/v1/videos/"+id+"/content", "")
+	if got.status != http.StatusOK || !bytes.Equal(got.body, s.video) {
+		t.Fatalf("content answered %d with %d of %d bytes", got.status, len(got.body), len(s.video))
+	}
+}
+
+// Every video stays until it is deleted or a day old, however many there are and whatever they weigh
+func TestVideoStoreKeeps(t *testing.T) {
+	store := newVideoStore()
+	for i := range 100 {
+		store.add(&video{id: fmt.Sprint("v", i), status: "completed", created: time.Now(), data: make([]byte, 1<<10)})
+	}
+	store.add(&video{id: "old", status: "completed", created: time.Now().Add(-videoKeep - time.Minute)})
+	if got := len(store.list(Viewer{All: true})); got != 100 {
+		t.Fatalf("the store lists %d of a hundred fresh videos", got)
+	}
+	if _, ok := store.get("old", Viewer{All: true}); ok {
+		t.Fatal("a video past its day is still kept")
 	}
 }
 

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { shortId } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
+	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { browserVoice, defaultVoice, voice } from '#lib/pages/chat/voice.svelte.js';
 	import type { ChatSettings } from '#lib/proto/nebu/v1/chat_pb.js';
 	import { ToolServerState, type ToolServerStatus } from '#lib/proto/nebu/v1/tools_pb.js';
@@ -56,13 +57,27 @@
 
 	const sourceOptions = $derived.by((): Option<string>[] => {
 		const routes = voice.routes ?? [];
-		const options = routes.map((r): Option<string> => ({ value: r, label: r, description: 'Speech route' }));
+		const options = routes.map((r): Option<string> => ({ value: r, label: r, description: voice.speech.find((s) => s.name === r)?.family?.name || 'Speech route' }));
 		if (voice.source && voice.source !== browserVoice && !routes.includes(voice.source)) options.push({ value: voice.source, label: voice.source, description: 'not running' });
 		options.push({ value: browserVoice, label: 'Browser voice', description: "This device's own voices" });
 		return options;
 	});
 
 	const voiceOptions = $derived(voice.voices.map((v): Option<string> => ({ value: v.voiceURI, label: v.name, description: v.lang })));
+
+	// The voices the chosen route can speak in: the ones kept for it or for any route, then the model's own
+	const keptOptions = $derived.by((): Option<string>[] => {
+		const route = voice.route;
+		const options = voice.kept
+			.filter((v) => !v.model || v.model === voice.chosen)
+			.map((v): Option<string> => ({ value: v.name, label: v.name, description: v.error || v.description || (v.mine ? '' : 'shared with you'), disabled: !!v.error, group: 'Voices' }));
+		for (const name of route?.presets ?? []) if (!options.some((o) => o.value === name)) options.push({ value: name, label: name, group: `${route?.family?.name || voice.chosen}'s own` });
+		if (voice.voice && !options.some((o) => o.value === voice.voice)) options.push({ value: voice.voice, label: voice.voice, description: `not a voice ${voice.chosen} speaks in`, disabled: true });
+		return options;
+	});
+
+	const unsetVoice = $derived(voice.defaults.voice ? `the default voice, ${voice.defaults.voice}` : "the model's own, kept the same for you");
+	const listenOptions = $derived(voice.transcription.map((r): Option<string> => ({ value: r, label: r })));
 </script>
 
 <div class="sections">
@@ -76,10 +91,10 @@
 		</FieldRow>
 	</FormSection>
 	<FormSection title="Sampling" info="A setting left empty is not sent, and the server answers with its own">
-		<Slider bind:value={() => read('temperature'), (n) => write('temperature', n)} min={0} max={2} step={0.05} label="Temperature" resting="the server's" optional />
+		<Slider bind:value={() => read('temperature'), (n) => write('temperature', n)} min={0} max={2} step={0.05} label="Temperature" resting="the server's" optional bounded={false} />
 		<Slider bind:value={() => read('topP'), (n) => write('topP', n)} min={0} max={1} step={0.01} label="Top p" resting="the server's" optional />
 		<FieldRow>
-			<NumberField bind:value={() => read('topK'), (n) => write('topK', n)} min={1} label="Top k" unset="the server's" optional plain />
+			<NumberField bind:value={() => read('topK'), (n) => write('topK', n)} min={0} label="Top k" unset="the server's" optional plain />
 			<NumberField bind:value={() => read('seed'), (n) => write('seed', n)} min={0} label="Seed" unset="a new one each time" optional plain />
 		</FieldRow>
 		<NumberField bind:value={() => read('maxTokens'), (n) => write('maxTokens', n)} min={1} max={contextLength || undefined} unit="tokens" label="Longest answer" unset="the server's" optional plain />
@@ -98,10 +113,17 @@
 		<Select value={voice.chosen} options={sourceOptions} label="Reads aloud with" onchange={(v) => v && (voice.source = v)} />
 		{#if voice.chosen === browserVoice}
 			<Select bind:value={() => voice.browser || undefined, (v) => (voice.browser = v ?? '')} options={voiceOptions} label="Voice" unset="the device's default" message={voiceOptions.length ? undefined : 'This browser lists no voices'} search clearable />
+		{:else if voice.named}
+			<Text bind:value={voice.voice} label="Voice" info="The voice the speech route speaks in, by the name its provider gives it" unset={defaultVoice} max={64} />
 		{:else}
-			<Text bind:value={voice.voice} label="Voice" info="The voice the speech route speaks in, by its OpenAI style name" unset={defaultVoice} max={64} />
+			<Select bind:value={() => voice.voice || undefined, (v) => (voice.voice = v ?? '')} options={keptOptions} label="Voice" unset={unsetVoice} search={keptOptions.length > 8} clearable />
+			<span class="more"><NeoButton text href="/voices">Make or change voices</NeoButton></span>
 		{/if}
-		<Switch bind:checked={voice.auto} label="Read each answer aloud when it ends" />
+		<Slider bind:value={() => Math.round(voice.volume * 100), (n) => (voice.volume = (n ?? 100) / 100)} min={0} max={100} step={5} unit="%" label="Volume" info="How loud answers read aloud, calls and voices being heard are played, on top of the device's own volume" />
+		<Switch bind:checked={voice.auto} label="Read each answer aloud as it is written" />
+		{#if listenOptions.length > 1}
+			<Select bind:value={() => voice.listen || undefined, (v) => (voice.listen = v ?? '')} options={listenOptions} label="Hears a call with" info="The route that writes out what you say when you talk with the model" unset={`the default, ${voice.defaults.transcription || listenOptions[0]?.value}`} clearable />
+		{/if}
 	</FormSection>
 	<FormSection title="Request">
 		<Select bind:value={settings.dialect} options={apis} label="API" info="The wire format the request is sent in. A conversation carrying audio goes over OpenAI, the only one of the three that carries it" />
@@ -115,5 +137,10 @@
 		flex-direction: column;
 		gap: var(--nebu-space-5);
 		min-width: 0;
+	}
+	.more {
+		display: flex;
+		justify-content: flex-end;
+		margin-top: calc(-1 * var(--nebu-space-2));
 	}
 </style>

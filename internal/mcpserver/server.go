@@ -31,6 +31,7 @@ import (
 	"github.com/nickheyer/nebu/internal/slots"
 	"github.com/nickheyer/nebu/internal/tasks"
 	"github.com/nickheyer/nebu/internal/tools"
+	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/formats"
 	"github.com/nickheyer/nebu/pkg/host"
@@ -66,9 +67,11 @@ type Deps struct {
 	// The provider credentials callers keep, signing what a tool reaches of provider sources for whoever calls it
 	Credentials *auth.Credentials
 	Tools       *tools.Registry
-	Events      *events.Bus
-	Version     string
-	Log         *slog.Logger
+	// The voices each account keeps, none on a server that speaks through routes alone
+	Voices  *voices.Manager
+	Events  *events.Bus
+	Version string
+	Log     *slog.Logger
 }
 
 // The services the tools wrap, called in process
@@ -87,6 +90,7 @@ type nebu struct {
 	tasks    *services.TaskService
 	mesh     *services.MeshService
 	tools    *services.ToolService
+	voices   *services.VoiceService
 	client   *http.Client
 	// Each runtime's param defaults by name, kept from the first plan trimmed for it
 	defaults sync.Map
@@ -122,6 +126,7 @@ func New(d Deps) *mcp.Server {
 		tasks:    services.NewTaskService(d.Tasks),
 		mesh:     services.NewMeshService(d.Mesh, d.Formations, d.Puller, d.Tasks, d.Store, d.Perf, d.Instances, d.Guard),
 		tools:    services.NewToolService(d.Tools, d.Mesh),
+		voices:   services.NewVoiceService(d.Voices, d.Gateway, d.Guard),
 		client:   d.Gateway.Client("mcp"),
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "nebu", Title: "Nebu", Version: d.Version, Description: "Model weights, inference runtimes, routes, and the mesh they run on"}, &mcp.ServerOptions{
@@ -387,6 +392,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 	})
 	n.addBuildTools(s, ro)
 	n.addInstanceTools(s, ro)
+	n.addSpeechTools(s, ro)
 	mcp.AddTool(s, &mcp.Tool{Name: "run_model", Description: "Starts a stored model and returns the instance and its startup task"}, func(ctx context.Context, _ *mcp.CallToolRequest, in runModelIn) (*mcp.CallToolResult, any, error) {
 		run, err := in.request()
 		if err != nil {
@@ -403,8 +409,12 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.instance.PreviewRun(ctx, connect.NewRequest(&v1.PreviewRunRequest{Run: run}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "stop_model", Description: "Stops a running instance by id or name"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "stop_model", Description: "Stops a running or starting instance by id or name, which stays stopped until start_model starts it again"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.instance.StopInstance(ctx, connect.NewRequest(&v1.StopInstanceRequest{Id: in.ID}))
+		return n.as(false)(msgOf(r, err))
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "start_model", Description: "Starts a stopped or failed instance again under its id, planned against memory as it is now, and returns the instance and its startup task. An instance that ran in a slot starts again with relaunch_slot"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
+		r, err := n.instance.StartInstance(ctx, connect.NewRequest(&v1.StartInstanceRequest{Id: in.ID}))
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_slots", Description: "Lists slots with the settings each launches with, the model each holds, and its state", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in fullIn) (*mcp.CallToolResult, any, error) {
@@ -427,8 +437,12 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.slots.Swap(ctx, connect.NewRequest(&v1.SwapRequest{SlotId: in.SlotID, DrainFirst: in.DrainFirst, Run: run}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "evict_slot", Description: "Stops the model in a slot and keeps the slot"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "evict_slot", Description: "Stops the model in a slot and clears it from the slot, keeping the slot and its settings"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.slots.EvictSlot(ctx, connect.NewRequest(&v1.EvictSlotRequest{Id: in.ID}))
+		return n.as(false)(msgOf(r, err))
+	})
+	mcp.AddTool(s, &mcp.Tool{Name: "stop_slot", Description: "Stops the model in a slot and keeps it as the slot's model, so relaunch_slot starts it again"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
+		r, err := n.slots.StopSlot(ctx, connect.NewRequest(&v1.StopSlotRequest{Id: in.ID}))
 		return n.as(false)(msgOf(r, err))
 	})
 	n.addSlotTools(s)
@@ -640,7 +654,7 @@ func (n *nebu) post(ctx context.Context, path string, body []byte) ([]byte, erro
 		return nil, err
 	}
 	defer resp.Body.Close()
-	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	return io.ReadAll(resp.Body)
 }
 
 // Adds the resources, the lists a client reads whole and traces by id

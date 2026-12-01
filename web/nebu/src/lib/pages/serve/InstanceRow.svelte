@@ -4,22 +4,37 @@
 	import { enumLabel } from '#lib/format.js';
 	import { InstanceState, InstanceStateSchema, type Instance } from '#lib/proto/nebu/v1/instance_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
+	import { followTask } from '#lib/state/tasks.svelte.js';
 	import Confirm from '#lib/ui/Confirm.svelte';
 	import ListRow from '#lib/ui/ListRow.svelte';
 	import type { MenuItem } from '#lib/ui/Menu.svelte';
+	import RowAction from '#lib/ui/RowAction.svelte';
 	import { instanceLamp, instanceShape } from '#lib/ui/status.js';
-	import { modelPhrase, terminal } from '#lib/pages/serve/serve.js';
+	import { modelPhrase, startable, terminal } from '#lib/pages/serve/serve.js';
 
 	let { instance, ondismiss, selected = false, slim = false }: { instance: Instance; ondismiss: (id: string) => void; selected?: boolean; slim?: boolean } = $props();
 
 	const done = $derived(terminal(instance.state));
 	const phrase = $derived(instance.state === InstanceState.FAILED && instance.error ? instance.error : modelPhrase(instance));
+	let starting = $state(false);
 
 	async function stop() {
 		try {
 			await rpc.instances.stopInstance({ id: instance.id });
 		} catch (err) {
 			toast.error('Stop failed', reason(err));
+		}
+	}
+
+	async function start() {
+		starting = true;
+		try {
+			const res = await rpc.instances.startInstance({ id: instance.id });
+			followTask(res.task, `Start ${instance.name}`);
+		} catch (err) {
+			toast.error('Start failed', reason(err));
+		} finally {
+			starting = false;
 		}
 	}
 
@@ -45,6 +60,8 @@
 	{#snippet action()}
 		{#if !done}
 			<Confirm label="Stop" question="Stop {instance.name}?" danger onconfirm={stop} />
+		{:else if startable(instance)}
+			<RowAction label="Start" loading={starting} onclick={start} />
 		{/if}
 	{/snippet}
 </ListRow>

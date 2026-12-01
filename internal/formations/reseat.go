@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nickheyer/nebu/internal/instances"
@@ -23,6 +25,9 @@ var (
 
 // Relaunches in a row a replica seat makes before it stays failed and the others serve on
 const maxSeatRelaunches = 5
+
+// Returned when a person cancelled a seat's relaunch task, so the seat stays out without another try
+var errReseatCancelled = errors.New("its relaunch was cancelled")
 
 // One seat relaunch under way, cancelled by a stop and done once it returned
 type reseat struct {
@@ -67,11 +72,13 @@ func (m *Manager) servedWhole(id string) {
 	b.wholeSince = time.Now()
 }
 
-// Cancels every seat relaunch of a formation and waits for each, so no seat starts after a stop
+// Cancels every seat relaunch of a formation and waits for each, so no seat starts after a stop, and forgets the seats kept out
 func (m *Manager) cancelReseats(id string) {
 	m.mu.Lock()
 	running := m.reseats[id]
 	delete(m.reseats, id)
+	delete(m.parked, id)
+	delete(m.out, id)
 	m.mu.Unlock()
 	for _, r := range running {
 		r.cancel()
@@ -96,7 +103,7 @@ func (m *Manager) relaunching(id string) map[string]bool {
 func (m *Manager) degradeSeat(id, key, why string) {
 	m.mu.Lock()
 	f, ok := m.list[id]
-	if !ok || f.GetConductor() != m.self() || !serving(f.GetState()) || m.stopping[id] || m.busy[id] || m.reseats[id][key] != nil {
+	if !ok || f.GetConductor() != m.self() || !serving(f.GetState()) || m.stopping[id] || m.busy[id] || m.reseats[id][key] != nil || m.parked[id][key] {
 		m.mu.Unlock()
 		return
 	}
@@ -116,6 +123,8 @@ func (m *Manager) degradeSeat(id, key, why string) {
 	}
 	entry := &reseat{cancel: cancel, done: make(chan struct{})}
 	m.reseats[id][key] = entry
+	// A seat that stayed out after failing too often is relaunching again, so it is out no longer
+	delete(m.out[id], key)
 	b := m.backoffs[id]
 	if b == nil {
 		b = &seatBackoff{next: seatBackoffMin}
@@ -271,6 +280,10 @@ func (m *Manager) relaunchSeat(ctx context.Context, id, key string, entry *resea
 			if ctx.Err() != nil {
 				return
 			}
+			if errors.Is(err, errReseatCancelled) {
+				m.park(id, key, err)
+				return
+			}
 			up = err == nil
 		}
 		if up {
@@ -281,6 +294,7 @@ func (m *Manager) relaunchSeat(ctx context.Context, id, key string, entry *resea
 		m.Log.Warn("replica seat relaunch failed", "formation", f.GetName(), "seat", key, "running", up, "failures", failures, "err", err)
 		if failures >= maxSeatRelaunches {
 			detail := fmt.Sprintf("%s%d on %s stays out after %d tries in a row, the last: %v", seat.GetRole(), seat.GetRank(), seat.GetNodeName(), failures, err)
+			m.keepOut(id, key, detail)
 			m.update(id, func(r *v1.Formation) {
 				r.Error = detail
 				r.Conditions = instances.SetCondition(r.Conditions, CondDegraded, true, ReasonSeatFailed, detail, r.GetGeneration())
@@ -288,6 +302,65 @@ func (m *Manager) relaunchSeat(ctx context.Context, id, key string, entry *resea
 			return
 		}
 	}
+}
+
+// Keeps a seat whose relaunch a person cancelled out until the formation stops, stopping the instance the relaunch started
+func (m *Manager) park(id, key string, why error) {
+	m.mu.Lock()
+	if m.parked[id] == nil {
+		m.parked[id] = map[string]bool{}
+	}
+	m.parked[id][key] = true
+	m.mu.Unlock()
+	f, err := m.Get(id)
+	if err != nil {
+		return
+	}
+	for _, s := range f.GetSeats() {
+		if seatKey(s) != key {
+			continue
+		}
+		if s.GetInstanceId() != "" {
+			sctx, cancel := context.WithTimeout(m.base, stopTimeout)
+			if err := m.stopSeat(sctx, s); err != nil {
+				m.Log.Warn("the seat a cancelled relaunch started did not stop", "formation", f.GetName(), "seat", key, "err", err)
+			}
+			cancel()
+		}
+		detail := fmt.Sprintf("%s%d on %s stays out, %v", s.GetRole(), s.GetRank(), s.GetNodeName(), why)
+		m.keepOut(id, key, detail)
+		m.Log.Warn("replica seat relaunch cancelled, the others serve on", "formation", f.GetName(), "seat", key)
+		m.update(id, func(r *v1.Formation) {
+			r.Error = detail
+			r.Conditions = instances.SetCondition(r.Conditions, CondDegraded, true, ReasonSeatFailed, detail, r.GetGeneration())
+		})
+	}
+}
+
+// Records why a seat stays out of a formation that serves on without it
+func (m *Manager) keepOut(id, key, detail string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.out[id] == nil {
+		m.out[id] = map[string]string{}
+	}
+	m.out[id][key] = detail
+}
+
+// Why the seats a formation serves on without stay out, in seat order, empty when every seat serves or relaunches
+func (m *Manager) stillOut(id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	keys := make([]string, 0, len(m.out[id]))
+	for key := range m.out[id] {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	details := make([]string, 0, len(keys))
+	for _, key := range keys {
+		details = append(details, m.out[id][key])
+	}
+	return strings.Join(details, "; ")
 }
 
 // Launches one seat again in a task of its own and waits for it to be ready
@@ -313,13 +386,19 @@ func (m *Manager) reseatOnce(ctx context.Context, f *v1.Formation, seat *v1.Seat
 		}
 		return err
 	}
+	// The relaunch's own context still lives, so a cancelled task was cancelled by a person rather than by a stop or the daemon closing
+	if final.GetState() == v1.TaskState_TASK_STATE_CANCELED && m.base.Err() == nil && !m.Tasks.Closed() {
+		return errReseatCancelled
+	}
 	if final.GetState() != v1.TaskState_TASK_STATE_SUCCEEDED {
 		return errors.New(final.GetError())
 	}
 	return nil
 }
 
-// Publishes a relaunched seat with the others, the formation ready again once no other seat is out
+// Publishes a relaunched seat with the others, the formation ready again once no other seat is out:
+// none relaunching, and none kept out by a cancelled relaunch or by failing too often, which leave
+// it degraded and saying which seats stay out
 func (m *Manager) seatBack(ctx context.Context, id, key string, entry *reseat) error {
 	skip := m.relaunching(id)
 	delete(skip, key)
@@ -331,6 +410,16 @@ func (m *Manager) seatBack(ctx context.Context, id, key string, entry *reseat) e
 	}
 	m.endReseat(id, key, entry)
 	if len(m.relaunching(id)) > 0 {
+		return nil
+	}
+	if detail := m.stillOut(id); detail != "" {
+		m.update(id, func(r *v1.Formation) {
+			if r.State == v1.FormationState_FORMATION_STATE_DEGRADED {
+				r.Error = detail
+				r.Conditions = instances.SetCondition(r.Conditions, CondDegraded, true, ReasonSeatFailed, detail, r.GetGeneration())
+			}
+		})
+		m.Mesh.Bump()
 		return nil
 	}
 	m.update(id, func(r *v1.Formation) {

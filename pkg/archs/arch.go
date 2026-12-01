@@ -12,10 +12,16 @@ import (
 
 // Run dimensions used for cache sizing.
 type Run struct {
-	// Tokens of context the run holds, zero while unknown
+	// Tokens of context the whole pool holds, zero while unknown
 	Context float64
 	// Tokens per compute pass, which a sliding window keeps beside its window
 	UBatch float64
+	// Sequences the pool serves at once, one when unset
+	Sequences float64
+	// Whether the sequences draw from one pool instead of each holding an equal share of it
+	Unified bool
+	// Whether window layers keep the whole context too
+	FullWindows bool
 }
 
 // Attention family and cache formula.
@@ -94,7 +100,11 @@ func (r *Registry) Pick(architecture string, p formats.Params) Arch {
 
 // Every family nebu knows
 func All() []Arch {
-	return []Arch{Default{}, MLA{}, Gemma2{}, Gemma3{}, Gemma3n{}, GPTOSS{}, Llama4{}, Cohere2{}, Phi3{}}
+	out := []Arch{Default{}, MLA{}}
+	for _, f := range slidingFamilies {
+		out = append(out, f)
+	}
+	return out
 }
 
 // Whether an architecture name is the id, case insensitively
@@ -121,31 +131,6 @@ func missing(pairs ...any) error {
 	return &Needs{Names: names}
 }
 
-// Cache elements per token on each layer of alternating attention: every pattern-th layer, the
-// last of each group as llama.cpp lays the pattern out, keeps the full context, the others the
-// window plus the prefill batch. A pattern of zero means every layer keeps a sliding window
-func slidingWindow(p formats.Params, run Run, pattern float64) ([]float64, error) {
-	if needs := missing(p.Layers, "n_layer", p.HeadsKV, "n_head_kv", p.HeadDim, "head_dim"); needs != nil {
-		return nil, needs
-	}
-	if p.SlidingPattern > 0 {
-		pattern = p.SlidingPattern
-	}
-	ctx := math.Max(run.Context, 1)
-	swaTokens := ctx
-	if p.SlidingWindow > 0 && run.Context > 0 {
-		swaTokens = math.Min(run.Context, p.SlidingWindow+run.UBatch)
-	}
-	dims := p.HeadDim + p.HeadDimV
-	return eachLayer(p, func(il int) float64 {
-		full := kvHeads(p, il) * dims
-		if pattern > 0 && (il+1)%int(pattern) == 0 {
-			return full
-		}
-		return full * swaTokens / ctx
-	}), nil
-}
-
 // KV heads on one layer, from the per layer counts when the header gives them
 func kvHeads(p formats.Params, il int) float64 {
 	if len(p.HeadsKVLayers) == 0 {
@@ -157,11 +142,74 @@ func kvHeads(p formats.Params, il int) float64 {
 	return 0
 }
 
-// The cache of every layer of a model by its index
+// Caches one layer keeps, one for each pass of a loop that runs it again
+func passes(p formats.Params, il int) float64 {
+	if p.LoopCount > 1 && p.LoopEnd > p.LoopStart && float64(il) >= p.LoopStart && float64(il) < p.LoopEnd {
+		return p.LoopCount
+	}
+	return 1
+}
+
+// The cache of every layer of a model by its index, a layer a loop runs again holding one for each pass
 func eachLayer(p formats.Params, cache func(il int) float64) []float64 {
 	out := make([]float64, int(p.Layers))
 	for il := range out {
-		out[il] = cache(il)
+		out[il] = cache(il) * passes(p, il)
 	}
 	return out
+}
+
+// The step llama.cpp rounds the cells of a cache up to
+const cellStep = 256
+
+// Tokens a window layer keeps over the whole pool, as llama.cpp sizes its window cache: each
+// sequence's window plus one compute pass, rounded up to the cell step and never past the cells
+// the sequence has. A split pool keeps that for every sequence, a unified one a single run of it
+func windowTokens(run Run, window float64) float64 {
+	if run.Context <= 0 || window <= 0 || run.FullWindows {
+		return run.Context
+	}
+	seqs := math.Max(run.Sequences, 1)
+	streams, held := seqs, 1.0
+	if run.Unified {
+		streams, held = 1, seqs
+	}
+	cells := run.Context / streams
+	return streams * math.Min(cells, math.Ceil(math.Min(cells, window*held+run.UBatch)/cellStep)*cellStep)
+}
+
+// Cache elements per token of context on each layer of a model that mixes full attention with
+// sliding windows: a full layer keeps every token, a window layer the window's tokens at the
+// widths the header gives window layers, both by the layer's own KV heads. A layer without
+// attention keeps none, which a per layer KV head count says, else the attention interval of a hybrid
+func layout(p formats.Params, run Run, window float64, slides func(il int) bool) ([]float64, error) {
+	if needs := missing(p.Layers, "n_layer", p.HeadsKV, "n_head_kv", p.HeadDim, "head_dim"); needs != nil {
+		return nil, needs
+	}
+	interval := int(p.AttentionInterval)
+	if interval <= 0 {
+		interval = 1
+	}
+	share := 1.0
+	if run.Context > 0 {
+		share = windowTokens(run, window) / run.Context
+	}
+	full := p.HeadDim + p.HeadDimV
+	slid := orElse(p.HeadDimSWA, p.HeadDim) + orElse(p.HeadDimVSWA, p.HeadDimV)
+	return eachLayer(p, func(il int) float64 {
+		switch {
+		case len(p.HeadsKVLayers) == 0 && (il+1)%interval != 0:
+			return 0
+		case window > 0 && slides(il):
+			return kvHeads(p, il) * slid * share
+		}
+		return kvHeads(p, il) * full
+	}), nil
+}
+
+func orElse(v, fallback float64) float64 {
+	if v > 0 {
+		return v
+	}
+	return fallback
 }

@@ -301,13 +301,15 @@ func Rank(f Fill, t Target, c Candidate) int {
 	return 3
 }
 
-// Of returns the diffusion or language blueprint, or nil for standalone components.
+// Of returns the diffusion, language or speech blueprint, or nil for standalone components.
 func Of(d *v1.Descriptor) *Family {
 	switch d.GetKind() {
 	case v1.ModelKind_MODEL_KIND_DIFFUSION:
 		return Get(diffusion.Canonical(diffusion.FamilyOf(d)))
 	case v1.ModelKind_MODEL_KIND_LANGUAGE:
 		return Get(Language)
+	case v1.ModelKind_MODEL_KIND_SPEECH:
+		return Get(Speech)
 	}
 	return nil
 }

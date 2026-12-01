@@ -15,6 +15,8 @@ import (
 
 	"github.com/nickheyer/nebu/internal/auth"
 	"github.com/nickheyer/nebu/internal/chat"
+	"github.com/nickheyer/nebu/internal/chats"
+	"github.com/nickheyer/nebu/internal/db"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/requestcontrol"
 	"github.com/nickheyer/nebu/pkg/telemetry"
@@ -85,6 +87,9 @@ func (g *Gateway) Mount(mux *http.ServeMux) {
 	for _, p := range []string{chat.OpenAIImages, chat.OpenAIEdits, chat.OpenAISpeech, chat.OpenAITranscriptions, chat.OpenAITranslations} {
 		mux.Handle(p, traced(g.cors(g.auth(g.serve))))
 	}
+	mux.Handle(realtimePath, traced(g.cors(g.socketAuth(g.auth(g.realtime)))))
+	mux.Handle(voicesPath, traced(g.cors(g.auth(g.voicesRoot))))
+	mux.Handle(voicesPath+"/", traced(g.cors(g.auth(g.voiceByID))))
 	mux.Handle(chat.OpenAIVideos, traced(g.cors(g.auth(g.videoRoot))))
 	mux.Handle(chat.OpenAIVideos+"/", traced(g.cors(g.auth(g.video))))
 	mux.Handle(chat.SDCPPPrefix, traced(g.cors(g.auth(g.serve))))
@@ -219,14 +224,19 @@ func (g *Gateway) auth(next http.HandlerFunc) http.HandlerFunc {
 
 // Who sent the request, in process, by gateway key, by the member session that forwarded it, or by credential
 func (g *Gateway) identify(r *http.Request) (identity, bool) {
+	shared := chats.OwnerOf(auth.Identity{})
 	if r.Context().Value(localKey{}) != nil {
-		return identity{admin: true}, true
+		// A caller in this process may name the account it acts for, and acts for the daemon's own otherwise
+		if id, ok := r.Context().Value(callerKey{}).(identity); ok {
+			return id, true
+		}
+		return identity{admin: true, account: shared, share: true}, true
 	}
 	token := auth.Bearer(r.Header)
 	for _, k := range g.keys() {
 		if token != "" && subtle.ConstantTimeCompare([]byte(k), []byte(token)) == 1 {
 			owner := keyOwner(k)
-			return identity{owner: owner, fairness: owner, key: true}, true
+			return identity{owner: owner, fairness: owner, key: true, account: db.ChatOwner{Provider: keyProvider, Subject: strings.TrimPrefix(owner, keyProvider+":")}}, true
 		}
 	}
 	if r.Header.Get(EntryHeader) != "" {
@@ -236,23 +246,34 @@ func (g *Gateway) identify(r *http.Request) (identity, bool) {
 		}
 	}
 	if !g.guard.Enabled() {
-		return identity{admin: true}, len(g.keys()) == 0
+		return identity{admin: true, account: shared, share: true}, len(g.keys()) == 0
 	}
 	if id, ok := g.guard.Identify(r.Header); ok {
 		if !id.Allows(v1.Scope_SCOPE_INFERENCE) {
 			return identity{}, false
 		}
-		owner := firstOf(id.Subject, id.TokenPrefix, id.Provider)
-		return identity{owner: owner, fairness: owner, admin: id.Admin(), credentials: auth.CredentialOwner(id)}, true
+		return credentialed(id), true
 	}
 	return identity{}, false
 }
 
+// Who a credential's requests are made as
+func credentialed(id auth.Identity) identity {
+	owner := firstOf(id.Subject, id.TokenPrefix, id.Provider)
+	return identity{owner: owner, fairness: owner, admin: id.Admin(), credentials: auth.CredentialOwner(id), account: chats.OwnerOf(id), share: id.Allows(v1.Scope_SCOPE_OPERATE)}
+}
+
+// What the owner of a gateway key's requests opens with, and the provider its voices are kept under
+const keyProvider = "key"
+
 // The subject a gateway key's requests are kept under, a digest prefix that never reveals the key
 func keyOwner(key string) string {
 	sum := sha256.Sum256([]byte(key))
-	return "key:" + hex.EncodeToString(sum[:4])
+	return keyProvider + ":" + hex.EncodeToString(sum[:4])
 }
+
+// Names the caller an in process request acts for
+type callerKey struct{}
 
 func firstOf(values ...string) string {
 	for _, v := range values {
@@ -267,10 +288,16 @@ func firstOf(values ...string) string {
 type localTransport struct {
 	handler http.Handler
 	origin  string
+	// The account the requests act for, nil for the daemon itself
+	caller *identity
 }
 
 func (t *localTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	req = req.Clone(context.WithValue(req.Context(), localKey{}, true))
+	ctx := context.WithValue(req.Context(), localKey{}, true)
+	if t.caller != nil {
+		ctx = context.WithValue(ctx, callerKey{}, *t.caller)
+	}
+	req = req.Clone(ctx)
 	req.RemoteAddr = t.origin
 	pr, pw := io.Pipe()
 	w := &pipeWriter{header: http.Header{}, pw: pw, ready: make(chan struct{})}

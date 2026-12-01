@@ -16,6 +16,7 @@ import (
 	"github.com/nickheyer/nebu/internal/gateway"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/internal/tools"
+	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/chattemplate"
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/flowcontrol"
@@ -23,6 +24,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/metrics"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/scheduling/config"
+	blobstore "github.com/nickheyer/nebu/pkg/store"
 	"github.com/nickheyer/nebu/pkg/telemetry"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -34,10 +36,12 @@ func (openAI) Handoff(string) string   { return "" }
 
 type noInstances struct{}
 
-func (noInstances) ToolSupport(string) v1.ToolSupport { return v1.ToolSupport_TOOL_SUPPORT_UNSPECIFIED }
-func (noInstances) StripsBillingHeader(string) bool   { return true }
-func (noInstances) Modes(string) []string             { return nil }
-func (noInstances) Audio(string) ([]string, bool)     { return nil, true }
+func (noInstances) ToolSupport(string) v1.ToolSupport     { return v1.ToolSupport_TOOL_SUPPORT_UNSPECIFIED }
+func (noInstances) StripsBillingHeader(string) bool       { return true }
+func (noInstances) Modes(string) []string                 { return nil }
+func (noInstances) Param(string, string) string           { return "" }
+func (noInstances) Inputs(string, string) map[string]bool { return nil }
+func (noInstances) Audio(string) ([]string, bool)         { return nil, true }
 func (noInstances) Efforts(string) ([]string, map[string]string, string) {
 	return nil, nil, ""
 }
@@ -53,6 +57,12 @@ func (noInstances) Template(string) (*chattemplate.Template, error) {
 
 // An MCP client session on a server whose pool tools run over a real pools manager and gateway, with whatever else each fill adds
 func poolSession(t *testing.T, fill ...func(context.Context, *Deps)) *mcp.ClientSession {
+	t.Helper()
+	return session(t, noInstances{}, false, fill...)
+}
+
+// A session whose gateway reads the given instances, keeping voices when asked to
+func session(t *testing.T, instances gateway.Instances, keepsVoices bool, fill ...func(context.Context, *Deps)) *mcp.ClientSession {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	store, err := db.Open(filepath.Join(t.TempDir(), "nebu.db"))
@@ -75,9 +85,18 @@ func poolSession(t *testing.T, fill ...func(context.Context, *Deps)) *mcp.Client
 		t.Fatal(err)
 	}
 	guard := auth.NewGuard("", nil, nil)
+	var kept *voices.Manager
+	if keepsVoices {
+		blobs, err := blobstore.Open(filepath.Join(t.TempDir(), "store"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept = &voices.Manager{DB: store, Blobs: blobs, Log: log}
+	}
 	gw, err := gateway.New(gateway.Deps{
-		Pools: mgr, Resolver: mgr, Manager: mgr, Store: mgr.Store(), Sampler: mgr.Sampler(), DB: store, Events: bus, Guard: guard,
-		Tools: tools.New(log, bus), Runtimes: openAI{}, Instances: noInstances{},
+		Voices: kept,
+		Pools:  mgr, Resolver: mgr, Manager: mgr, Store: mgr.Store(), Sampler: mgr.Sampler(), DB: store, Events: bus, Guard: guard,
+		Tools: tools.New(log, bus), Runtimes: openAI{}, Instances: instances,
 		Metrics: mreg, Telemetry: tp, Health: health.NewRegistry(), Logger: log,
 		Config: gateway.Config{
 			Policy: &v1.Policy{}, OutputTokens: 64,
@@ -94,7 +113,10 @@ func poolSession(t *testing.T, fill ...func(context.Context, *Deps)) *mcp.Client
 		defer close(done)
 		gw.Run(ctx)
 	}()
-	deps := Deps{Pools: mgr, Gateway: gw, Guard: guard, Events: bus, Version: "test", Log: log}
+	if kept != nil {
+		kept.Speech = &voices.Gateway{Client: gw.Client("voices"), Base: gw.LocalBase()}
+	}
+	deps := Deps{Pools: mgr, Gateway: gw, Guard: guard, Events: bus, Voices: kept, Version: "test", Log: log}
 	for _, f := range fill {
 		f(ctx, &deps)
 	}

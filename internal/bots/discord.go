@@ -53,8 +53,12 @@ type handlers struct {
 // Opens sessions, one per shard
 type dialer func(token string, shard, count int, intents discordgo.Intent, h handlers) (session, error)
 
-// Messages kept per channel, a full history read plus the replies that land meanwhile
-const messageCache = maxHistory + 8
+const (
+	// Messages kept per channel, a history of a hundred plus the replies that land meanwhile. A longer history is read from Discord
+	messageCache = 108
+	// The most messages Discord answers one read of a channel's history with
+	discordHistoryPage = 100
+)
 
 // The discordgo session behind the interface
 type dgSession struct {
@@ -133,7 +137,31 @@ func (d *dgSession) Messages(channelID string, limit int, beforeID string) ([]*d
 	if cached, ok := cachedHistory(d.s.State, channelID, limit, beforeID); ok {
 		return cached, nil
 	}
-	return d.s.ChannelMessages(channelID, limit, beforeID, "", "")
+	return pagedHistory(limit, beforeID, func(n int, before string) ([]*discordgo.Message, error) {
+		return d.s.ChannelMessages(channelID, n, before, "", "")
+	})
+}
+
+// The newest limit messages before one, newest first, however many are asked for: Discord answers a page to a read,
+// so a longer history is read a page at a time until it is whole or the channel has no more
+func pagedHistory(limit int, beforeID string, page func(n int, before string) ([]*discordgo.Message, error)) ([]*discordgo.Message, error) {
+	if limit <= 0 {
+		return page(limit, beforeID)
+	}
+	var out []*discordgo.Message
+	for len(out) < limit {
+		n := min(limit-len(out), discordHistoryPage)
+		got, err := page(n, beforeID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, got...)
+		if len(got) < n {
+			break
+		}
+		beforeID = got[len(got)-1].ID
+	}
+	return out, nil
 }
 
 // The newest limit messages before one, newest first, when the cache holds every one of them

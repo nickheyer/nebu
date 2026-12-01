@@ -207,7 +207,7 @@ message Memory {
 message Media {
   // Video frames to sample for the language model. Zero disables sampling.
   uint32 video_frames = 1;
-  // Upload limit in bytes. Zero defaults to ten million.
+  // The largest file the bot posts, in bytes. Zero is no limit.
   uint64 max_upload_bytes = 2;
   // The default image size as WIDTHxHEIGHT
   string image_size = 3;

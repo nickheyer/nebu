@@ -78,7 +78,7 @@ export function slotLamp(s: SlotState): Lamp {
 
 export function slotShape(s: SlotState): DotShape {
 	if (s === SlotState.STARTING || s === SlotState.SWAPPING) return 'half';
-	if (s === SlotState.EMPTY || s === SlotState.IDLE || s === SlotState.UNSPECIFIED) return 'hollow';
+	if (s === SlotState.EMPTY || s === SlotState.IDLE || s === SlotState.STOPPED || s === SlotState.UNSPECIFIED) return 'hollow';
 	return 'filled';
 }
 

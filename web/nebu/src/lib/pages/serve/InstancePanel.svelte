@@ -5,6 +5,7 @@
 	import { InstanceStateSchema, ToolSupportSchema, type Instance, type LoadedAdapter } from '#lib/proto/nebu/v1/instance_pb.js';
 	import type { Runtime } from '#lib/proto/nebu/v1/runtime_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
+	import { followTask } from '#lib/state/tasks.svelte.js';
 	import Bar from '#lib/ui/Bar.svelte';
 	import Conditions from '#lib/ui/Conditions.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -13,6 +14,7 @@
 	import ListRow from '#lib/ui/ListRow.svelte';
 	import LogView from '#lib/ui/LogView.svelte';
 	import PageTabs from '#lib/ui/PageTabs.svelte';
+	import RowAction from '#lib/ui/RowAction.svelte';
 	import Screen from '#lib/ui/Screen.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
 	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
@@ -26,7 +28,8 @@
 	import { clockTick } from '#lib/ui/clock.svelte.js';
 	import { deviceLabel } from '#lib/ui/memory.js';
 	import { instanceLamp, instanceShape } from '#lib/ui/status.js';
-	import { installLabel, modelPhrase, terminal } from '#lib/pages/serve/serve.js';
+	import { installLabel, modelPhrase, startable, terminal } from '#lib/pages/serve/serve.js';
+	import SpeakBox from '#lib/pages/serve/SpeakBox.svelte';
 
 	let { instance, tab, ontab, onclose }: { instance: Instance; tab: string; ontab: (id: string) => void; onclose: () => void } = $props();
 
@@ -35,6 +38,14 @@
 	const done = $derived(terminal(inst.state));
 	const install = $derived(live.installs.get(inst.installId));
 	const inv = $derived(inst.inventory);
+	// The name a speech model is asked by, its own route or its slot's, once it is serving
+	const speaks = $derived.by(() => {
+		if (done || !inst.readyAt || !inv?.modalities.includes('speech')) return '';
+		for (const r of live.routes.values()) {
+			if ((r.ownerKind === 'instance' && r.ownerId === inst.id) || (r.ownerKind === 'slot' && inst.slotId !== '' && r.ownerId === inst.slotId)) return r.name;
+		}
+		return '';
+	});
 
 	// Errors lead when any, then adapters for a running launch that switches them, processes and the formation
 	const tabs = $derived.by(() => {
@@ -161,6 +172,20 @@
 		}
 	}
 
+	let starting = $state(false);
+
+	async function start() {
+		starting = true;
+		try {
+			const res = await rpc.instances.startInstance({ id: inst.id });
+			followTask(res.task, `Start ${inst.name}`);
+		} catch (err) {
+			toast.error('Start failed', reason(err));
+		} finally {
+			starting = false;
+		}
+	}
+
 	// A log source bound to the instance id alone, so live updates of the record keep the stream open
 	const logs = $derived.by(() => {
 		const target = id;
@@ -183,6 +208,11 @@
 	{#if active === 'overview'}
 		<Stack gap={16}>
 			<KeyRows {rows} />
+			{#if speaks}
+				<Section title="Speech" level={3}>
+					<SpeakBox model={speaks} />
+				</Section>
+			{/if}
 			{#if poolBars.length}
 				<Section title="Memory" level={3}>
 					<Stack gap={8}>
@@ -274,6 +304,8 @@
 	{/if}
 	{#if !done && active !== 'adapters'}
 		<div class="actions">{@render stopButton()}</div>
+	{:else if startable(inst)}
+		<div class="actions"><RowAction label="Start" loading={starting} onclick={start} /></div>
 	{/if}
 </div>
 

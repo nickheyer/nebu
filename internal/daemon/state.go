@@ -15,6 +15,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -36,6 +37,36 @@ func (r runtimeReader) Handoff(runtimeID string) string {
 		return p.Shapes.Handoff
 	}
 	return ""
+}
+
+// What a runtime's speech endpoint takes when it serves a model nebu knows only by name: a server joined by its
+// address, or one another member runs. The family is the one the name holds, any when it holds none
+func (r runtimeReader) Speech(runtimeID, model string) *runtimes.SpeechTraits {
+	rt, err := r.reg.Get(runtimeID)
+	if err != nil {
+		return nil
+	}
+	server, ok := rt.(runtimes.SpeechServer)
+	if !ok {
+		return nil
+	}
+	family := speech.Named(model)
+	if family == "" {
+		family = speech.Unknown
+	}
+	return server.Speech(nil, &v1.Descriptor{Metadata: map[string]string{speech.KeyFamily: family}})
+}
+
+// The speech family of a model a runtime serves that nebu knows only by name, empty for a runtime that speaks none
+func (r runtimeReader) SpeechFamily(runtimeID, model string) string {
+	rt, err := r.reg.Get(runtimeID)
+	if err != nil {
+		return ""
+	}
+	if _, ok := rt.(runtimes.SpeechServer); !ok {
+		return ""
+	}
+	return speech.Named(model)
 }
 
 // Whether a stored model is one a running instance, a slot's relaunch target or a formation still needs

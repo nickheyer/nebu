@@ -72,6 +72,17 @@ func TestSlotsRoutesRoundTrip(t *testing.T) {
 	if !proto.Equal(list[0], s) {
 		t.Fatalf("slot round trip\n got %v\nwant %v", list[0], s)
 	}
+	// A stopped slot reads back stopped with the request it keeps for the next start
+	s.State, s.InstanceId, s.DesiredRunning = v1.SlotState_SLOT_STATE_STOPPED, "", false
+	if err := d.PutSlot(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if list, err = d.ListSlots(ctx); err != nil || len(list) != 1 || !proto.Equal(list[0], s) {
+		t.Fatalf("stopped slot round trip %v\n got %v\nwant %v", err, list, s)
+	}
+	if states, err := d.strings(ctx, `SELECT state FROM slots`); err != nil || len(states) != 1 || states[0] != "stopped" {
+		t.Fatalf("a stopped slot stores its state by short name %q %v", states, err)
+	}
 	s.Request = nil
 	s.State = v1.SlotState_SLOT_STATE_EMPTY
 	s.PoolBytes = nil

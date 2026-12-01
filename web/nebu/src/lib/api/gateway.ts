@@ -1,5 +1,6 @@
 // The gateway's HTTP surface the chat page talks to, chat completions in three dialects, images, videos and models
 import { rpc } from '#lib/api/transport.js';
+import { floats } from '#lib/audio/pcm.js';
 
 export type Dialect = 'openai' | 'anthropic' | 'ollama';
 
@@ -48,6 +49,8 @@ export type ModelEntry = {
 	inventory: { context_length: number; quantization: string; accelerator: string; modalities: string[]; throughput_class: string };
 	// The reasoning effort levels the model takes, highest first, the level its provider lists as its default, and its provider's word on a level. Absent for a model that takes none
 	reasoning?: { supported_efforts: string[]; default_effort?: string; descriptions?: Record<string, string> };
+	// What a model that makes images or videos takes to work from beside a prompt, image, video and audio, for each of the two it makes. Absent for any other model
+	references?: { images?: string[]; videos?: string[] };
 };
 
 export class GatewayError extends Error {
@@ -166,7 +169,7 @@ function body(p: ChatParams, messages: ChatMessage[]): { path: string; body: Rec
 					model: p.model,
 					system: p.system || undefined,
 					messages: msgs,
-					max_tokens: p.maxTokens ?? 4096,
+					max_tokens: p.maxTokens,
 					output_config: p.effort ? { effort: p.effort } : undefined,
 					stream: p.stream,
 					temperature: p.temperature,
@@ -408,14 +411,16 @@ function* whole(dialect: Dialect, doc: Json): Generator<StreamEvent> {
 	}
 }
 
-export type ImageRequest = { model: string; prompt: string; size: string; steps: number; count: number; negativePrompt?: string };
+// What images are asked to be. A setting left out is not sent, and the runtime makes the images at what its launch set
+// references are files the model works from, each a data URL, which the gateway puts where the model takes them
+export type ImageRequest = { model: string; prompt: string; width?: number; height?: number; steps?: number; count?: number; negativePrompt?: string; references?: string[] };
 
 // Makes images, answering their data URLs and the trace id
 export async function images(req: ImageRequest, signal: AbortSignal): Promise<{ urls: string[]; trace: string }> {
 	const res = await fetch('/v1/images/generations', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ model: req.model, prompt: req.prompt, n: req.count, size: req.size, steps: req.steps, negative_prompt: req.negativePrompt || undefined, response_format: 'b64_json' }),
+		body: JSON.stringify({ model: req.model, prompt: req.prompt, n: req.count, width: req.width, height: req.height, steps: req.steps, negative_prompt: req.negativePrompt || undefined, input_reference: req.references?.length ? req.references : undefined, response_format: 'b64_json' }),
 		signal,
 		credentials: 'same-origin'
 	});
@@ -425,7 +430,10 @@ export async function images(req: ImageRequest, signal: AbortSignal): Promise<{ 
 	return { urls: doc.data.map((d) => `data:${mime};base64,${d.b64_json}`), trace: res.headers.get('X-Nebu-Trace') ?? '' };
 }
 
-export type VideoRequest = { model: string; prompt: string; size: string; seconds: number; fps: number; steps: number; negativePrompt?: string };
+// What a video is asked to be. A setting left out is not sent, and the runtime makes the video at what its launch set.
+// A length without a frame rate is counted in frames at the rate the runtime plays at
+// references are the pictures, videos and sound the model works from, each a data URL, which the gateway puts where the model takes them
+export type VideoRequest = { model: string; prompt: string; width?: number; height?: number; seconds?: number; fps?: number; steps?: number; negativePrompt?: string; references?: string[] };
 export type VideoJob = { id: string; status: string; progress: number | null; error?: { message: string } | null; mime_type?: string; output_format?: string; trace?: string };
 
 // Starts a video and answers the job, which the caller polls
@@ -433,7 +441,7 @@ export async function startVideo(req: VideoRequest, signal: AbortSignal): Promis
 	const res = await fetch('/v1/videos', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ model: req.model, prompt: req.prompt, size: req.size, frames: Math.round(req.seconds * req.fps), fps: req.fps, steps: req.steps, negative_prompt: req.negativePrompt || undefined }),
+		body: JSON.stringify({ model: req.model, prompt: req.prompt, width: req.width, height: req.height, seconds: req.seconds, fps: req.fps, steps: req.steps, negative_prompt: req.negativePrompt || undefined, input_reference: req.references?.length ? req.references : undefined }),
 		signal,
 		credentials: 'same-origin'
 	});
@@ -455,24 +463,55 @@ export async function videoContent(id: string, signal: AbortSignal): Promise<Blo
 	return res.blob();
 }
 
-export type SpeechRequest = { model: string; input: string; voice?: string };
+// Drops a video from the gateway, stopping it when it is still being made
+export async function deleteVideo(id: string): Promise<void> {
+	const res = await fetch(`/v1/videos/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'same-origin' });
+	if (!res.ok) throw await failure(res);
+}
 
-export async function speech(req: SpeechRequest, signal?: AbortSignal): Promise<Blob> {
+// What to say and how. A model left empty is the voice's own or the default route, a voice left empty the default
+// voice or the one the gateway holds for the caller
+export type SpeechRequest = { model?: string; input: string; voice?: string; instructions?: string; language?: string; speed?: number };
+
+// Speaks a text, answering its samples as the gateway makes them: a long text a few sentences at a time, so the first
+// of it plays while the rest is still being spoken
+export async function* speak(req: SpeechRequest, signal?: AbortSignal): AsyncGenerator<{ samples: Float32Array; rate: number }> {
 	const res = await fetch('/v1/audio/speech', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ model: req.model, input: req.input, voice: req.voice || undefined, response_format: 'mp3' }),
+		body: JSON.stringify({ model: req.model || undefined, input: req.input, voice: req.voice || undefined, instructions: req.instructions || undefined, language: req.language || undefined, speed: req.speed || undefined, response_format: 'pcm' }),
 		signal,
 		credentials: 'same-origin'
 	});
 	if (!res.ok) throw await failure(res);
-	return res.blob();
+	const rate = Number(res.headers.get('X-Audio-Sample-Rate')) || 24000;
+	const reader = res.body?.getReader();
+	if (!reader) return;
+	// A sample is two bytes, and a read may end between them
+	let held: number | undefined;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) return;
+		let bytes = value;
+		if (held !== undefined) {
+			bytes = new Uint8Array(value.length + 1);
+			bytes[0] = held;
+			bytes.set(value, 1);
+			held = undefined;
+		}
+		if (bytes.length % 2) {
+			held = bytes[bytes.length - 1];
+			bytes = bytes.subarray(0, bytes.length - 1);
+		}
+		if (bytes.length) yield { samples: floats(bytes), rate };
+	}
 }
 
-export async function transcribe(model: string, audio: Blob, name: string, signal?: AbortSignal): Promise<string> {
+export async function transcribe(model: string, audio: Blob, name: string, signal?: AbortSignal, language = ''): Promise<string> {
 	const form = new FormData();
 	form.append('file', audio, name);
 	form.append('model', model);
+	if (language) form.append('language', language);
 	const res = await fetch('/v1/audio/transcriptions', { method: 'POST', body: form, signal, credentials: 'same-origin' });
 	if (!res.ok) throw await failure(res);
 	return ((await res.json()) as { text?: string }).text?.trim() ?? '';

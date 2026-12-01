@@ -36,7 +36,7 @@ func (r *runner) readyModels() ([]readyModel, error) {
 		return nil, fmt.Errorf("listing models: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, attachmentMax))
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("listing models: %w", err)
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/nickheyer/nebu/internal/settings"
 	"github.com/nickheyer/nebu/internal/slots"
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/build"
 	"github.com/nickheyer/nebu/pkg/formats"
 	"github.com/nickheyer/nebu/pkg/runtimes"
@@ -41,7 +42,7 @@ func wrap(err error) error {
 		errors.Is(err, installs.ErrUnknownInstall), errors.Is(err, instances.ErrUnknownInstance),
 		errors.Is(err, installs.ErrUnknownBuild), errors.Is(err, build.ErrUnknownRecipe),
 		errors.Is(err, slots.ErrUnknownSlot), errors.Is(err, bots.ErrUnknownBot), errors.Is(err, auth.ErrUnknownUser), errors.Is(err, auth.ErrUnknownToken), errors.Is(err, auth.ErrUnknownCredential),
-		errors.Is(err, chats.ErrUnknownConversation), errors.Is(err, mesh.ErrUnknownNode), errors.Is(err, formations.ErrUnknownFormation),
+		errors.Is(err, chats.ErrUnknownConversation), errors.Is(err, voices.ErrUnknownVoice), errors.Is(err, mesh.ErrUnknownNode), errors.Is(err, formations.ErrUnknownFormation),
 		errors.Is(err, pools.ErrNotFound):
 		return connect.NewError(connect.CodeNotFound, err)
 	case errors.Is(err, pools.ErrConflict):
@@ -55,8 +56,10 @@ func wrap(err error) error {
 	case errors.Is(err, mesh.ErrMesh), errors.Is(err, formations.ErrFormation):
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, runtimes.ErrParam), errors.Is(err, build.ErrSelection), errors.Is(err, slots.ErrSlot), errors.Is(err, sources.ErrSource),
-		errors.Is(err, settings.ErrSetting), errors.Is(err, bots.ErrBot), errors.Is(err, auth.ErrUser), errors.Is(err, auth.ErrToken), errors.Is(err, auth.ErrProviderCredential), errors.Is(err, chats.ErrChat):
+		errors.Is(err, settings.ErrSetting), errors.Is(err, bots.ErrBot), errors.Is(err, auth.ErrUser), errors.Is(err, auth.ErrToken), errors.Is(err, auth.ErrProviderCredential), errors.Is(err, chats.ErrChat), errors.Is(err, voices.ErrVoice):
 		return connect.NewError(connect.CodeInvalidArgument, err)
+	case errors.Is(err, voices.ErrUnavailable):
+		return connect.NewError(connect.CodeUnavailable, err)
 	case errors.Is(err, auth.ErrCredentials):
 		return connect.NewError(connect.CodePermissionDenied, err)
 	case errors.Is(err, fs.ErrNotExist):

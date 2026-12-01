@@ -303,6 +303,17 @@ message StopInstanceResponse {
   Instance instance = 1;
 }
 
+// Starts a stopped or failed instance again in place, by id or name
+message StartInstanceRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// Returns the instance and its startup task
+message StartInstanceResponse {
+  Instance instance = 1;
+  Task task = 2;
+}
+
 // Streams runtime output
 message LogsRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
@@ -369,6 +380,8 @@ service InstanceService {
   rpc GetInstance(GetInstanceRequest) returns (GetInstanceResponse);
   // Stops one instance
   rpc StopInstance(StopInstanceRequest) returns (StopInstanceResponse);
+  // Starts a stopped or failed instance again under its id
+  rpc StartInstance(StartInstanceRequest) returns (StartInstanceResponse);
   // Streams runtime output
   rpc Logs(LogsRequest) returns (stream LogsResponse);
   // Loads an adapter into a ready instance at runtime

@@ -29,7 +29,7 @@ type Pick struct {
 	Stored *v1.StoredModel
 	// Included in the model's group.
 	Bundled bool
-	// Subfolder within a declared pipeline.
+	// Subfolder within a declared pipeline, or the directory a speech checkpoint loads a part of its own from.
 	Subfolder string
 	// Download source for an unstored part.
 	Source sources.Source
@@ -79,9 +79,11 @@ func (p Pick) Proto() *v1.Part {
 		out.Stored = true
 		out.SourceId, out.Repo, out.Revision, out.Group = p.Stored.GetSourceId(), p.Stored.GetRepo(), p.Stored.GetRevision(), p.Stored.GetGroup()
 		out.SizeBytes = p.Stored.GetBytes()
+		out.Subfolder = p.Subfolder
 	case p.Group != nil:
 		out.SourceId, out.Repo, out.Revision, out.Group = p.Source.Spec().GetId(), p.Model.GetRepo(), p.Model.GetRevision(), p.Group.Name
 		out.SizeBytes = p.Bytes()
+		out.Subfolder = p.Subfolder
 		for _, a := range p.Files {
 			out.Paths = append(out.Paths, a.GetPath())
 		}
@@ -181,6 +183,10 @@ func (i *Inspector) Parts(ctx context.Context, src sources.Source, model *v1.Mod
 		plan.Picks = languagePicks(plan.Family, g)
 		return plan, nil
 	}
+	if plan.Family.ID == blueprint.Speech {
+		plan.Picks = i.speechPicks(ctx, src, model, g, plan.Family)
+		return plan, nil
+	}
 	profile := diffusion.ProfileOf(d)
 	target := blueprint.Target{Repo: model.GetRepo(), Group: g.Name, Family: plan.Family, Bits: d.GetPrecision().GetBits()}
 	stored, err := i.Companions(model.GetSourceId(), model.GetRepo(), g.Name)
@@ -222,7 +228,7 @@ func (i *Inspector) PartsOf(ctx context.Context, sourceID, repo, revision, group
 	if err != nil {
 		return nil, err
 	}
-	g, err := formats.FindGroup(i.Formats.Groups(model), group)
+	g, err := i.Group(ctx, src, model, group)
 	if err != nil {
 		return nil, err
 	}

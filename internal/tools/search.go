@@ -22,8 +22,6 @@ const (
 	searchHits = 10
 	// Characters Brave takes in one query
 	braveQueryMax = 400
-	// Bytes read from a provider's answer at most
-	maxBody = 16 << 20
 )
 
 var braveEndpoint = "https://api.search.brave.com/res/v1/web/search"
@@ -172,7 +170,7 @@ func fetchJSON(client *http.Client, req *http.Request, who string, into any) (in
 		return 0, &searchError{code: "unavailable", message: who + ": " + err.Error()}
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return resp.StatusCode, &searchError{code: "unavailable", message: who + ": " + err.Error()}
 	}

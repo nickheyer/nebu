@@ -48,6 +48,14 @@ func (g *Gateway) capabilities(rt *v1.Route) []string {
 		if ok {
 			audio, chats = g.audio(pool)
 		}
+		// A pool's own word that it speaks or transcribes stands for a server joined by address, which no instance
+		// speaks for
+		for modality, capability := range map[string]string{runtimes.ModalitySpeech: runtimes.CapabilitySpeech, runtimes.ModalityTranscription: runtimes.CapabilityTranscription} {
+			if slices.Contains(rt.GetStatus().GetInventory().GetModalities(), modality) && !slices.Contains(audio, capability) {
+				audio = append(audio, capability)
+			}
+		}
+		slices.Sort(audio)
 		if chats {
 			return append([]string{"completion", "tools"}, audio...)
 		}
@@ -56,13 +64,54 @@ func (g *Gateway) capabilities(rt *v1.Route) []string {
 	out := []string{}
 	for _, ep := range g.store.Endpoints(pool.ID, nil) {
 		for _, mode := range g.instances.Modes(ep.Labels()[datalayer.LabelInstance]) {
-			c := map[string]string{"img_gen": "images", "vid_gen": "videos"}[mode]
+			c := mediaCapability[mode]
 			if c != "" && !slices.Contains(out, c) {
 				out = append(out, c)
 			}
 		}
 	}
 	slices.Sort(out)
+	return out
+}
+
+// The capability a generation mode is listed as
+var mediaCapability = map[string]string{modeImage: "images", modeVideo: "videos"}
+
+// What a media route's models take to work from beside a prompt, by the capability it is given for: image, video
+// and audio, as their runtimes said of themselves. A runtime that said nothing is taken to read a picture for an
+// image and all three for a video. Nil for a route that makes no media
+func (g *Gateway) references(rt *v1.Route) map[string][]string {
+	pool, ok := g.routePool(rt)
+	if !ok || g.runtimes.API(pool.Runtime) != v1.ApiFlavor_API_FLAVOR_SDCPP {
+		return nil
+	}
+	out := map[string][]string{}
+	for _, ep := range g.store.Endpoints(pool.ID, nil) {
+		instance := ep.Labels()[datalayer.LabelInstance]
+		for _, mode := range g.instances.Modes(instance) {
+			c := mediaCapability[mode]
+			if c == "" {
+				continue
+			}
+			takes := g.instances.Inputs(instance, mode)
+			kinds := map[string]bool{
+				kindImage: takes == nil || takes["init_image"] || takes["ref_images"] || mode == modeVideo && takes["end_image"],
+				kindVideo: mode == modeVideo && (takes == nil || takes["ref_videos"]),
+				kindAudio: mode == modeVideo && (takes == nil || takes["ref_audios"]),
+			}
+			if out[c] == nil {
+				out[c] = []string{}
+			}
+			for _, kind := range []string{kindImage, kindVideo, kindAudio} {
+				if kinds[kind] && !slices.Contains(out[c], kind) {
+					out[c] = append(out[c], kind)
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
 	return out
 }
 
@@ -106,9 +155,10 @@ func (g *Gateway) reasoning(rt *v1.Route) map[string]any {
 	return nil
 }
 
-// The pooled output a launch generating no text reports alone, empty for every other launch
+// What a launch that answers no chat does instead, when it does one thing alone: a pooled output, speech, or the
+// writing out of it. Empty for every other launch
 func poolingOnly(inv *v1.RuntimeInventory) string {
-	if mods := inv.GetModalities(); len(mods) == 1 && slices.Contains(runtimes.PoolingModalities, mods[0]) {
+	if mods := inv.GetModalities(); len(mods) == 1 && (slices.Contains(runtimes.PoolingModalities, mods[0]) || mods[0] == runtimes.ModalitySpeech || mods[0] == runtimes.ModalityTranscription) {
 		return mods[0]
 	}
 	return ""
@@ -173,6 +223,9 @@ func (g *Gateway) modelEntry(api v1.ApiFlavor, rt *v1.Route) map[string]any {
 	}
 	if r := g.reasoning(rt); r != nil {
 		entry["reasoning"] = r
+	}
+	if refs := g.references(rt); refs != nil {
+		entry["references"] = refs
 	}
 	return entry
 }

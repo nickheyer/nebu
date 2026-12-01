@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"sync"
 	"time"
@@ -16,7 +17,7 @@ const keepaliveEvery = 15 * time.Second
 // Reads server sent events, calling fn with each event name and data
 func ReadSSE(r io.Reader, fn func(event string, data []byte) error) error {
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64<<10), 16<<20)
+	sc.Buffer(make([]byte, 64<<10), math.MaxInt)
 	var event string
 	var data bytes.Buffer
 	flush := func() error {

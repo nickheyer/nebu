@@ -320,6 +320,20 @@ func TestPlanWarningAndSetContext(t *testing.T) {
 	if warning := p.PlanWarning(in, plan); warning != "" {
 		t.Fatalf("nothing to warn of: %s", warning)
 	}
+	// A window in the header of an architecture no family lays out is planned full and said so,
+	// and is no gap once the header marks its window layers
+	d.Architecture, d.Family = "newarch", "default"
+	d.Params["n_swa"] = 1024
+	if warning := p.PlanWarning(in, plan); !strings.Contains(warning, "newarch a sliding window of 1024 tokens") {
+		t.Fatalf("an unknown window layout is warned of: %q", warning)
+	}
+	d.Params["n_swa_layers"], d.Params["swa.0"] = 4, 1
+	if warning := p.PlanWarning(in, plan); warning != "" {
+		t.Fatalf("marked windows are sized, nothing to warn of: %q", warning)
+	}
+	delete(d.Params, "n_swa")
+	delete(d.Params, "n_swa_layers")
+	delete(d.Params, "swa.0")
 	// Parallel sequences each hold the trained length, so a set context may reach their sum
 	four := input(d, host(24*gib, 64*gib), defaults(params, map[string]any{"n_parallel": int64(4), "n_ctx": int64(32768)}))
 	plan, err = p.Plan(four)
@@ -435,15 +449,32 @@ func TestSlidingWindowAndSpannedDevices(t *testing.T) {
 	}
 	p, params := policy(t, "llamacpp")
 	host := &v1.HostProfile{Pools: []*v1.MemoryPool{{Id: "g", Kind: v1.PoolKind_POOL_KIND_DEVICE, TotalBytes: 80 * gib}, {Id: "h", Kind: v1.PoolKind_POOL_KIND_HOST, TotalBytes: 80 * gib}}}
-	plan, err := p.Plan(estimate.Input{Descriptor: d, Family: archs.Gemma3{}, Host: host, Params: defaults(params, map[string]any{"n_ctx": int64(32768)})})
+	families, err := archs.New(archs.All())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gemma3 := families.Get("gemma3")
+	plan, err := p.Plan(estimate.Input{Descriptor: d, Family: gemma3, Host: host, Params: defaults(params, map[string]any{"n_ctx": int64(32768)})})
 	if err != nil {
 		t.Fatal(err)
 	}
 	full := uint64(32768) * 62 * 16 * 256 * 2
-	// Ten full layers hold 32k tokens, the other fifty-two hold the window plus a batch
-	want := uint64(32768)*10*16*256*2 + uint64(1024+512)*52*16*256*2
+	// Ten full layers hold 32k tokens, the other fifty-two the windows of the four sequences llama.cpp picks for one pool, plus a batch
+	want := uint64(32768)*10*16*256*2 + uint64(4*1024+512)*52*16*256*2
 	if plan.GetCacheBytes() != want || plan.GetCacheBytes() >= full/2 {
 		t.Fatalf("sliding window cache %s, want %s of a full %s", estimate.Human(plan.GetCacheBytes()), estimate.Human(want), estimate.Human(full))
+	}
+	// One sequence keeps one window, and a pool split over two keeps a window and a batch for each
+	for parallel, cells := range map[int64]uint64{1: 1024 + 512, 2: 2 * (1024 + 512)} {
+		plan, err = p.Plan(estimate.Input{Descriptor: d, Family: gemma3, Host: host, Params: defaults(params, map[string]any{"n_ctx": int64(32768), "n_parallel": parallel})})
+		if want := uint64(32768)*10*16*256*2 + cells*52*16*256*2; err != nil || plan.GetCacheBytes() != want {
+			t.Fatalf("%d sequences: cache %s, want %s: %v", parallel, estimate.Human(plan.GetCacheBytes()), estimate.Human(want), err)
+		}
+	}
+	// The whole context on every layer when the windows are kept full
+	plan, err = p.Plan(estimate.Input{Descriptor: d, Family: gemma3, Host: host, Params: defaults(params, map[string]any{"n_ctx": int64(32768), "swa_full": true})})
+	if err != nil || plan.GetCacheBytes() != full {
+		t.Fatalf("full windows: %s %v", estimate.Human(plan.GetCacheBytes()), err)
 	}
 	plan, err = p.Plan(estimate.Input{Descriptor: d, Family: archs.Default{}, Host: host, Params: defaults(params, map[string]any{"n_ctx": int64(32768)})})
 	if err != nil || plan.GetCacheBytes() != full {
@@ -836,6 +867,56 @@ func TestCacheRatioScalesEveryCache(t *testing.T) {
 	}
 	if estimate.PlannedDevice(whole)-estimate.PlannedDevice(quarter) != full-full/4 {
 		t.Fatalf("the device need drops by the cache cut: %s vs %s", estimate.Human(estimate.PlannedDevice(whole)), estimate.Human(estimate.PlannedDevice(quarter)))
+	}
+	// A plan on the runtime's own sizes says so, and the formulas' sizes at its values stay what they were under any correction
+	in := estimate.Input{Descriptor: d, Family: archs.Default{}, Host: host, Params: defaults(defaultsOf, map[string]any{"n_ctx": int64(8192)}), CacheRatio: 0.5, OverheadDelta: -1 * mib, Projected: true}
+	sized, err := p.Plan(in)
+	if err != nil || !sized.GetProjected() || sized.GetCacheBytes() != full/2 || whole.GetProjected() {
+		t.Fatalf("projected plan: %+v %v", sized, err)
+	}
+	cache, overhead, err := p.Sized(in, sized, nil)
+	if err != nil || cache != full || overhead != whole.GetOverheadBytes() || sized.GetOverheadBytes() != overhead-1*mib {
+		t.Fatalf("formula sizes %d and %d, plan overhead %d: %v", cache, overhead, sized.GetOverheadBytes(), err)
+	}
+	if half, _, _ := p.Sized(in, sized, estimate.Params{"n_ctx": int64(4096)}); half != full/2 {
+		t.Fatalf("the formulas at a replaced context: %d", half)
+	}
+}
+
+// With its fit on llama.cpp places the model, so the params that would place it take no value
+// until one is set or the fit is turned off, and the context stays the launch's to ask for
+func TestFitLocksPlacement(t *testing.T) {
+	p, defaultsOf := policy(t, "llamacpp")
+	d := descriptor(4, 100*mib, 0)
+	locked := func(overrides map[string]any) map[string]bool {
+		in := input(d, host(24*gib, 64*gib), defaults(defaultsOf, overrides))
+		plan, err := p.Plan(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, st := range p.ParamStates(in, plan) {
+			if st.GetLocked() != "" {
+				out[st.GetName()] = true
+			}
+		}
+		return out
+	}
+	on := locked(nil)
+	for _, name := range []string{"n_gpu_layers", "n_cpu_moe", "cpu_moe", "n_cpu_ffn", "tensor_split", "override_tensor"} {
+		if !on[name] {
+			t.Fatalf("%s is the fit's while it is on: %v", name, on)
+		}
+	}
+	if on["n_ctx"] || on["n_parallel"] || len(on) != 6 {
+		t.Fatalf("nothing else is locked: %v", on)
+	}
+	if off := locked(map[string]any{"fit": "off"}); len(off) != 0 {
+		t.Fatalf("with the fit off every param takes a value: %v", off)
+	}
+	set := locked(map[string]any{"n_gpu_layers": int64(2), "cpu_moe": true})
+	if set["n_gpu_layers"] || set["cpu_moe"] || !set["n_cpu_moe"] || !set["tensor_split"] {
+		t.Fatalf("a placement already set keeps its value: %v", set)
 	}
 }
 

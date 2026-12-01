@@ -13,20 +13,17 @@ import (
 )
 
 const (
-	// Discord's own cap on a message
-	discordMessageMax     = 2000
+	// Discord's own cap on the characters of a message
+	discordMessageMax = 2000
+	// Discord's own cap on the files attached to one message
+	discordFilesMax       = 10
 	defaultCharsPerSecond = 45.0
 	defaultMaxTypingMs    = 12000
 	defaultHistory        = 20
-	maxHistory            = 100
 	defaultHistoryChars   = 8000
-	defaultUploadBytes    = 10 << 20
-	defaultImageSize      = "1024x1024"
 	defaultBotChain       = 3
 	defaultConcurrent     = 4
 	defaultRotateSeconds  = 300
-	maxImageCount         = 4
-	maxVideoFrames        = 32
 )
 
 // Slash command roles and default names.
@@ -127,37 +124,24 @@ func normalize(botName string, s *v1.BotSpec) error {
 	if s.Memory.Messages == 0 {
 		s.Memory.Messages = defaultHistory
 	}
-	if s.Memory.Messages > maxHistory {
-		return bad("memory reads at most %d messages back", maxHistory)
-	}
 	if s.Memory.MaxChars == 0 {
 		s.Memory.MaxChars = defaultHistoryChars
 	}
 	if s.Media == nil {
 		s.Media = &v1.Media{}
 	}
-	if s.Media.MaxUploadBytes == 0 {
-		s.Media.MaxUploadBytes = defaultUploadBytes
+	// Sizes, steps, counts, lengths and rates left unset are not sent, so the runtime's own settings apply
+	s.Media.ImageSize = strings.ToLower(strings.TrimSpace(s.Media.ImageSize))
+	if s.Media.ImageSize != "" {
+		if _, _, err := parseSize(s.Media.ImageSize); err != nil {
+			return bad("image size: %v", err)
+		}
 	}
-	if s.Media.ImageSize == "" {
-		s.Media.ImageSize = defaultImageSize
-	}
-	if _, _, err := parseSize(s.Media.ImageSize); err != nil {
-		return bad("image size: %v", err)
-	}
+	s.Media.VideoSize = strings.ToLower(strings.TrimSpace(s.Media.VideoSize))
 	if s.Media.VideoSize != "" {
 		if _, _, err := parseSize(s.Media.VideoSize); err != nil {
 			return bad("video size: %v", err)
 		}
-	}
-	if s.Media.ImageCount == 0 {
-		s.Media.ImageCount = 1
-	}
-	if s.Media.ImageCount > maxImageCount {
-		return bad("at most %d images per request", maxImageCount)
-	}
-	if s.Media.VideoFrames > maxVideoFrames {
-		return bad("at most %d frames are sampled from a video", maxVideoFrames)
 	}
 	if len(s.Personas) == 0 {
 		s.Personas = []*v1.Persona{{Name: botName, Vision: true}}
@@ -358,16 +342,16 @@ func trimAll(in []string) []string {
 	return out
 }
 
-// Parses WIDTHxHEIGHT, requiring multiples of sixteen.
+// Parses WIDTHxHEIGHT in positive whole numbers, the runtime deciding which dimensions it takes
 func parseSize(s string) (int, int, error) {
 	m := sizePattern.FindStringSubmatch(strings.ToLower(strings.TrimSpace(s)))
 	if m == nil {
 		return 0, 0, fmt.Errorf("%q is not WIDTHxHEIGHT", s)
 	}
-	w, _ := strconv.Atoi(m[1])
-	h, _ := strconv.Atoi(m[2])
-	if w <= 0 || h <= 0 || w%16 != 0 || h%16 != 0 {
-		return 0, 0, fmt.Errorf("%dx%d: width and height must be multiples of 16", w, h)
+	w, werr := strconv.Atoi(m[1])
+	h, herr := strconv.Atoi(m[2])
+	if werr != nil || herr != nil || w <= 0 || h <= 0 {
+		return 0, 0, fmt.Errorf("%q: width and height must be positive whole numbers", s)
 	}
 	return w, h, nil
 }
