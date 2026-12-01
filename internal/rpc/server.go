@@ -135,7 +135,12 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.Handle(nebuv1connect.NewEventServiceHandler(services.NewEventService(d.Events, d.Snapshot), opts))
 	mux.Handle(nebuv1connect.NewBotServiceHandler(services.NewBotService(d.Bots), opts))
 	mux.Handle(nebuv1connect.NewAuthServiceHandler(services.NewAuthService(d.Users, d.Tokens, d.Credentials, d.Guard), opts))
-	mux.Handle(nebuv1connect.NewChatServiceHandler(services.NewChatService(d.Chats, d.Guard), opts))
+	// A nil gateway stays a nil interface, so the chat service knows it has no video store to read
+	var videos services.Videos
+	if d.Gateway != nil {
+		videos = d.Gateway
+	}
+	mux.Handle(nebuv1connect.NewChatServiceHandler(services.NewChatService(d.Chats, d.Guard, videos), opts))
 	mux.Handle(nebuv1connect.NewVoiceServiceHandler(services.NewVoiceService(d.Voices, d.Gateway, d.Guard), opts))
 	reflector := grpcreflect.NewStaticReflector(
 		nebuv1connect.HostServiceName,

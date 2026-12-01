@@ -31,10 +31,27 @@ func TestVLLMOmniSteps(t *testing.T) {
 			t.Fatalf("step %s fetches its Python to %q", step.Name, step.Env["UV_PYTHON_INSTALL_DIR"])
 		}
 	}
-	// Unpinned, the plugin names the vllm it needs, and extras ride as arguments of their own
-	loose := VLLMOmni{}.Steps(&Build{Out: "/out", Vars: map[string]string{"python": "3.12", "extras": " vllm-omni[demo]  soundfile "}})[3].Command
-	if !slices.Equal(loose[5:], []string{"vllm-omni", "vllm-omni[demo]", "soundfile"}) || slices.Contains(loose, "") {
-		t.Fatalf("unpinned install %v", loose)
+	// Unpinned, the plugin goes in alone first, since it names no vllm among its requirements and an install of it
+	// alone leaves no venv/bin/vllm. The install after it reads the version that landed and pins vllm to it, and
+	// extras ride as arguments of their own
+	loose := VLLMOmni{}.Steps(&Build{Out: "/out", Vars: map[string]string{"python": "3.12", "extras": " vllm-omni[demo]  soundfile ", "backend": "--torch-backend=auto"}})
+	if len(loose) != 5 || loose[3].Name != "plugin" || loose[4].Name != "install" {
+		t.Fatalf("unpinned steps %+v", loose)
+	}
+	if want := []string{"/out/boot/bin/uv", "pip", "install", "--python", "/out/venv/bin/python", "--no-deps", "vllm-omni"}; !slices.Equal(loose[3].Command, want) {
+		t.Fatalf("plugin step runs %v, want %v", loose[3].Command, want)
+	}
+	pair := loose[4].Command
+	if !slices.Equal(pair[:2], []string{"/out/venv/bin/python", "-c"}) || !strings.Contains(pair[2], `"vllm==" + v`) || !strings.Contains(pair[2], `"vllm-omni==" + v`) {
+		t.Fatalf("unpinned install %v", pair)
+	}
+	if want := []string{"/out/boot/bin/uv", "pip", "install", "--python", "/out/venv/bin/python", "vllm-omni[demo]", "soundfile", "--torch-backend=auto"}; !slices.Equal(pair[3:], want) || slices.Contains(pair, "") {
+		t.Fatalf("unpinned install hands on %v, want %v", pair[3:], want)
+	}
+	for _, step := range loose[2:] {
+		if step.Env["UV_PYTHON_INSTALL_DIR"] != "/out/python" {
+			t.Fatalf("step %s fetches its Python to %q", step.Name, step.Env["UV_PYTHON_INSTALL_DIR"])
+		}
 	}
 	r := VLLMOmni{}
 	if r.Binary() != "venv/bin/vllm" || r.RuntimeID() != "vllm-omni" || r.Source().Fetched() || !slices.Contains(r.Tools(), "python3") {

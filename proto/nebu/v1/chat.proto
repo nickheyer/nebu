@@ -176,8 +176,15 @@ message RetryTurnResponse {
 
 // Stores an image for the caller's conversations
 message PutChatFileRequest {
+  option (buf.validate.message).cel = {
+    id: "put_chat_file.source"
+    message: "a file is stored from its data or from a video the gateway holds, one of the two"
+    expression: "(size(this.data) > 0) != (this.video != '')"
+  };
   ChatFile file = 1 [(buf.validate.field).required = true];
-  bytes data = 2 [(buf.validate.field).bytes.min_len = 1];
+  bytes data = 2;
+  // A finished video the gateway holds, by id, stored from there in place of data so its bytes never cross the caller's connection
+  string video = 3;
 }
 
 // Returns the stored image's record

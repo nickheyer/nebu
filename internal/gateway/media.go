@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -1115,6 +1116,43 @@ func (g *Gateway) video(w http.ResponseWriter, r *http.Request) {
 	default:
 		client.Error(w, chat.Failure{Status: http.StatusNotFound, Code: chat.CodeNotFound, Message: "no such video endpoint"})
 	}
+}
+
+// Collects what the video handler answers, for a caller in this process
+type videoAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (a *videoAnswer) Header() http.Header { return a.header }
+func (a *videoAnswer) WriteHeader(status int) {
+	a.status = status
+	if n, err := strconv.Atoi(a.header.Get("Content-Length")); err == nil && n > 0 {
+		a.body.Grow(n)
+	}
+}
+func (a *videoAnswer) Write(p []byte) (int, error) { return a.body.Write(p) }
+
+// A finished video's bytes as the caller the headers name may read them, through the handler a download takes, so
+// the credential, the owner and a video made on another member are settled the way they are for a download. It lets
+// the daemon keep a video in a conversation without its bytes going to the browser and back
+func (g *Gateway) VideoContent(ctx context.Context, header http.Header, id string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, chat.OpenAIVideos+"/"+url.PathEscape(id)+"/content", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header = header.Clone()
+	answer := &videoAnswer{header: http.Header{}, status: http.StatusOK}
+	g.auth(g.video)(answer, req)
+	if answer.status != http.StatusOK {
+		message := chat.RuntimeOf(v1.ApiFlavor_API_FLAVOR_OPENAI).ErrorMessage(answer.body.Bytes())
+		return nil, fmt.Errorf("video %s is not there to keep (%d): %s", id, answer.status, firstOf(message, strings.TrimSpace(answer.body.String()), http.StatusText(answer.status)))
+	}
+	if answer.body.Len() == 0 {
+		return nil, fmt.Errorf("video %s has no bytes", id)
+	}
+	return answer.body.Bytes(), nil
 }
 
 // Reads img_gen and vid_gen support from a stable-diffusion.cpp server

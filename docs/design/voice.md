@@ -146,6 +146,8 @@ A runtime of its own beside `vllm`, because what it serves is another kind, its 
 2. `uv venv --python 3.12`, with `UV_PYTHON_INSTALL_DIR` inside the install. uv uses a matching Python on the host or downloads one, so removing the install removes it.
 3. `uv pip install vllm==V vllm-omni==V --torch-backend=auto`. One version for both, since they must match.
 
+vllm-omni names no vllm among its requirements, so installing the plugin alone brings no vllm and no `venv/bin/vllm`. With no version set, the recipe therefore runs step 3 in two: `uv pip install --no-deps vllm-omni` settles the latest version this Python takes, and the environment's Python reads that version and runs step 3 with it. Unpinned on 0.34.0 it resolved 263 packages, where the plugin alone resolved 153.
+
 Variables: `version`, `python`, `extras`, `backend`. It ran in 73 seconds cold and 29 warm, to 9.1 GB. The install is probed for its version and for the 77 model types it registers.
 
 ### The launch

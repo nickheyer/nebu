@@ -364,6 +364,10 @@ func TestMeasureAndProbes(t *testing.T) {
 	if v, ok := versionField("vllm 0.10.1 something"); !ok || v != "0.10.1" {
 		t.Fatalf("version field %q", v)
 	}
+	// What vllm 0.34.0 answers --version with under torch 2.14, its warnings ahead of the version
+	if v, ok := versionField("W1201 04:10:38.633000 3031322 torch/_opaque_base.py:6] torch._opaque_base is deprecated, use torch._custom_class_base instead\n0.34.0\n"); !ok || v != "0.34.0" {
+		t.Fatalf("version behind a warning read as %q", v)
+	}
 	if _, ok := versionField("no numbers"); ok {
 		t.Fatal("no version")
 	}

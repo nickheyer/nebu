@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"connectrpc.com/connect"
@@ -16,12 +17,18 @@ var _ nebuv1connect.ChatServiceHandler = (*ChatService)(nil)
 
 // Serves each account's saved conversations
 type ChatService struct {
-	chats *chats.Manager
-	guard *auth.Guard
+	chats  *chats.Manager
+	guard  *auth.Guard
+	videos Videos
 }
 
-func NewChatService(m *chats.Manager, guard *auth.Guard) *ChatService {
-	return &ChatService{chats: m, guard: guard}
+// What holds finished videos, the gateway: a video's bytes as the caller the headers name may read them
+type Videos interface {
+	VideoContent(ctx context.Context, header http.Header, id string) ([]byte, error)
+}
+
+func NewChatService(m *chats.Manager, guard *auth.Guard, videos Videos) *ChatService {
+	return &ChatService{chats: m, guard: guard, videos: videos}
 }
 
 // The store behind the request's credential
@@ -74,8 +81,21 @@ func (s *ChatService) RetryTurn(ctx context.Context, req *connect.Request[v1.Ret
 	return reply(&v1.RetryTurnResponse{Conversation: c}, err)
 }
 
+// Stores a file from the bytes sent, or from a finished video the gateway holds. A video made here is tens of megabytes,
+// and sent back up from the browser that just downloaded it, it outlasts the read timeout of a proxy in front of nebu
 func (s *ChatService) PutChatFile(ctx context.Context, req *connect.Request[v1.PutChatFileRequest]) (*connect.Response[v1.PutChatFileResponse], error) {
-	f, err := s.chats.PutFile(ctx, s.owner(req.Header()), req.Msg.GetFile(), req.Msg.GetData())
+	data := req.Msg.GetData()
+	if id := req.Msg.GetVideo(); id != "" {
+		if s.videos == nil {
+			return nil, connect.NewError(connect.CodeUnimplemented, errors.New("this daemon runs no gateway to hold a video"))
+		}
+		held, err := s.videos.VideoContent(ctx, req.Header(), id)
+		if err != nil {
+			return nil, connect.NewError(connect.CodeFailedPrecondition, err)
+		}
+		data = held
+	}
+	f, err := s.chats.PutFile(ctx, s.owner(req.Header()), req.Msg.GetFile(), data)
 	return reply(&v1.PutChatFileResponse{File: f}, err)
 }
 

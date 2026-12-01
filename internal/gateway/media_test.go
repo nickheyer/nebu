@@ -86,6 +86,17 @@ func TestMedia(t *testing.T) {
 	if got := h.do(http.MethodGet, "/v1/videos/"+vid, "", "Authorization", "Bearer bob-key"); got.status != http.StatusNotFound {
 		t.Fatalf("bob reached alice's video: %d", got.status)
 	}
+	// The daemon keeps a video in a conversation by reading it here under the caller's own credential, so the bytes
+	// never go to the browser and back, and a credential that could not download it cannot keep it either
+	if data, err := h.g.VideoContent(context.Background(), http.Header{"Authorization": {"Bearer alice-key"}}, vid); err != nil || string(data) != "video" {
+		t.Fatalf("alice keeps %q: %v", data, err)
+	}
+	if _, err := h.g.VideoContent(context.Background(), http.Header{"Authorization": {"Bearer bob-key"}}, vid); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("bob kept alice's video: %v", err)
+	}
+	if _, err := h.g.VideoContent(context.Background(), http.Header{}, vid); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("no credential kept a video: %v", err)
+	}
 	var list struct{ Data []json.RawMessage }
 	json.Unmarshal(h.do(http.MethodGet, "/v1/videos", "", "Authorization", "Bearer bob-key").body, &list)
 	if len(list.Data) != 0 {

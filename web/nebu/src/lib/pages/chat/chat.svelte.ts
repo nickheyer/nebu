@@ -552,11 +552,17 @@ export class ChatSession {
 				this.videoProgress = job.progress ?? null;
 			}
 			if (job.status === 'failed') throw new Error(job.error?.message ?? 'video failed');
-			const blob = await videoContent(job.id, abort.signal);
-			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: blob.type || 'video/webm', name: `${job.id}.${job.output_format ?? 'webm'}`, sizeBytes: BigInt(blob.size) }), data: new Uint8Array(await blob.arrayBuffer()) });
+			// The gateway holds the finished video, and the conversation takes it from there. Sent back up from here it
+			// would be tens of megabytes through whatever proxy is in front of nebu, which gives an upload a minute
+			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: job.mime_type || 'video/webm', name: `${job.id}.${job.output_format ?? 'webm'}` }), video: job.id });
 			if (stored.file) {
 				assistant.media.push(stored.file);
-				this.files[stored.file.id] = URL.createObjectURL(blob);
+				// Kept, so a download that fails here costs nothing: the video loads from the conversation instead
+				try {
+					this.files[stored.file.id] = URL.createObjectURL(await videoContent(job.id, abort.signal));
+				} catch {
+					void this.loadFile(stored.file);
+				}
 				// The conversation keeps the video now, so the gateway need not hold its copy
 				void deleteVideo(job.id).catch(() => undefined);
 			}

@@ -935,7 +935,8 @@ func (m *measurements) entry(key, line string) *v1.Measurement {
 func versionField(output string) (string, bool) {
 	for _, f := range strings.Fields(output) {
 		f = strings.Trim(f, "(),")
-		if f != "" && f[0] >= '0' && f[0] <= '9' && strings.Contains(f, ".") {
+		// A warning printed ahead of the version carries the time it was logged, 04:10:38.633000, which no version reads as
+		if f != "" && f[0] >= '0' && f[0] <= '9' && strings.Contains(f, ".") && !strings.ContainsAny(f, ":/") {
 			return f, true
 		}
 	}

@@ -1,6 +1,7 @@
 package recipes
 
 import (
+	"slices"
 	"time"
 
 	"github.com/nickheyer/nebu/pkg/host"
@@ -8,7 +9,8 @@ import (
 )
 
 // vllm and its Omni plugin from PyPI in a virtual environment, on a Python uv fetches for it. The steps are the
-// ones that installed vllm 0.32.0 and vllm-omni 0.32.0 on a host whose only Python was 3.14, which neither takes
+// ones that installed vllm and vllm-omni, 0.32.0 pinned and 0.34.0 unpinned, on a host whose only Python was 3.14,
+// which neither takes
 type VLLMOmni struct{}
 
 func (VLLMOmni) ID() string        { return "vllm-omni" }
@@ -47,28 +49,35 @@ func (VLLMOmni) Sandbox() Sandbox {
 	return Sandbox{Kind: v1.SandboxKind_SANDBOX_KIND_HOST, CLIs: []string{"podman", "docker", "nerdctl"}}
 }
 
+// What the unpinned install runs in the environment's Python, on the install command it is handed: it reads the
+// version of the plugin already in the environment and has the command install the vllm of that version beside it
+const omniPair = `import importlib.metadata as m, os, sys; v = m.version("vllm-omni"); cmd = [*sys.argv[1:], "vllm==" + v, "vllm-omni==" + v]; print(*cmd, flush=True); os.execv(cmd[0], cmd)`
+
 // The host's Python only bootstraps uv. uv then fetches the Python the environment runs on into the install's own
-// directory, makes the environment on it, and resolves the wheels with the torch build for the installed driver
+// directory, makes the environment on it, and resolves the wheels with the torch build for the installed driver.
+// vllm-omni names no vllm among its requirements, so installing the plugin alone brings no vllm and no venv/bin/vllm.
+// Pinned, one install names both. Unpinned, the plugin goes in first without its requirements, which settles the
+// latest version this Python takes, and the install that follows pins vllm to the version that landed
 func (VLLMOmni) Steps(b *Build) []Step {
 	boot := b.Out + "/boot"
 	uv := boot + "/bin/uv"
 	python := b.Out + "/venv/bin/python"
 	env := map[string]string{"UV_PYTHON_INSTALL_DIR": b.Out + "/python"}
-	version := arg(b.Vars, "version")
-	// The plugin names the vllm it needs, so an unpinned install lets it choose
-	wheels := []string{"vllm-omni"}
-	if version != "" {
-		wheels = []string{pin("vllm", version), pin("vllm-omni", version)}
-	}
-	install := append(command(uv, "pip", "install", "--python", python), wheels...)
-	install = append(install, args(b.Vars, "extras")...)
-	install = append(install, command(arg(b.Vars, "backend"))...)
-	return []Step{
+	install := command(uv, "pip", "install", "--python", python)
+	rest := append(args(b.Vars, "extras"), command(arg(b.Vars, "backend"))...)
+	steps := []Step{
 		{Name: "boot", Command: command("python3", "-m", "venv", boot)},
 		{Name: "uv", Command: command(boot+"/bin/python", "-m", "pip", "install", "--upgrade", "pip", "uv")},
 		{Name: "venv", Command: command(uv, "venv", "--python", arg(b.Vars, "python"), b.Out+"/venv"), Env: env},
-		{Name: "install", Command: install, Env: env},
 	}
+	if version := arg(b.Vars, "version"); version != "" {
+		pins := []string{pin("vllm", version), pin("vllm-omni", version)}
+		return append(steps, Step{Name: "install", Command: slices.Concat(install, pins, rest), Env: env})
+	}
+	return append(steps,
+		Step{Name: "plugin", Command: slices.Concat(install, []string{"--no-deps", "vllm-omni"}), Env: env},
+		Step{Name: "install", Command: slices.Concat([]string{python, "-c", omniPair}, install, rest), Env: env},
+	)
 }
 
 func (VLLMOmni) Outputs() []string      { return nil }
