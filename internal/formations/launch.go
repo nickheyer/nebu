@@ -1010,6 +1010,12 @@ func (m *Manager) watch(ctx context.Context) {
 			return
 		case ev := <-sub.Events():
 			if in := ev.GetInstance(); in != nil && in.GetSeat() != nil {
+				// The queue can lag the instance, so its record as it stands is taken over the queued copy, which would put a seat the conductor has since seen ready back to starting
+				if m.Instances != nil {
+					if cur, err := m.Instances.Get(in.GetId()); err == nil && cur.GetId() == in.GetId() {
+						in = cur
+					}
+				}
 				m.seatChanged(in.GetSeat().GetFormationId(), in.GetId(), in.GetState(), in.GetTransport(), in.GetError(), in.GetTriage(), in.GetMeasurements(), in.GetConditions(), in.GetRanks())
 			}
 			if node := ev.GetNode(); node != nil && node.GetId() != m.self() && ev.GetAction() != v1.EventAction_EVENT_ACTION_DELETED {

@@ -402,8 +402,13 @@ func (m *Manager) reseatOnce(ctx context.Context, f *v1.Formation, seat *v1.Seat
 func (m *Manager) seatBack(ctx context.Context, id, key string, entry *reseat) error {
 	skip := m.relaunching(id)
 	delete(skip, key)
-	if err := m.publishSeats(ctx, id, skip); err != nil {
+	unready, err := m.publishReady(ctx, id, skip)
+	if err != nil {
 		return err
+	}
+	// The seat answered ready to the relaunch, so a record saying otherwise is behind, and the formation is not whole until it is published
+	if unready[key] {
+		return errors.New("its record does not show it ready yet, so it is not in the pool")
 	}
 	if err := m.reroute(ctx, id); err != nil {
 		return err

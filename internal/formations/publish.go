@@ -168,31 +168,42 @@ func labelReasoning(eps []pools.Published, seats []*v1.Instance) {
 
 // Publishes every ready serving seat under the formation's owner except those in skip, unpublishing when none serves
 func (m *Manager) publishSeats(ctx context.Context, id string, skip map[string]bool) error {
+	_, err := m.publishReady(ctx, id, skip)
+	return err
+}
+
+// Publishes as publishSeats does and answers the serving seats it left out because their record is not ready, by seat key
+func (m *Manager) publishReady(ctx context.Context, id string, skip map[string]bool) (map[string]bool, error) {
 	f, err := m.Get(id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rt, err := m.Runtimes.Get(f.GetRuntimeId())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var eps []pools.Published
 	var first *v1.Instance
 	var served []*v1.Instance
 	records := map[string]*v1.Instance{}
+	unready := map[string]bool{}
 	for _, s := range f.GetSeats() {
-		if skip[seatKey(s)] || s.GetInstanceId() == "" || s.GetState() != v1.InstanceState_INSTANCE_STATE_READY || !seatServes(rt, f.GetShape(), s.GetRole()) {
+		if skip[seatKey(s)] || s.GetInstanceId() == "" || !seatServes(rt, f.GetShape(), s.GetRole()) {
+			continue
+		}
+		if s.GetState() != v1.InstanceState_INSTANCE_STATE_READY {
+			unready[seatKey(s)] = true
 			continue
 		}
 		in, err := m.seatRecord(ctx, s)
 		if err != nil {
-			return fmt.Errorf("%s on %s: %w", s.GetRole(), s.GetNodeName(), err)
+			return nil, fmt.Errorf("%s on %s: %w", s.GetRole(), s.GetNodeName(), err)
 		}
 		records[seatKey(s)] = in
 		served = append(served, in)
 		seatEps, err := m.seatPublished(f, rt, s, in)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if first == nil {
 			first = in
@@ -202,21 +213,21 @@ func (m *Manager) publishSeats(ctx context.Context, id string, skip map[string]b
 	owner := ownerOf(id)
 	if len(eps) == 0 {
 		m.Registrar.Unpublish(ctx, owner)
-		return nil
+		return unready, nil
 	}
 	labelReasoning(eps, served)
 	membership, err := instances.MembershipOf(rt, first, f.GetPlan().GetSchedulerConfig(), m.Instances.AcceleratorOf(ctx, first))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if membership.Inventory, err = m.formationInventory(ctx, f, first, records, skip); err != nil {
-		return fmt.Errorf("inventory of %s: %w", f.GetName(), err)
+		return nil, fmt.Errorf("inventory of %s: %w", f.GetName(), err)
 	}
 	membership.Slot = f.GetSlotId()
 	if err := m.Registrar.Publish(ctx, owner, membership, eps); err != nil {
-		return fmt.Errorf("publish %s: %w", f.GetName(), err)
+		return nil, fmt.Errorf("publish %s: %w", f.GetName(), err)
 	}
-	return nil
+	return unready, nil
 }
 
 // One replica's inventory for replicas, else the serving seat's with the devices and slowest class of every seat
