@@ -646,10 +646,10 @@ func (m *Manager) readModes(ctx context.Context, logf func(string, ...any), in *
 	ctx, cancel := context.WithTimeout(ctx, modesTimeout)
 	defer cancel()
 	for {
-		modes, inputs, err := diffusionModes(ctx, rec.GetEndpoint())
+		modes, inputs, defaults, err := diffusionModes(ctx, rec.GetEndpoint())
 		if err == nil {
 			in.mu.Lock()
-			in.modes, in.inputs = modes, inputs
+			in.modes, in.inputs, in.defaults = modes, inputs, defaults
 			in.mu.Unlock()
 			logf("generates %s", strings.Join(modes, ", "))
 			return nil

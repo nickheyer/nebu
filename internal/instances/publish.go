@@ -337,38 +337,64 @@ func (m *Manager) dropRoute(ctx context.Context, in *instance) {
 
 // Reads the img_gen and vid_gen modes a stable-diffusion.cpp server supports and, by mode, what a request may give
 // its model to work from: init_image, end_image, ref_images, ref_videos, ref_audios and the rest by the server's own
-// names, nil from a server that lists none
-func diffusionModes(ctx context.Context, endpoint string) ([]string, map[string]map[string]bool, error) {
+// names, nil from a server that lists none, and what it makes of a request that leaves a setting out
+func diffusionModes(ctx context.Context, endpoint string) ([]string, map[string]map[string]bool, map[string]map[string]int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(endpoint, "/")+sdcppCapabilities, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("capabilities answered %d", resp.StatusCode)
+		return nil, nil, nil, fmt.Errorf("capabilities answered %d", resp.StatusCode)
 	}
 	return readCapabilities(raw)
 }
 
-// The modes and inputs in a capabilities answer, a feature that is not plainly on or off left out
-func readCapabilities(raw []byte) ([]string, map[string]map[string]bool, error) {
+// The settings of a generation a server lists its default for, by the server's own names
+var generationDefaults = []string{"width", "height", "batch_count", "video_frames", "fps"}
+
+// The modes, inputs and defaults in a capabilities answer, a feature that is not plainly on or off left out. The
+// defaults are by mode the size, count, frame count, frame rate and sample_steps a request that names none is made
+// at, one the server lists no number above zero for left out
+func readCapabilities(raw []byte) ([]string, map[string]map[string]bool, map[string]map[string]int, error) {
 	var caps struct {
 		SupportedModes []string                  `json:"supported_modes"`
 		FeaturesByMode map[string]map[string]any `json:"features_by_mode"`
+		DefaultsByMode map[string]map[string]any `json:"defaults_by_mode"`
 	}
 	if err := json.Unmarshal(raw, &caps); err != nil {
-		return nil, nil, fmt.Errorf("capabilities: %w", err)
+		return nil, nil, nil, fmt.Errorf("capabilities: %w", err)
 	}
 	if len(caps.SupportedModes) == 0 {
-		return nil, nil, fmt.Errorf("capabilities list no generation mode")
+		return nil, nil, nil, fmt.Errorf("capabilities list no generation mode")
+	}
+	var defaults map[string]map[string]int
+	for mode, listed := range caps.DefaultsByMode {
+		set := map[string]int{}
+		for _, name := range generationDefaults {
+			if n, ok := listed[name].(float64); ok && n >= 1 {
+				set[name] = int(n)
+			}
+		}
+		if sampling, ok := listed["sample_params"].(map[string]any); ok {
+			if n, ok := sampling["sample_steps"].(float64); ok && n >= 1 {
+				set["sample_steps"] = int(n)
+			}
+		}
+		if len(set) > 0 {
+			if defaults == nil {
+				defaults = map[string]map[string]int{}
+			}
+			defaults[mode] = set
+		}
 	}
 	var inputs map[string]map[string]bool
 	for mode, features := range caps.FeaturesByMode {
@@ -384,7 +410,7 @@ func readCapabilities(raw []byte) ([]string, map[string]map[string]bool, error) 
 			}
 		}
 	}
-	return caps.SupportedModes, inputs, nil
+	return caps.SupportedModes, inputs, defaults, nil
 }
 
 // Adds the KV event and replay addresses of a rank to its labels when its runtime publishes them

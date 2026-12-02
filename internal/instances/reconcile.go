@@ -86,9 +86,11 @@ type instance struct {
 	backoff  time.Duration
 	delay    time.Duration
 	readyAt  time.Time
-	// Diffusion generation modes read at ready, and by mode what a request may give the model to work from
-	modes  []string
-	inputs map[string]map[string]bool
+	// Diffusion generation modes read at ready, and by mode what a request may give the model to work from and what a
+	// request that leaves a setting out is made at
+	modes    []string
+	inputs   map[string]map[string]bool
+	defaults map[string]map[string]int
 	// Port spans reserved for the launch under way
 	held []reservation
 	// Health probes failed in a row per rank, and when the last health stamp was written
@@ -280,6 +282,12 @@ func (in *instance) inputsOf(mode string) map[string]bool {
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	return maps.Clone(in.inputs[mode])
+}
+
+func (in *instance) defaultsOf(mode string) map[string]int {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return maps.Clone(in.defaults[mode])
 }
 
 func (in *instance) grace() time.Duration {

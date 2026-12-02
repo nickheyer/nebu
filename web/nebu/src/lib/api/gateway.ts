@@ -51,7 +51,15 @@ export type ModelEntry = {
 	reasoning?: { supported_efforts: string[]; default_effort?: string; descriptions?: Record<string, string> };
 	// What a model that makes images or videos takes to work from beside a prompt, image, video and audio, for each of the two it makes. Absent for any other model
 	references?: { images?: string[]; videos?: string[] };
+	// What a model that makes images or videos makes of a request that leaves a setting out, for each of the two it makes, as its runtime listed them. A setting the runtime listed no number for is absent, as is the whole for any other model
+	defaults?: { images?: ImageDefaults; videos?: VideoDefaults };
 };
+
+// The size, steps and count of the images a model makes when a request names none
+export type ImageDefaults = { width?: number; height?: number; steps?: number; n?: number };
+
+// The size, steps, frames and frame rate of the video a model makes when a request names none, and the seconds those frames come to at that rate
+export type VideoDefaults = { width?: number; height?: number; steps?: number; frames?: number; fps?: number; seconds?: number };
 
 export class GatewayError extends Error {
 	constructor(
@@ -411,7 +419,7 @@ function* whole(dialect: Dialect, doc: Json): Generator<StreamEvent> {
 	}
 }
 
-// What images are asked to be. A setting left out is not sent, and the runtime makes the images at what its launch set
+// What images are asked to be. A setting left out is not sent, and the model makes the images at its default for it
 // references are files the model works from, each a data URL, which the gateway puts where the model takes them
 export type ImageRequest = { model: string; prompt: string; width?: number; height?: number; steps?: number; count?: number; negativePrompt?: string; references?: string[] };
 
@@ -430,8 +438,8 @@ export async function images(req: ImageRequest, signal: AbortSignal): Promise<{ 
 	return { urls: doc.data.map((d) => `data:${mime};base64,${d.b64_json}`), trace: res.headers.get('X-Nebu-Trace') ?? '' };
 }
 
-// What a video is asked to be. A setting left out is not sent, and the runtime makes the video at what its launch set.
-// A length without a frame rate is counted in frames at the rate the runtime plays at
+// What a video is asked to be. A setting left out is not sent, and the model makes the video at its default for it.
+// A length without a frame rate is counted in frames at the rate the model plays at
 // references are the pictures, videos and sound the model works from, each a data URL, which the gateway puts where the model takes them
 export type VideoRequest = { model: string; prompt: string; width?: number; height?: number; seconds?: number; fps?: number; steps?: number; negativePrompt?: string; references?: string[] };
 export type VideoJob = { id: string; status: string; progress: number | null; error?: { message: string } | null; mime_type?: string; output_format?: string; trace?: string };

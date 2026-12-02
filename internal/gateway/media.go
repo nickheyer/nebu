@@ -40,8 +40,10 @@ const (
 	cancelWait = 2 * time.Minute
 	// How long a finished video stays retrievable
 	videoKeep = 24 * time.Hour
-	// The frame rate sd-server runs at when neither its launch nor a request names one
+	// The frame rate sd-server runs at when neither its launch, its model's recipe nor a request names one
 	sdcppFPS = 16
+	// The images sd-server makes for a request when neither its launch nor the request names a count
+	sdcppImages = 1
 	// The launch param holding the frame rate of a request that names none
 	paramFPS = "fps"
 	// The generation modes a stable-diffusion.cpp server lists
@@ -988,11 +990,18 @@ func (x *exchange) startVideo(ctx context.Context, req *mediaRequest) {
 	go x.followVideo(jctx, cancel, v, accepted.ID)
 }
 
-// The frame rate the endpoint taking the request plays at when the request names none: the one its launch set, or
-// sd-server's own
+// The frame rate the endpoint taking the request plays at when the request names none
 func (x *exchange) frameRate() int {
-	set := x.g.instances.Param(x.dec.Endpoints[0].Labels()[datalayer.LabelInstance], paramFPS)
-	if rate, err := strconv.Atoi(set); err == nil && rate > 0 {
+	return x.g.frameRate(x.dec.Endpoints[0].Labels()[datalayer.LabelInstance])
+}
+
+// The frame rate an instance plays at when a request names none: the one its server lists, which its launch or its
+// model's recipe set, else the one its launch set, else sd-server's own
+func (g *Gateway) frameRate(instance string) int {
+	if rate := g.instances.MediaDefaults(instance, modeVideo)["fps"]; rate > 0 {
+		return rate
+	}
+	if rate, err := strconv.Atoi(g.instances.Param(instance, paramFPS)); err == nil && rate > 0 {
 		return rate
 	}
 	return sdcppFPS

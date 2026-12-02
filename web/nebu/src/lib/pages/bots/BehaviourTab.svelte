@@ -1,6 +1,9 @@
 <script lang="ts">
-	import { untrack } from 'svelte';
+	import { onMount, untrack } from 'svelte';
+	import { listModels, type ModelEntry } from '#lib/api/gateway.js';
+	import { live } from '#lib/live/events.svelte.js';
 	import type { BotGuild, BotSpec } from '#lib/proto/nebu/v1/bot_pb.js';
+	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
 	import BytesField from '#lib/ui/fields/Bytes.svelte';
 	import Checklist from '#lib/ui/fields/Checklist.svelte';
 	import Chips from '#lib/ui/fields/Chips.svelte';
@@ -15,7 +18,7 @@
 	import Switch from '#lib/ui/fields/Switch.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 	import ChannelTree from '#lib/pages/bots/ChannelTree.svelte';
-	import { activityTypes, commandRoles, guildOptions, presenceStatuses, sizeError } from '#lib/pages/bots/bots.js';
+	import { activityTypes, commandRoles, guildOptions, mediaModels, presenceStatuses, restsOn, sizeError } from '#lib/pages/bots/bots.js';
 
 	let { spec = $bindable(), guilds, recommendedShards }: { spec: BotSpec; guilds: BotGuild[]; recommendedShards: number } = $props();
 
@@ -25,6 +28,32 @@
 	const media = $derived(spec.media!);
 	const presence = $derived(spec.presence!);
 	const guildChoices = $derived(guildOptions(guilds));
+
+	// The running models, listed for what the ones the bot makes images and videos with make of a setting left empty.
+	// A list that fails leaves the settings without that line and nothing else undone
+	let models = $state<ModelEntry[]>([]);
+	onMount(() => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const load = () => void listModels().then((listed) => (models = listed), () => undefined);
+		load();
+		const stop = live.on(EventKind.ROUTE, () => {
+			clearTimeout(timer);
+			timer = setTimeout(load, 300);
+		});
+		return () => {
+			clearTimeout(timer);
+			stop();
+		};
+	});
+	const imageModels = $derived(mediaModels(spec.personas, models, 'images'));
+	const videoModels = $derived(mediaModels(spec.personas, models, 'videos'));
+	const size = (d: { width?: number; height?: number } | undefined) => (d?.width && d.height ? `${d.width}x${d.height}` : undefined);
+	const count = (n: number | undefined, unit = '') => (n ? `${n}${unit}` : undefined);
+	// A video left without a length runs the model's own count of frames, at the frame rate asked for or else its own
+	const length = (d: NonNullable<ModelEntry['defaults']>['videos']) => {
+		const rate = media.videoFps || d?.fps;
+		return d?.frames && rate ? `${Math.round((d.frames / rate) * 100) / 100} s` : count(d?.seconds, ' s');
+	};
 
 	// Every role keeps a row, a blank name falling back to the role
 	let names = $state<Record<string, string>>(untrack(() => Object.fromEntries(commandRoles.map((r) => [r, spec.commands?.names[r] || r]))));
@@ -88,23 +117,23 @@
 				<Switch bind:checked={memory.includeNames} label="Author names" />
 			</FieldRow>
 		</FormSection>
-		<!-- A generation setting left empty is not sent, so the runtime's own applies -->
+		<!-- A generation setting left empty is not sent, so the model makes it at its default, written under the box when its runtime lists it -->
 		<FormSection title="Media">
 			<FieldRow>
 				<NumberField bind:value={media.videoFrames} min={0} label="Video frames" info="Frames of a video shown to the model" emptyZero unset="none, the video only named" />
 				<BytesField bind:value={() => Number(media.maxUploadBytes), (n) => (media.maxUploadBytes = BigInt(Math.round(n)))} label="Largest attachment" info="The largest file the bot posts, for a server that takes no more" emptyZero unset="no limit" />
 			</FieldRow>
 			<FieldRow>
-				<Text bind:value={media.imageSize} label="Image size" info="Width and height in pixels, as WIDTHxHEIGHT" unset="the runtime's" error={sizeError(media.imageSize)} />
-				<NumberField bind:value={media.imageSteps} min={0} label="Image steps" emptyZero unset="the runtime's" />
+				<Text bind:value={media.imageSize} label="Image size" info="Width and height in pixels, as WIDTHxHEIGHT" unset={restsOn(imageModels, (m) => size(m.defaults?.images))} error={sizeError(media.imageSize)} />
+				<NumberField bind:value={media.imageSteps} min={0} label="Image steps" emptyZero unset={restsOn(imageModels, (m) => count(m.defaults?.images?.steps))} />
 			</FieldRow>
 			<FieldRow>
-				<NumberField bind:value={media.imageCount} min={0} label="Images" info="Made per request" emptyZero unset="the runtime's" />
-				<Text bind:value={media.videoSize} label="Video size" info="Width and height in pixels, as WIDTHxHEIGHT" unset="the runtime's" error={sizeError(media.videoSize)} />
+				<NumberField bind:value={media.imageCount} min={0} label="Images" info="Made per request" emptyZero unset={restsOn(imageModels, (m) => count(m.defaults?.images?.n))} />
+				<Text bind:value={media.videoSize} label="Video size" info="Width and height in pixels, as WIDTHxHEIGHT" unset={restsOn(videoModels, (m) => size(m.defaults?.videos))} error={sizeError(media.videoSize)} />
 			</FieldRow>
 			<FieldRow>
-				<NumberField bind:value={media.videoSeconds} min={0} label="Video length" unit="s" fraction emptyZero unset="the runtime's" />
-				<NumberField bind:value={media.videoFps} min={0} label="Video FPS" emptyZero unset="the runtime's" />
+				<NumberField bind:value={media.videoSeconds} min={0} label="Video length" unit="s" fraction emptyZero unset={restsOn(videoModels, (m) => length(m.defaults?.videos))} />
+				<NumberField bind:value={media.videoFps} min={0} label="Video FPS" emptyZero unset={restsOn(videoModels, (m) => count(m.defaults?.videos?.fps))} />
 			</FieldRow>
 		</FormSection>
 		<FormSection title="Presence">

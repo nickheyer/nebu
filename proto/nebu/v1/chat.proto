@@ -50,6 +50,27 @@ message ChatTurn {
   string id = 16;
 }
 
+// What the images a conversation asks for are to be. A setting left at zero is not sent, and the model makes the
+// image at its default for it
+message ChatImageSettings {
+  uint32 width = 1;
+  uint32 height = 2;
+  uint32 steps = 3;
+  // Images made per message
+  uint32 count = 4;
+}
+
+// What the videos a conversation asks for are to be. A setting left at zero is not sent, and the model makes the
+// video at its default for it
+message ChatVideoSettings {
+  uint32 width = 1;
+  uint32 height = 2;
+  uint32 steps = 3;
+  // Length in seconds, counted in frames at the frame rate asked for or else the model's own
+  double seconds = 4;
+  uint32 fps = 5;
+}
+
 // Request settings a conversation was made with
 message ChatSettings {
   reserved 10;
@@ -72,6 +93,10 @@ message ChatSettings {
   string user_name = 14;
   // Display name for the model's character, shown over its turns. Empty means the model name.
   string assistant_name = 15;
+  // What a model that makes images is asked for
+  ChatImageSettings image = 16;
+  // What a model that makes videos is asked for
+  ChatVideoSettings video = 17;
 }
 
 // A saved conversation, owned by the account that made it

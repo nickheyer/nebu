@@ -80,6 +80,9 @@ type Instances interface {
 	// What a request may give a media instance's model to work from in a mode, by sd-server's names such as init_image,
 	// ref_images and ref_videos, nil when the server said nothing of it
 	Inputs(instanceID, mode string) map[string]bool
+	// What a media instance makes of a request in a mode that leaves a setting out, by sd-server's names: width, height,
+	// batch_count, video_frames, fps and sample_steps, nil when the server listed none
+	MediaDefaults(instanceID, mode string) map[string]int
 	Audio(instanceID string) (caps []string, chats bool)
 	// The reasoning effort levels the instance's model takes, lowest first, what its provider says of each, and the default its provider lists, none when it takes none
 	Efforts(instanceID string) (levels []string, about map[string]string, standard string)

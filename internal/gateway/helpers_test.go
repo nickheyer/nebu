@@ -89,6 +89,14 @@ type fakeInstances struct {
 	params map[string]map[string]string
 	// What each instance's model takes to work from by mode, instances absent here saying nothing
 	inputs map[string]map[string]map[string]bool
+	// What each instance makes of a request that leaves a setting out by mode, instances absent here listing nothing
+	defaults map[string]map[string]map[string]int
+}
+
+func (f *fakeInstances) MediaDefaults(id, mode string) map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.defaults[id][mode]
 }
 
 func (f *fakeInstances) Inputs(id, mode string) map[string]bool {

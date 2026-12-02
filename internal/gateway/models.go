@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"encoding/json"
+	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -107,6 +109,78 @@ func (g *Gateway) references(rt *v1.Route) map[string][]string {
 					out[c] = append(out[c], kind)
 				}
 			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// The settings a media request may leave out, by the name a request gives each and the name sd-server lists its
+// default under
+var mediaSettings = map[string]map[string]string{
+	modeImage: {"width": "width", "height": "height", "steps": "sample_steps", "n": "batch_count"},
+	modeVideo: {"width": "width", "height": "height", "steps": "sample_steps", "frames": "video_frames", "fps": "fps"},
+}
+
+// What a media route's models make of a request that leaves a setting out, by the capability it is given for and the
+// name a request gives the setting: size, steps and count for an image, size, steps, frames, frame rate and the
+// length those two come to for a video. Each is what the model's server listed of itself, which its launch or its
+// model's recipe set, the count and the frame rate falling back on what the gateway itself counts a request with. A
+// setting no server listed is left out, as is one the route's instances differ on. Nil for a route that makes no media
+func (g *Gateway) mediaDefaults(rt *v1.Route) map[string]map[string]any {
+	pool, ok := g.routePool(rt)
+	if !ok || g.runtimes.API(pool.Runtime) != v1.ApiFlavor_API_FLAVOR_SDCPP {
+		return nil
+	}
+	// A setting instances differ on is held at zero, which no server lists
+	found := map[string]map[string]int{}
+	for _, ep := range g.store.Endpoints(pool.ID, nil) {
+		instance := ep.Labels()[datalayer.LabelInstance]
+		for _, mode := range g.instances.Modes(instance) {
+			c := mediaCapability[mode]
+			if c == "" {
+				continue
+			}
+			listed := map[string]int{}
+			maps.Copy(listed, g.instances.MediaDefaults(instance, mode))
+			switch mode {
+			case modeImage:
+				if listed["batch_count"] == 0 {
+					listed["batch_count"] = sdcppImages
+				}
+			case modeVideo:
+				listed["fps"] = g.frameRate(instance)
+			}
+			if found[c] == nil {
+				found[c] = map[string]int{}
+			}
+			for field, from := range mediaSettings[mode] {
+				n, named := listed[from]
+				if !named {
+					continue
+				}
+				if was, had := found[c][field]; had && was != n {
+					n = 0
+				}
+				found[c][field] = n
+			}
+		}
+	}
+	out := map[string]map[string]any{}
+	for c, fields := range found {
+		entry := map[string]any{}
+		for field, n := range fields {
+			if n > 0 {
+				entry[field] = n
+			}
+		}
+		if frames, fps := fields["frames"], fields["fps"]; frames > 0 && fps > 0 {
+			entry["seconds"] = math.Round(float64(frames)/float64(fps)*100) / 100
+		}
+		if len(entry) > 0 {
+			out[c] = entry
 		}
 	}
 	if len(out) == 0 {
@@ -226,6 +300,9 @@ func (g *Gateway) modelEntry(api v1.ApiFlavor, rt *v1.Route) map[string]any {
 	}
 	if refs := g.references(rt); refs != nil {
 		entry["references"] = refs
+	}
+	if defaults := g.mediaDefaults(rt); defaults != nil {
+		entry["defaults"] = defaults
 	}
 	return entry
 }

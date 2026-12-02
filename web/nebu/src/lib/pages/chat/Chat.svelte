@@ -28,9 +28,7 @@
 	import LoadMore from '#lib/ui/LoadMore.svelte';
 	import SearchBox from '#lib/ui/SearchBox.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
-	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
 	import Picker from '#lib/ui/fields/Picker.svelte';
-	import NumberField from '#lib/ui/fields/Number.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 	import Textarea from '#lib/ui/fields/Textarea.svelte';
 	import Card from '#lib/ui/layout/Card.svelte';
@@ -567,7 +565,7 @@
 
 {#snippet settingsForm()}
 	{#key session.conversation.id}
-		<SettingsPanel bind:settings={() => session.settings, (v) => (session.conversation.settings = v)} {servers} contextLength={current?.inventory.context_length ?? 0} userFallback={userFallback} assistantFallback={assistantFallback} />
+		<SettingsPanel bind:settings={() => session.settings, (v) => (session.conversation.settings = v)} {mode} defaults={current?.defaults} {servers} contextLength={current?.inventory.context_length ?? 0} userFallback={userFallback} assistantFallback={assistantFallback} />
 	{/key}
 {/snippet}
 
@@ -646,7 +644,7 @@
 		{:else if mode === 'image'}
 			<Turn turn={draftTurn} {session} name={assistantName} streaming>
 				<div class="tiles">
-					{#each { length: session.media.count || 1 } as _, i (i)}
+					{#each { length: session.settings.image?.count || current?.defaults?.images?.n || 1 } as _, i (i)}
 						<NeoSkeletonText lines={1} width="256px" height="256px" />
 					{/each}
 				</div>
@@ -668,20 +666,6 @@
 <!-- The message box and its controls are one console raised from the stage, the box a well pressed into it -->
 {#snippet composer()}
 	<div class="dock">
-		{#if media}
-			<!-- Every box starts empty, and an empty or zero one is not sent: the runtime makes the answer at what its launch set -->
-			<FieldRow>
-				<NumberField bind:value={session.media.width} min={0} unit="px" label="Width" unset="the runtime's" emptyZero optional plain />
-				<NumberField bind:value={session.media.height} min={0} unit="px" label="Height" unset="the runtime's" emptyZero optional plain />
-				<NumberField bind:value={session.media.steps} min={0} label="Steps" unset="the runtime's" emptyZero optional plain />
-				{#if mode === 'image'}
-					<NumberField bind:value={session.media.count} min={0} label="Images" unset="the runtime's" emptyZero optional plain />
-				{:else}
-					<NumberField bind:value={session.media.seconds} min={0} unit="s" label="Length" unset="the runtime's" emptyZero optional plain fraction />
-					<NumberField bind:value={session.media.fps} min={0} unit="fps" label="Frame rate" unset="the runtime's" emptyZero optional plain />
-				{/if}
-			</FieldRow>
-		{/if}
 		{#if attachments.length}
 			<div class="pills">
 				{#each attachments as f, i (i)}
@@ -739,7 +723,7 @@
 			{/if}
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="box" bind:this={box} {onkeydown}>
-				<Textarea bind:value={text} placeholder={session.model === '' ? 'No models running' : media ? `Describe what ${assistantName} should make` : `Message ${assistantName}`} rows={1} maxRows={10} disabled={session.model === ''} />
+				<Textarea bind:value={text} placeholder={session.model === '' ? 'No models running' : `Message ${assistantName}`} rows={1} maxRows={10} disabled={session.model === ''} />
 			</div>
 			<span class="beside">{@render sendButton()}</span>
 		</div>

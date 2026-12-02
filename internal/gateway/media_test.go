@@ -254,6 +254,86 @@ func TestMediaLengthAtRuntimeRate(t *testing.T) {
 	}
 }
 
+// A length is counted at the frame rate the server lists for itself, which its model's recipe may set where its
+// launch set none
+func TestMediaLengthAtListedRate(t *testing.T) {
+	h := newHarness(t)
+	s := newSDRecorder(t)
+	h.draws(t, s, nil)
+	h.inst.mu.Lock()
+	h.inst.defaults = map[string]map[string]map[string]int{"draw-" + hostOf(s.srv): {modeVideo: {"fps": 24}}}
+	h.inst.mu.Unlock()
+	h.video(t, `{"model":"draw","prompt":"a cat","seconds":1}`)
+	if job := s.last(t); job["video_frames"] != float64(24) || job["fps"] != nil {
+		t.Fatalf("one second at the rate the server lists sent %v", job)
+	}
+}
+
+// The model list says what a media route makes of a request that leaves a setting out, as its servers listed it and
+// under the names a request gives it, with the length a video's frames come to at its frame rate. A setting the
+// route's servers differ on is left out, and servers that listed nothing leave only what the gateway counts with:
+// one image, and the frame rate a length is counted at
+func TestModelsListMediaDefaults(t *testing.T) {
+	h := newHarness(t)
+	one, two := sdcppServer(t), sdcppServer(t)
+	h.publish("draw", "sd", "sdcpp", datalayer.AppProtocolHTTP, true, pools.RouteSpec{ServedName: "sd"}, one.URL, two.URL)
+	first, second := "draw-"+hostOf(one), "draw-"+hostOf(two)
+	h.inst.mu.Lock()
+	h.inst.modes[first], h.inst.modes[second] = []string{modeImage, modeVideo}, []string{modeImage, modeVideo}
+	h.inst.mu.Unlock()
+	listed := func() map[string]map[string]float64 {
+		t.Helper()
+		var models struct {
+			Data []struct {
+				ID       string                        `json:"id"`
+				Defaults map[string]map[string]float64 `json:"defaults"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(h.do(http.MethodGet, "/v1/models", "").body, &models); err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range models.Data {
+			if m.ID == "draw" {
+				return m.Defaults
+			}
+		}
+		t.Fatal("draw is not listed")
+		return nil
+	}
+	lists := func(defaults map[string]map[string]map[string]int) {
+		h.inst.mu.Lock()
+		h.inst.defaults = defaults
+		h.inst.mu.Unlock()
+	}
+	if got := listed(); len(got["images"]) != 1 || got["images"]["n"] != 1 || len(got["videos"]) != 1 || got["videos"]["fps"] != 16 {
+		t.Fatalf("servers that listed no defaults are listed with %v", got)
+	}
+
+	image := map[string]int{"width": 1024, "height": 768, "sample_steps": 28, "batch_count": 2}
+	video := map[string]int{"width": 832, "height": 480, "sample_steps": 20, "video_frames": 33, "fps": 16}
+	lists(map[string]map[string]map[string]int{first: {modeImage: image, modeVideo: video}, second: {modeImage: image, modeVideo: video}})
+	got := listed()
+	if im := got["images"]; len(im) != 4 || im["width"] != 1024 || im["height"] != 768 || im["steps"] != 28 || im["n"] != 2 {
+		t.Fatalf("image defaults listed as %v", im)
+	}
+	if vid := got["videos"]; len(vid) != 6 || vid["width"] != 832 || vid["height"] != 480 || vid["steps"] != 20 || vid["frames"] != 33 || vid["fps"] != 16 || vid["seconds"] != 2.06 {
+		t.Fatalf("video defaults listed as %v", vid)
+	}
+
+	// The second server makes images at another size and videos at another rate, so neither is one default of the route
+	lists(map[string]map[string]map[string]int{
+		first:  {modeImage: image, modeVideo: video},
+		second: {modeImage: {"width": 512, "height": 768, "sample_steps": 28, "batch_count": 2}, modeVideo: {"width": 832, "height": 480, "sample_steps": 20, "video_frames": 33, "fps": 24}},
+	})
+	got = listed()
+	if im := got["images"]; len(im) != 3 || im["width"] != 0 || im["height"] != 768 || im["steps"] != 28 || im["n"] != 2 {
+		t.Fatalf("image defaults of servers that differ on width listed as %v", im)
+	}
+	if vid := got["videos"]; len(vid) != 4 || vid["fps"] != 0 || vid["seconds"] != 0 || vid["frames"] != 33 {
+		t.Fatalf("video defaults of servers that differ on frame rate listed as %v", vid)
+	}
+}
+
 // A video is kept whole however large the job's answer, past every size the gateway once stopped reading at
 func TestMediaLargeVideo(t *testing.T) {
 	if testing.Short() {

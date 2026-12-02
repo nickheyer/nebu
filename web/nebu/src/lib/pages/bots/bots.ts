@@ -1,4 +1,5 @@
 import { clone, create } from '@bufbuild/protobuf';
+import type { ModelEntry } from '#lib/api/gateway.js';
 import { rpc } from '#lib/api/transport.js';
 import { ms, num } from '#lib/format.js';
 import {
@@ -89,6 +90,27 @@ export function sizeError(size: string): string | undefined {
 	const m = /^(\d+)x(\d+)$/.exec(typed);
 	if (typed === '' || (m && Number(m[1]) > 0 && Number(m[2]) > 0)) return undefined;
 	return 'WIDTHxHEIGHT in whole pixels';
+}
+
+// The models a bot makes images or videos with: the one each persona names, or the only one running where a persona
+// names none, as the bot itself picks
+export function mediaModels(personas: Persona[], models: ModelEntry[], kind: 'images' | 'videos'): ModelEntry[] {
+	const serving = models.filter((m) => m.ready && m.capabilities.includes(kind));
+	const sole = serving.length === 1 ? serving[0]!.id : '';
+	const named = new Set(personas.map((p) => (kind === 'images' ? p.imageModel : p.videoModel) || sole).filter(Boolean));
+	return models.filter((m) => named.has(m.id));
+}
+
+// What a setting left empty comes to across the models that make it: the value they all make it at, or each model's
+// own beside its name where they differ. Nothing when no model lists one
+export function restsOn(models: ModelEntry[], of: (m: ModelEntry) => string | undefined): string | undefined {
+	const listed = models.flatMap((m) => {
+		const value = of(m);
+		return value === undefined ? [] : [{ id: m.id, value }];
+	});
+	if (listed.length === 0) return undefined;
+	if (listed.length === models.length && listed.every((x) => x.value === listed[0]!.value)) return listed[0]!.value;
+	return listed.map((x) => `${x.value} on ${x.id}`).join(', ');
 }
 
 // The placeholders a template may hold, written as they are typed

@@ -46,11 +46,12 @@ type plainInstances struct{}
 func (plainInstances) ToolSupport(string) v1.ToolSupport {
 	return v1.ToolSupport_TOOL_SUPPORT_UNSPECIFIED
 }
-func (plainInstances) StripsBillingHeader(string) bool       { return true }
-func (plainInstances) Modes(string) []string                 { return nil }
-func (plainInstances) Param(string, string) string           { return "" }
-func (plainInstances) Inputs(string, string) map[string]bool { return nil }
-func (plainInstances) Audio(string) ([]string, bool)         { return nil, true }
+func (plainInstances) StripsBillingHeader(string) bool             { return true }
+func (plainInstances) Modes(string) []string                       { return nil }
+func (plainInstances) Param(string, string) string                 { return "" }
+func (plainInstances) Inputs(string, string) map[string]bool       { return nil }
+func (plainInstances) MediaDefaults(string, string) map[string]int { return nil }
+func (plainInstances) Audio(string) ([]string, bool)               { return nil, true }
 func (plainInstances) Efforts(string) ([]string, map[string]string, string) {
 	return nil, nil, ""
 }

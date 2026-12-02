@@ -48,6 +48,17 @@ func (m *Manager) Inputs(id, mode string) map[string]bool {
 	return in.inputsOf(mode)
 }
 
+// What a diffusion instance makes of a request in a mode that leaves a setting out, by the server's own names: width,
+// height, batch_count, video_frames, fps and sample_steps. Nil for a server that listed none and for an instance this
+// node does not run
+func (m *Manager) MediaDefaults(id, mode string) map[string]int {
+	in, err := m.find(id)
+	if err != nil {
+		return nil
+	}
+	return in.defaultsOf(mode)
+}
+
 // What the instance's launch set a param to, empty for one left unset and for an instance this node does not run
 func (m *Manager) Param(id, name string) string {
 	in, err := m.find(id)

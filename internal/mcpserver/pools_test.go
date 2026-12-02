@@ -36,12 +36,13 @@ func (openAI) Handoff(string) string   { return "" }
 
 type noInstances struct{}
 
-func (noInstances) ToolSupport(string) v1.ToolSupport     { return v1.ToolSupport_TOOL_SUPPORT_UNSPECIFIED }
-func (noInstances) StripsBillingHeader(string) bool       { return true }
-func (noInstances) Modes(string) []string                 { return nil }
-func (noInstances) Param(string, string) string           { return "" }
-func (noInstances) Inputs(string, string) map[string]bool { return nil }
-func (noInstances) Audio(string) ([]string, bool)         { return nil, true }
+func (noInstances) ToolSupport(string) v1.ToolSupport           { return v1.ToolSupport_TOOL_SUPPORT_UNSPECIFIED }
+func (noInstances) StripsBillingHeader(string) bool             { return true }
+func (noInstances) Modes(string) []string                       { return nil }
+func (noInstances) Param(string, string) string                 { return "" }
+func (noInstances) Inputs(string, string) map[string]bool       { return nil }
+func (noInstances) MediaDefaults(string, string) map[string]int { return nil }
+func (noInstances) Audio(string) ([]string, bool)               { return nil, true }
 func (noInstances) Efforts(string) ([]string, map[string]string, string) {
 	return nil, nil, ""
 }

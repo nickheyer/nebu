@@ -11,10 +11,6 @@ import { toast } from '#lib/shell/notify.svelte.js';
 
 export type Mode = 'text' | 'image' | 'video' | 'other';
 
-// What an image or a video is asked to be. Every setting starts unset, and one left unset is not sent, so the runtime
-// makes it at what its launch set
-export type MediaSettings = { width?: number; height?: number; steps?: number; count?: number; seconds?: number; fps?: number };
-
 // A tool call waiting for the person to run or skip it
 export type PendingCall = { id: string; name: string; arguments: string; server?: ToolServerStatus };
 
@@ -39,6 +35,17 @@ function numOr(s: string): number | undefined {
 	if (s === '') return undefined;
 	const n = Number(s);
 	return Number.isNaN(n) ? undefined : n;
+}
+
+// The settings of an image or a video a request carries, each only when it is set to a number above zero. One left
+// unset is not sent, so the model makes it at its default
+function set<K extends string>(settings: Record<K, number | undefined>): Partial<Record<K, number>> {
+	const out: Partial<Record<K, number>> = {};
+	for (const name in settings) {
+		const n = settings[name];
+		if (n !== undefined && Number.isFinite(n) && n > 0) out[name] = n;
+	}
+	return out;
 }
 
 // Reads a file as a data URL
@@ -74,7 +81,6 @@ export class ChatSession {
 	draftCalls = $state<TraceToolCall[]>([]);
 	files = $state<Record<string, string>>({});
 	videoProgress = $state<number | null>(null);
-	media = $state<MediaSettings>({});
 	#abort: AbortController | undefined;
 	#saved = $state('');
 	#options: ChatOptions;
@@ -487,16 +493,6 @@ export class ChatSession {
 		await this.settle(call, 'skipped', true, servers);
 	}
 
-	// The media settings a request carries of the ones named, each only when it is set to a number above zero
-	#asked<K extends keyof MediaSettings>(names: K[]): Pick<MediaSettings, K> {
-		const out: Pick<MediaSettings, K> = {} as Pick<MediaSettings, K>;
-		for (const name of names) {
-			const n = this.media[name];
-			if (n !== undefined && Number.isFinite(n) && n > 0) out[name] = n;
-		}
-		return out;
-	}
-
 	// Makes images for a prompt from the files attached to it, the prompt added as a new user turn unless the conversation already ends on it
 	async makeImages(prompt: string, attachments: File[] = [], fresh = true): Promise<void> {
 		const asked = await this.#prompted(prompt, attachments, fresh);
@@ -505,7 +501,8 @@ export class ChatSession {
 		const assistant = create(ChatTurnSchema, { id: crypto.randomUUID(), role: 'assistant', startedAt: timestampNow() });
 		const conv = this.conversation;
 		try {
-			const res = await images({ model: this.model, prompt, ...this.#asked(['width', 'height', 'steps', 'count']), references: await this.#references(asked) }, abort.signal);
+			const { width, height, steps, count } = this.settings.image ?? {};
+			const res = await images({ model: this.model, prompt, ...set({ width, height, steps, count }), references: await this.#references(asked) }, abort.signal);
 			assistant.traceId = res.trace;
 			for (const [i, url] of res.urls.entries()) {
 				const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: 'image/png', name: `image-${i + 1}.png` }), data: bytesOf(url) });
@@ -543,7 +540,8 @@ export class ChatSession {
 		// The job once the gateway has taken it, so one the person stops is stopped there too
 		let job: VideoJob | undefined;
 		try {
-			job = await startVideo({ model: this.model, prompt, ...this.#asked(['width', 'height', 'seconds', 'fps', 'steps']), references: await this.#references(asked) }, abort.signal);
+			const { width, height, seconds, fps, steps } = this.settings.video ?? {};
+			job = await startVideo({ model: this.model, prompt, ...set({ width, height, seconds, fps, steps }), references: await this.#references(asked) }, abort.signal);
 			assistant.traceId = job.trace ?? '';
 			while (job.status !== 'completed' && job.status !== 'failed') {
 				await new Promise((r) => setTimeout(r, 1500));
