@@ -1,4 +1,4 @@
-.PHONY: gen proto-clean proto-lint web web-install web-check prepare build build-cli run test lint vet staticcheck govulncheck clean dev screenshots release release-check migrate
+.PHONY: gen proto-clean proto-lint web web-install web-check prepare build build-cli cross run test lint vet staticcheck govulncheck clean dev screenshots release release-check migrate
 
 BIN := build/nebu
 BUF ?= buf
@@ -8,6 +8,11 @@ STATICCHECK ?= go run honnef.co/go/tools/cmd/staticcheck@v0.8.2
 GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@v1.9.0
 WEB := web/nebu
 export CGO_ENABLED = 0
+
+# Without cgo, purego's stand-in for it compiles on FreeBSD only as part of the standard library.
+ifeq ($(shell go env GOOS),freebsd)
+export GOFLAGS += -gcflags=github.com/ebitengine/purego/internal/fakecgo=-std
+endif
 
 # Atlas generates migrations from internal/db/schema.sql.
 ATLAS_IMAGE := arigaio/atlas:1.3.2-community
@@ -64,6 +69,9 @@ build: web
 build-cli: gen
 	go build -trimpath -mod=readonly -o $(BIN) ./cmd/nebu
 
+# Compile every target a release ships, with the settings the release builds them with.
+cross: gen
+	$(GORELEASER) build --snapshot --clean --skip=before
 
 run: gen
 	go run ./cmd/nebu serve

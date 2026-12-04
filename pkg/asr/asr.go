@@ -17,15 +17,13 @@ import (
 	"time"
 
 	"github.com/nickheyer/nebu/pkg/audio"
-	ort "github.com/shota3506/onnxruntime-purego/onnxruntime"
+	"github.com/nickheyer/nebu/pkg/ort"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
 const (
 	// The sample rate the model hears at.
 	Rate = 16000
-	// The ONNX Runtime API version asked of the library, which every release from 1.23 answers.
-	apiVersion = 23
 	// Seconds one feature frame covers before the encoder subsamples.
 	hop = 0.01
 	// The most tokens one frame may emit.
@@ -60,7 +58,6 @@ type Word struct {
 
 type Model struct {
 	rt            *ort.Runtime
-	env           *ort.Env
 	pre, enc, dec *ort.Session
 	vocab         []string
 	blank         int
@@ -83,7 +80,7 @@ func find(dir, prefix string) (string, error) {
 // Load opens the runtime's library and a directory's preprocessor, encoder, decoder and vocabulary. threads is
 // how many each graph computes on, zero for the runtime's choice.
 func Load(library, dir string, threads int) (*Model, error) {
-	rt, err := ort.NewRuntime(library, apiVersion)
+	rt, err := ort.Open(library)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", library, err)
 	}
@@ -91,9 +88,6 @@ func Load(library, dir string, threads int) (*Model, error) {
 	fail := func(err error) (*Model, error) {
 		m.Close()
 		return nil, err
-	}
-	if m.env, err = rt.NewEnv("nebu", ort.LoggingLevelWarning); err != nil {
-		return fail(err)
 	}
 	for _, part := range []struct {
 		prefix string
@@ -103,7 +97,7 @@ func Load(library, dir string, threads int) (*Model, error) {
 		if err != nil {
 			return fail(err)
 		}
-		if *part.into, err = rt.NewSession(m.env, file, &ort.SessionOptions{IntraOpNumThreads: threads}); err != nil {
+		if *part.into, err = rt.Load(file, threads); err != nil {
 			return fail(fmt.Errorf("load %s: %w", filepath.Base(file), err))
 		}
 		if part.prefix == decoderFile {
@@ -164,9 +158,6 @@ func (m *Model) Close() {
 			s.Close()
 		}
 	}
-	if m.env != nil {
-		m.env.Close()
-	}
 	if m.rt != nil {
 		m.rt.Close()
 	}
@@ -208,32 +199,32 @@ func (m *Model) hear(ctx context.Context, samples []int16) ([]Word, error) {
 	for i, s := range samples {
 		wave[i] = float32(s) / 32768
 	}
-	waves, err := ort.NewTensorValue(m.rt, wave, []int64{1, int64(len(wave))})
+	waves, err := ort.Tensor(m.rt, wave, []int64{1, int64(len(wave))})
 	if err != nil {
 		return nil, err
 	}
-	lens, err := ort.NewTensorValue(m.rt, []int64{int64(len(wave))}, []int64{1})
+	lens, err := ort.Tensor(m.rt, []int64{int64(len(wave))}, []int64{1})
 	if err != nil {
 		closeAll(waves)
 		return nil, err
 	}
-	features, err := m.pre.Run(ctx, map[string]*ort.Value{"waveforms": waves, "waveforms_lens": lens})
+	features, err := m.pre.Run(map[string]*ort.Value{"waveforms": waves, "waveforms_lens": lens})
 	closeAll(waves, lens)
 	if err != nil {
 		return nil, fmt.Errorf("features: %w", err)
 	}
-	encoded, err := m.enc.Run(ctx, map[string]*ort.Value{"audio_signal": features["features"], "length": features["features_lens"]})
+	encoded, err := m.enc.Run(map[string]*ort.Value{"audio_signal": features["features"], "length": features["features_lens"]})
 	closeAll(features["features"], features["features_lens"])
 	if err != nil {
 		return nil, fmt.Errorf("encoder: %w", err)
 	}
 	defer closeAll(encoded["outputs"], encoded["encoded_lengths"])
-	frames, shape, err := ort.GetTensorData[float32](encoded["outputs"])
+	frames, shape, err := ort.Data[float32](encoded["outputs"])
 	if err != nil || len(shape) != 3 {
 		return nil, fmt.Errorf("encoder answered a shape of %v: %w", shape, errors.Join(err))
 	}
 	width, count := int(shape[1]), int(shape[2])
-	if lengths, _, err := ort.GetTensorData[int64](encoded["encoded_lengths"]); err == nil && len(lengths) > 0 && int(lengths[0]) < count {
+	if lengths, _, err := ort.Data[int64](encoded["encoded_lengths"]); err == nil && len(lengths) > 0 && int(lengths[0]) < count {
 		count = int(lengths[0])
 	}
 	return m.decode(ctx, frames, width, int(shape[2]), count)
@@ -253,7 +244,7 @@ func (m *Model) decode(ctx context.Context, frames []float32, width, stride, cou
 		for d := range width {
 			frame[d] = frames[d*stride+t]
 		}
-		logits, next1, next2, err := m.step(ctx, frame, last, state1, state2)
+		logits, next1, next2, err := m.step(frame, last, state1, state2)
 		if err != nil {
 			return nil, err
 		}
@@ -280,25 +271,25 @@ func (m *Model) decode(ctx context.Context, frames []float32, width, stride, cou
 	return m.words(tokens, at, count), nil
 }
 
-func (m *Model) step(ctx context.Context, frame []float32, last int32, state1, state2 []float32) (logits, next1, next2 []float32, err error) {
+func (m *Model) step(frame []float32, last int32, state1, state2 []float32) (logits, next1, next2 []float32, err error) {
 	var in [5]*ort.Value
 	defer func() { closeAll(in[:]...) }()
-	if in[0], err = ort.NewTensorValue(m.rt, frame, []int64{1, int64(len(frame)), 1}); err != nil {
+	if in[0], err = ort.Tensor(m.rt, frame, []int64{1, int64(len(frame)), 1}); err != nil {
 		return nil, nil, nil, err
 	}
-	if in[1], err = ort.NewTensorValue(m.rt, []int32{last}, []int64{1, 1}); err != nil {
+	if in[1], err = ort.Tensor(m.rt, []int32{last}, []int64{1, 1}); err != nil {
 		return nil, nil, nil, err
 	}
-	if in[2], err = ort.NewTensorValue(m.rt, []int32{1}, []int64{1}); err != nil {
+	if in[2], err = ort.Tensor(m.rt, []int32{1}, []int64{1}); err != nil {
 		return nil, nil, nil, err
 	}
-	if in[3], err = ort.NewTensorValue(m.rt, state1, []int64{m.stateLayers, 1, m.stateWidth}); err != nil {
+	if in[3], err = ort.Tensor(m.rt, state1, []int64{m.stateLayers, 1, m.stateWidth}); err != nil {
 		return nil, nil, nil, err
 	}
-	if in[4], err = ort.NewTensorValue(m.rt, state2, []int64{m.stateLayers, 1, m.stateWidth}); err != nil {
+	if in[4], err = ort.Tensor(m.rt, state2, []int64{m.stateLayers, 1, m.stateWidth}); err != nil {
 		return nil, nil, nil, err
 	}
-	out, err := m.dec.Run(ctx, map[string]*ort.Value{"encoder_outputs": in[0], "targets": in[1], "target_length": in[2], "input_states_1": in[3], "input_states_2": in[4]})
+	out, err := m.dec.Run(map[string]*ort.Value{"encoder_outputs": in[0], "targets": in[1], "target_length": in[2], "input_states_1": in[3], "input_states_2": in[4]})
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("decoder: %w", err)
 	}
@@ -309,7 +300,7 @@ func (m *Model) step(ctx context.Context, frame []float32, last int32, state1, s
 	}()
 	// A value's data is the runtime's until the value is freed
 	read := func(name string) []float32 {
-		data, _, e := ort.GetTensorData[float32](out[name])
+		data, _, e := ort.Data[float32](out[name])
 		if e != nil {
 			err = errors.Join(err, fmt.Errorf("decoder answered no %s: %w", name, e))
 			return nil

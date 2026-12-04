@@ -34,3 +34,24 @@ jobs:
           version: '1.73.0'
           setup_only: true
       - run: make test
+
+  # Compiles every target a release ships, so one that stops compiling fails here and not at a tag. A release
+  # compiles them itself.
+  cross:
+    if: ${{ !inputs.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: bufbuild/buf-action@v1
+        with:
+          version: '1.73.0'
+          setup_only: true
+      - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        with:
+          version: v2.18.1
+          install-only: true
+      - run: make cross
