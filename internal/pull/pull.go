@@ -151,6 +151,11 @@ func (p *Puller) Pull(ctx context.Context, req *v1.PullRequest) (*v1.Task, error
 			plan = nil
 			notes = append(notes, fmt.Sprintf("%s %s: parts could not be planned, the group lands on its own: %v", model.GetRepo(), g.Name, err))
 		}
+		// A speech checkpoint is loaded from its repository as published, so files at and below it that belong to no
+		// weight group land in its group
+		if beside := p.Inspector.Beside(model, g, own.descriptor); len(beside) > 0 {
+			own.files = append(inspect.GroupArtifacts(g), beside...)
+		}
 	}
 	if plan != nil {
 		for _, pick := range plan.Pulls() {
@@ -388,7 +393,7 @@ func (p *Puller) settle(stored *v1.StoredModel, d *v1.Descriptor, all []*v1.Arti
 	}
 	stored.Runtimes = 0
 	if sd := stored.GetDescriptor_(); sd != nil {
-		stored.Runtimes = p.Inspector.Runtimes.Mask(stored.GetFormatId(), sd.GetKind())
+		stored.Runtimes = p.Inspector.Runtimes.MaskFor(stored.GetFormatId(), sd)
 	}
 	return true
 }
@@ -459,7 +464,7 @@ func (p *Puller) land(ctx context.Context, h *tasks.Handle, l *landing) error {
 	}
 	if l.descriptor != nil {
 		stored.Descriptor_ = l.descriptor
-		stored.Runtimes = p.Inspector.Runtimes.Mask(g.FormatID, l.descriptor.GetKind())
+		stored.Runtimes = p.Inspector.Runtimes.MaskFor(g.FormatID, l.descriptor)
 	} else if l.files == nil {
 		h.Logf("%s %s: descriptor unavailable", model.GetRepo(), g.Name)
 	}

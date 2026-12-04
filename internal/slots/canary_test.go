@@ -151,7 +151,7 @@ func TestBlended(t *testing.T) {
 	}{
 		{"same pool other name", pools.WeightedTarget{Pool: "p", Model: "main"}, pools.WeightedTarget{Pool: "p", Model: "main~3"}, ""},
 		{"other pool same name", pools.WeightedTarget{Pool: "p", Model: "main"}, pools.WeightedTarget{Pool: "q", Model: "main"}, ""},
-		{"same pool same name", pools.WeightedTarget{Pool: "p", Model: "main"}, pools.WeightedTarget{Pool: "p", Model: "main"}, "serves as main in the occupant's pool p"},
+		{"same pool same name", pools.WeightedTarget{Pool: "p", Model: "main"}, pools.WeightedTarget{Pool: "p", Model: "main"}, "uses model name main in the existing model pool p"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -374,7 +374,7 @@ func TestCanaryShiftsInStepsAndPromotes(t *testing.T) {
 			if canary.GetId() == old.GetId() || settled.GetState() != v1.SlotState_SLOT_STATE_READY || settled.GetRequest().GetGroup() != "q8" || settled.GetError() != "" {
 				t.Fatalf("slot %s occupant %s group %s error %q", settled.GetState(), canary.GetId(), settled.GetRequest().GetGroup(), settled.GetError())
 			}
-			wantCondition(t, settled, CondCanary, false, CanaryPromoted, canary.GetName(), fmt.Sprintf("through step %d", len(c.shares)))
+			wantCondition(t, settled, CondCanary, false, CanaryPromoted, canary.GetName(), fmt.Sprintf("passed step %d", len(c.shares)))
 			wantPhases(t, seen, CanaryLaunching, CanaryShifting, CanaryPromoting, CanaryPromoted)
 			wantCondition(t, settled, CondSwapping, false, "Settled")
 			for _, name := range []string{"main", "chat"} {

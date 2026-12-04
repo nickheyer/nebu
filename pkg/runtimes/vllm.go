@@ -1,7 +1,6 @@
 package runtimes
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +22,12 @@ func (VLLM) Description() string {
 }
 func (VLLM) Formats() []string  { return []string{"safetensors"} }
 func (VLLM) Kind() v1.ModelKind { return v1.ModelKind_MODEL_KIND_LANGUAGE }
-func (VLLM) API() v1.ApiFlavor  { return v1.ApiFlavor_API_FLAVOR_OPENAI }
+
+// It serves transcription checkpoints through the same server.
+func (VLLM) Kinds() []v1.ModelKind {
+	return []v1.ModelKind{v1.ModelKind_MODEL_KIND_LANGUAGE, v1.ModelKind_MODEL_KIND_TRANSCRIPTION}
+}
+func (VLLM) API() v1.ApiFlavor { return v1.ApiFlavor_API_FLAVOR_OPENAI }
 func (VLLM) Requirements() []string {
 	return []string{"an NVIDIA or AMD GPU"}
 }
@@ -92,14 +96,14 @@ func (VLLM) Params() []*v1.Param {
 		placeholder("by device memory", intParam("max_num_seqs", "Max sequences", groupContext, "--max-num-seqs", "", "sequences", "requests one scheduler step may run", 1, 0, 1, false)),
 		placeholder("2048", intParam("max_num_batched_tokens", "Max batched tokens", groupContext, "--max-num-batched-tokens", "", "tokens", "tokens one scheduler step may hold, 8192 or 16384 on larger devices", 1, 0, 256, true)),
 		{Name: "enable_prefix_caching", Label: "Prefix caching", Type: v1.ParamType_PARAM_TYPE_STRING, Default: "on", Choices: switchChoices, Group: groupContext, Advanced: true,
-			Description: "reuse cache blocks of a shared prompt prefix, which prefix aware routing counts on"},
+			Description: "Reuse cache blocks for shared prompt prefixes. Required for routing based on prefix reuse."},
 		placeholder("on", switchParam("enable_chunked_prefill", "Chunked prefill", groupContext, "split long prompts into chunks batched with decoding")),
-		placeholder("runtime's choice", switchParam("async_scheduling", "Async scheduling", groupContext, "overlap scheduling with the model's forward pass")),
+		placeholder("Runtime default", switchParam("async_scheduling", "Async scheduling", groupContext, "overlap scheduling with the model's forward pass")),
 		{Name: "gpu_memory_utilization", Label: "GPU memory fraction", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0.05, Max: 1, Step: 0.01, Group: groupMemory, Flag: "--gpu-memory-utilization",
-			Placeholder: "0.92", Description: "share of each device this instance takes for weights, cache, and activations, 1 when it sizes the cache from measured memory"},
+			Placeholder: "0.92", Description: "Fraction of each device reserved for weights, cache and activations. Uses 1 when cache sizing is based on measured memory."},
 		strParam("kv_cache_memory_bytes", "Cache memory", groupMemory, "--kv-cache-memory-bytes", "", "bytes of cache on each device, such as 4GiB, which replaces the memory fraction for the cache", nil, true),
 		{Name: "kv_cache_dtype", Label: "KV cache type", Type: v1.ParamType_PARAM_TYPE_STRING, Default: "auto", Choices: vllmCacheDTypes, Group: groupMemory, Flag: "--kv-cache-dtype",
-			Description: "auto keeps the model's type, fp8 needs CUDA 11.8 or ROCm, the 4 bit types need their kernels"},
+			Description: "auto uses the model type. fp8 requires CUDA 11.8 or ROCm. 4-bit types require compatible kernels."},
 		placeholder("by backend", intParam("block_size", "Cache block size", groupMemory, "--block-size", "", "tokens", "tokens in one cache block", 1, 0, 16, true)),
 		{Name: "cpu_offload_gb", Label: "Weights offloaded to host", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0, Step: 1, Group: groupMemory, Flag: "--cpu-offload-gb", Advanced: true, Unit: "GiB",
 			Placeholder: "0", Description: "weights kept in system memory and streamed each step"},
@@ -109,35 +113,35 @@ func (VLLM) Params() []*v1.Param {
 		placeholder("1", intParam("pipeline_parallel_size", "Pipeline parallel", groupParallel, "--pipeline-parallel-size", "", "stages", "a chain formation sets it per rank", 1, 0, 1, true)),
 		placeholder("1", intParam("data_parallel_size", "Data parallel", groupParallel, "--data-parallel-size", "", "ranks", "ranks each serving its own port on tensor parallel devices of its own, sharing a mixture of experts' experts", 1, 0, 1, true)),
 		boolParam("enable_expert_parallel", "Expert parallel", groupParallel, "--enable-expert-parallel", "shard experts over the tensor parallel devices instead of replicating them"),
-		placeholder("runtime's choice", strParam("distributed_executor_backend", "Executor backend", groupParallel, "--distributed-executor-backend", "", "how workers are spawned, a formation sets mp", []string{"", "mp", "ray", "uni", "external_launcher"}, true)),
+		placeholder("Runtime default", strParam("distributed_executor_backend", "Executor backend", groupParallel, "--distributed-executor-backend", "", "how workers are spawned, a formation sets mp", []string{"", "mp", "ray", "uni", "external_launcher"}, true)),
 		placeholder("auto", strParam("dtype", "Weight type", groupModel, "--dtype", "", "type weights and activations run in, auto takes bfloat16 for bfloat16 models and float16 otherwise", []string{"", "auto", "half", "float16", "bfloat16", "float", "float32"}, false)),
-		placeholder("the checkpoint's", strParam("quantization", "Quantization", groupModel, "--quantization", "", "quantization method of the weights, such as awq, gptq, fp8", nil, true)),
+		placeholder("Model default", strParam("quantization", "Quantization", groupModel, "--quantization", "", "quantization method of the weights, such as awq, gptq, fp8", nil, true)),
 		placeholder("auto", strParam("load_format", "Load format", groupModel, "--load-format", "", "weight file format to load", nil, true)),
 		placeholder("auto", strParam("tokenizer_mode", "Tokenizer mode", groupModel, "--tokenizer-mode", "", "auto, hf, slow, mistral, or custom", nil, true)),
 		placeholder("by architecture", strParam(vllmRunner, "Model runner", groupModel, "--runner", "", "generate, pooling or draft, read back from its log", []string{"", "generate", "pooling", "draft"}, true)),
-		placeholder("by architecture", strParam(vllmConvert, "Model conversion", groupModel, "--convert", "", "none, embed or classify adapts the model to a pooling task, read back from its log", []string{"", "none", "embed", "classify"}, true)),
-		boolParam("trust_remote_code", "Trust remote code", groupModel, "--trust-remote-code", "run the modeling code a checkpoint ships"),
+		placeholder("by architecture", strParam(vllmConvert, "Model conversion", groupModel, "--convert", "", "Conversion mode: none, embed or classify. embed and classify adapt the model for pooling tasks. The selected mode is read from the log.", []string{"", "none", "embed", "classify"}, true)),
+		boolParam("trust_remote_code", "Trust remote code", groupModel, "--trust-remote-code", "Run model code included with the checkpoint"),
 		boolParam("enforce_eager", "Eager execution", groupModel, "--enforce-eager", "run without CUDA graphs, slower decoding and faster starts"),
 		placeholder("0", intParam("seed", "Seed", groupModel, "--seed", "", "", "sampling seed", 0, 0, 1, true)),
 		placeholder("20", intParam("max_logprobs", "Max logprobs", groupModel, "--max-logprobs", "", "", "most log probabilities a request may ask for", 0, 0, 1, true)),
-		strParam("hf_overrides", "Config overrides", groupModel, "--hf-overrides", "", "a JSON object merged over the checkpoint's config", nil, true),
-		strParam("limit_mm_per_prompt", "Media per prompt", groupModel, "--limit-mm-per-prompt", "", "a JSON object of how many items of each modality a prompt may carry, such as {\"image\":4}", nil, true),
+		strParam("hf_overrides", "Config overrides", groupModel, "--hf-overrides", "", "JSON values that override the model configuration", nil, true),
+		strParam("limit_mm_per_prompt", "Media per prompt", groupModel, "--limit-mm-per-prompt", "", "JSON limits for input items per modality, such as {\"image\":4}", nil, true),
 		boolParam("enable_prompt_embeds", "Prompt embeddings", groupModel, "--enable-prompt-embeds", "accept prompts given as embeddings"),
 		boolParam("disable_sliding_window", "Disable sliding window", groupModel, "--disable-sliding-window", "cap the context at the sliding window instead of using it"),
 		boolParam("enable_sleep_mode", "Sleep mode", groupModel, "--enable-sleep-mode", "allow the engine to release device memory while asleep, serving the sleep and wake endpoints"),
 		strParam("compilation_config", "Compilation config", groupModel, "--compilation-config", "", "a compilation level 0 to 3 or a JSON object for torch.compile", nil, true),
-		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--served-model-name", Placeholder: "the launch's name"},
-		placeholder("auto", strParam("generation_config", "Generation config", groupChat, "--generation-config", "", "auto takes the checkpoint's generation config as sampling defaults, vllm takes vLLM's own, or a path to one", nil, true)),
+		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--served-model-name", Placeholder: "Launch name"},
+		placeholder("auto", strParam("generation_config", "Generation config", groupChat, "--generation-config", "", "auto uses the checkpoint generation config. vllm uses vLLM defaults. You can also provide a configuration path.", nil, true)),
 		strParam("override_generation_config", "Generation overrides", groupChat, "--override-generation-config", "", "a JSON object of sampling defaults over the generation config", nil, true),
 		placeholder("reasoning in content", strParam("reasoning_parser", "Reasoning parser", groupChat, "--reasoning-parser", "", "parser that splits reasoning from the answer, such as deepseek_r1 or qwen3", nil, true)),
 		placeholder("by model family", strParam("tool_call_parser", "Tool call parser", groupChat, "", "", "parser for tool calls", nil, true)),
 		boolParam("enable_lora", "LoRA adapters", groupAdapters, "--enable-lora", "accept LoRA adapters named by requests and loaded at runtime"),
-		fileList(strParam("lora_modules", "Adapters at launch", groupAdapters, "", "", "name=path pairs, comma separated, served from the start and turning LoRA on", nil, true), v1.ParamList_PARAM_LIST_NAMED),
+		fileList(strParam("lora_modules", "Adapters at launch", groupAdapters, "", "", "Comma-separated name=path pairs. Loads adapters at startup and enables LoRA.", nil, true), v1.ParamList_PARAM_LIST_NAMED),
 		placeholder("1", intParam("max_loras", "Max adapters per batch", groupAdapters, "--max-loras", "", "adapters", "", 1, 0, 1, true)),
 		placeholder("16", intParam("max_lora_rank", "Max adapter rank", groupAdapters, "--max-lora-rank", "", "", "", 1, 0, 8, true)),
 		placeholder("same as max_loras", intParam("max_cpu_loras", "Adapters held in host memory", groupAdapters, "--max-cpu-loras", "", "adapters", "", 1, 0, 1, true)),
 		strParam("speculative_config", "Speculative config", groupSpeculative, "--speculative-config", "", "a JSON object such as {\"method\":\"ngram\",\"num_speculative_tokens\":4}, methods ngram, suffix, draft_model, eagle, eagle3, dflash, dspark, or an MTP type", nil, true),
-		boolParam("disable_log_stats", "Disable stats", groupDiagnostics, "--disable-log-stats", "stop recording engine statistics, emptying the queue and cache gauges of the metrics endpoint vLLM always serves"),
+		boolParam("disable_log_stats", "Disable stats", groupDiagnostics, "--disable-log-stats", "Disable engine statistics. The metrics endpoint remains available, but its queue and cache gauges have no data."),
 		boolParam("grpc", "gRPC server", groupServing, "", "serve the Rust frontend's gRPC Inference and Control services on the port after the HTTP port"),
 	}
 }
@@ -145,7 +149,7 @@ func (VLLM) Params() []*v1.Param {
 func (r VLLM) Launch(in Launch) (*Command, error) {
 	dir := in.Artifacts["weights_dir"]
 	if dir == "" {
-		return nil, fmt.Errorf("%w: the stored group has no directory", ErrParam)
+		dir = in.Model.GetPath()
 	}
 	p := in.Params.Clone()
 	if p.Str("served_model_name") == "" {
@@ -171,10 +175,7 @@ func (r VLLM) Launch(in Launch) (*Command, error) {
 	if ranks > 1 && !experts {
 		delete(p, "data_parallel_size")
 	}
-	modules, err := loraPairs("lora_modules", p.Str("lora_modules"))
-	if err != nil {
-		return nil, err
-	}
+	modules := loraPairs(p.Str("lora_modules"))
 	if len(modules) > 0 {
 		p["enable_lora"] = true
 	}
@@ -211,7 +212,7 @@ func (r VLLM) Launch(in Launch) (*Command, error) {
 	if p.Bool("grpc") {
 		flag := in.InstallRecord.GetFacts()[factGRPCPort]
 		if flag == "" {
-			return nil, fmt.Errorf("%w: grpc serves through the Rust frontend's --grpc-port, which this vLLM install's serve help does not list, so upgrade vLLM or turn grpc off", ErrParam)
+			flag = "--grpc-port"
 		}
 		grpc := strconv.Itoa(port + 1)
 		flags = append(flags, flag, grpc)
@@ -223,20 +224,19 @@ func (r VLLM) Launch(in Launch) (*Command, error) {
 }
 
 // Splits comma separated name=path pairs, each pair one argument
-func loraPairs(param, value string) ([]string, error) {
+func loraPairs(value string) []string {
 	var out []string
 	for _, pair := range strings.Split(value, ",") {
 		pair = strings.TrimSpace(pair)
 		if pair == "" {
 			continue
 		}
-		name, path, ok := strings.Cut(pair, "=")
-		if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(path) == "" {
-			return nil, fmt.Errorf("%w: %s takes name=path pairs, got %q", ErrParam, param, pair)
+		if name, path, ok := strings.Cut(pair, "="); ok {
+			pair = strings.TrimSpace(name) + "=" + strings.TrimSpace(path)
 		}
-		out = append(out, strings.TrimSpace(name)+"="+strings.TrimSpace(path))
+		out = append(out, pair)
 	}
-	return out, nil
+	return out
 }
 
 func (VLLM) Prepares(string) bool             { return false }

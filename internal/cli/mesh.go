@@ -19,29 +19,29 @@ func meshCommands() command {
 	return command{name: "mesh", summary: "nodes on one network pooling their devices", run: runMeshStatus, sub: []command{
 		{name: "init", summary: "make a mesh on this node", run: runMeshInit},
 		{name: "token", summary: "print a join token", run: runMeshToken},
-		{name: "join", summary: "join the mesh a token names", run: runMeshJoin},
-		{name: "leave", summary: "leave the mesh, its formations stopped and forgotten", run: runMeshLeave},
-		{name: "forget", summary: "revoke a member's certificate, every member refusing it from then on", run: runMeshForget},
+		{name: "join", summary: "join a mesh using a token", run: runMeshJoin},
+		{name: "leave", summary: "leave the mesh and stop and remove its formations", run: runMeshLeave},
+		{name: "forget", summary: "revoke a member certificate to block its access across the mesh", run: runMeshForget},
 		{name: "hand-off-issuer", summary: "hand the issuer role and certificate authority key to another member", run: runMeshHandOffIssuer},
-		{name: "reset", summary: "leave any mesh and clear every trace of it, formations included", run: runMeshReset},
+		{name: "reset", summary: "leave the mesh and remove all mesh data, including formations", run: runMeshReset},
 		{name: "status", summary: "nodes, links, and formations", run: runMeshStatus},
-		{name: "nearby", summary: "nodes and meshes heard on the network, and admissions under way", run: runMeshNearby},
-		{name: "invite", summary: "invite a node heard on the network, or one at an address", run: runMeshInvite},
-		{name: "ask", summary: "ask to join a mesh heard on the network, or accept its invitation", run: runMeshAsk},
+		{name: "nearby", summary: "discovered nodes and meshes, with pending join requests and invitations", run: runMeshNearby},
+		{name: "invite", summary: "invite a discovered node or a node at a specific address", run: runMeshInvite},
+		{name: "ask", summary: "request to join a discovered mesh or accept an invitation", run: runMeshAsk},
 		{name: "admit", summary: "admit a node that asked to join", run: runMeshAdmit},
 		{name: "refuse", summary: "deny a node that asked, or decline an invitation", run: runMeshRefuse},
 		{name: "dismiss", summary: "clear a settled admission", run: runMeshDismiss},
 		{name: "nodes", summary: "list members", run: runMeshNodes},
 		{name: "links", summary: "measured links, measuring them again with --probe", run: runMeshLinks},
 		{name: "rotate", summary: "make a new certificate authority and reissue every reachable member's certificate", run: runMeshRotate},
-		{name: "export-token", summary: "print a token a node of another mesh imports this node's exported pools with", run: runMeshExportToken},
-		{name: "import", summary: "import the exported pools of the node of another mesh a token names", run: runMeshImport},
+		{name: "export-token", summary: "create a token that lets another mesh import the pools exported by this node", run: runMeshExportToken},
+		{name: "import", summary: "use a token to import exported pools from a node in another mesh", run: runMeshImport},
 		{name: "unimport", summary: "end a cross mesh export or import with a node", run: runMeshUnimport},
-		{name: "federations", summary: "nodes of other meshes exported to or imported from", run: runMeshFederations},
-		{name: "profile", summary: "declared device numbers the planner starts from", run: runMeshProfiles, sub: []command{
+		{name: "federations", summary: "list nodes in other meshes that exchange pools with this node", run: runMeshFederations},
+		{name: "profile", summary: "device performance estimates used by the planner", run: runMeshProfiles, sub: []command{
 			{name: "list", summary: "list device profiles", run: runMeshProfiles},
-			{name: "set", summary: "set numbers for devices matching a pattern", run: runMeshProfileSet},
-			{name: "delete", summary: "remove numbers set for a pattern", run: runMeshProfileDelete},
+			{name: "set", summary: "set performance estimates for devices matching a pattern", run: runMeshProfileSet},
+			{name: "delete", summary: "remove custom performance estimates for a device pattern", run: runMeshProfileDelete},
 		}},
 	}}
 }
@@ -69,7 +69,7 @@ func runMeshInit(ctx context.Context, e *env, args []string) error {
 	return e.print(resp.Msg, func(w io.Writer) {
 		m := resp.Msg.GetMesh()
 		fmt.Fprintf(w, "mesh %s %s at %s, certificate authority sha256 %s\n", m.GetName(), m.GetId(), m.GetAddress(), m.GetCaFingerprint())
-		fmt.Fprintf(w, "other nodes ask to join from their Mesh page or with nebu mesh ask; on a network that passes no beacons, this join token joins one:\n%s\n", resp.Msg.GetToken())
+		fmt.Fprintf(w, "Other nodes can request to join from their Mesh page or with nebu mesh ask. If beacons cannot reach this network, use this join token:\n%s\n", resp.Msg.GetToken())
 	})
 }
 
@@ -203,7 +203,7 @@ func renderStatus(w io.Writer, st *v1.MeshStatus) {
 		fmt.Fprintf(w, "this node is %s %s, in no mesh, reached at %s\n", st.GetNodeName(), st.GetNodeId()[:min(12, len(st.GetNodeId()))], orDash(st.GetAddress()))
 	}
 	if !st.GetAnnounce() {
-		fmt.Fprintln(w, "beacons are off (mesh.announce), so nothing is heard; invite and ask by address")
+		fmt.Fprintln(w, "Beacons are disabled (mesh.announce). Use invite or ask with an address.")
 	}
 	section(w, "meshes heard")
 	var rows [][]string
@@ -281,7 +281,7 @@ func runMeshInvite(ctx context.Context, e *env, args []string) error {
 	}
 	return e.print(resp.Msg, func(w io.Writer) {
 		a := resp.Msg.GetAdmission()
-		fmt.Fprintf(w, "invited %s to %s; its Mesh page decides, and it joins on accepting\n", describeNode(a.GetNode()), a.GetMeshName())
+		fmt.Fprintf(w, "Invited %s to %s. Accept the invitation on that node's Mesh page to join.\n", describeNode(a.GetNode()), a.GetMeshName())
 	})
 }
 
@@ -316,7 +316,7 @@ func runMeshAsk(ctx context.Context, e *env, args []string) error {
 	}
 	return e.print(resp.Msg, func(w io.Writer) {
 		a := resp.Msg.GetAdmission()
-		fmt.Fprintf(w, "asked %s to join %s: %s; any member's Mesh page admits, and this node joins on its own\n", describeNode(a.GetNode()), a.GetMeshName(), text.Enum(a.GetState()))
+		fmt.Fprintf(w, "Asked %s to join %s: %s. Approve the request on any member's Mesh page. This node will then join automatically.\n", describeNode(a.GetNode()), a.GetMeshName(), text.Enum(a.GetState()))
 	})
 }
 
@@ -373,7 +373,7 @@ func runMeshStatus(ctx context.Context, e *env, args []string) error {
 	return e.print(resp.Msg, func(w io.Writer) {
 		m := resp.Msg.GetMesh()
 		if m == nil {
-			fmt.Fprintln(w, "this node belongs to no mesh. nebu mesh nearby lists the meshes heard on the network, nebu mesh ask joins one, nebu mesh init makes one")
+			fmt.Fprintln(w, "This node is not in a mesh. Use nebu mesh nearby to discover meshes, nebu mesh ask to request to join, or nebu mesh init to create one.")
 			return
 		}
 		fmt.Fprintf(w, "mesh %s %s: %d members, issuer %s, announce %s, exposure %s, this node at %s\n", m.GetName(), m.GetId(), m.GetMembers(), nodeName(resp.Msg.GetNodes(), m.GetIssuer()), yes(m.GetAnnounce()), m.GetExposure(), orDash(m.GetAddress()))
@@ -455,7 +455,7 @@ func linksTable(w io.Writer, links []*v1.Link, nodes []*v1.Node) {
 	for _, l := range links {
 		detail := l.GetDetail()
 		if l.GetBandwidthHeld() {
-			detail = "bandwidth held; " + detail
+			detail = "Previous bandwidth measurement retained. " + detail
 		}
 		iface := orDash(l.GetInterface())
 		if l.GetInterfaceBitsPerSecond() > 0 {
@@ -900,7 +900,7 @@ func runMeshExportToken(ctx context.Context, e *env, args []string) error {
 	}
 	return e.print(resp.Msg, func(w io.Writer) {
 		fmt.Fprintln(w, resp.Msg.GetToken())
-		fmt.Fprintf(w, "expires %s; a node of another mesh runs nebu mesh import with it\n", when(resp.Msg.GetExpiresAt(), time.RFC3339))
+		fmt.Fprintf(w, "Expires %s. Use this token with nebu mesh import on a node in another mesh.\n", when(resp.Msg.GetExpiresAt(), time.RFC3339))
 	})
 }
 
@@ -953,7 +953,7 @@ func runMeshFederations(ctx context.Context, e *env, args []string) error {
 			rows = append(rows, []string{role, n.GetName(), shortID(n.GetId()), f.GetMeshName(), f.GetAddress(), strings.ToLower(strings.TrimPrefix(n.GetState().String(), "NODE_STATE_")), strconv.Itoa(len(n.GetPools()))})
 		}
 		if len(rows) == 0 {
-			fmt.Fprintln(w, "no node of another mesh is exported to or imported from; nebu mesh export-token mints a token another mesh imports with")
+			fmt.Fprintln(w, "No pools are exchanged with other meshes. Use nebu mesh export-token to let another mesh import pools from this node.")
 			return
 		}
 		table(w, []string{"ROLE", "NAME", "ID", "MESH", "ADDRESS", "STATE", "POOLS"}, rows)

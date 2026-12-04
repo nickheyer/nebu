@@ -11,12 +11,11 @@
 	import Picker from '#lib/ui/fields/Picker.svelte';
 	import Resting from '#lib/ui/fields/Resting.svelte';
 	import Segmented from '#lib/ui/fields/Segmented.svelte';
-	import Select from '#lib/ui/fields/Select.svelte';
 	import Slider from '#lib/ui/fields/Slider.svelte';
 	import Switch from '#lib/ui/fields/Switch.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 	import type { Named } from '#lib/ui/fields/scale.js';
-	import type { PickerPage } from '#lib/ui/fields/types.js';
+	import type { Option, PickerPage } from '#lib/ui/fields/types.js';
 	import { modelPhrase, partLabel, sliderSpan, storeRef } from '#lib/pages/serve/serve.js';
 
 	// One runtime parameter as the control its type asks for, empty while unset with what it rests on written under it
@@ -27,7 +26,7 @@
 	// Why the param takes no value under the current settings, as the runtime deciding it itself, empty while it takes one
 	const locked = $derived(state?.locked ?? '');
 	const fixed = $derived(locked !== '');
-	const info = $derived([p.description, p.rule ? `Unset takes ${p.rule}` : '', locked ? capitalize(locked) : ''].filter(Boolean).join('\n') || undefined);
+	const info = $derived([p.description, p.rule ? `Default: ${p.rule}` : '', locked ? capitalize(locked) : ''].filter(Boolean).join('\n') || undefined);
 	// What the runtime holds by itself, and what the param rests on once a plan has worked a value out
 	const own = $derived(p.default || p.placeholder || undefined);
 	const planned = $derived(supplied && supplied !== 'auto' ? supplied : undefined);
@@ -42,7 +41,9 @@
 	const number = $derived(current !== '' && Number.isFinite(Number(current)) ? Number(current) : undefined);
 
 	// A param of on, off and auto alone, a switch once it rests on on or off and three buttons while it rests on neither
-	const states = $derived(p.choices.filter((c) => c !== ''));
+	// The values the install offers stand over the param's own
+	const choices = $derived(state?.choices.length ? state.choices : p.choices);
+	const states = $derived(choices.filter((c) => c !== ''));
 	const toggles = $derived(p.type === ParamType.BOOL || (states.length > 0 && states.every((c) => c === 'on' || c === 'off' || c === 'auto')));
 	const yes = $derived(p.type === ParamType.BOOL ? 'true' : 'on');
 	const no = $derived(p.type === ParamType.BOOL ? 'false' : 'off');
@@ -74,8 +75,18 @@
 	async function fetchNamed(query: string, cursor: string, limit: number, signal: AbortSignal): Promise<PickerPage<string>> {
 		const res = await rpc.store.listModels({ query, cursor, limit, sort: ModelSort.LAST_USED }, { signal });
 		const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-		const own = cursor ? [] : p.choices.filter((c) => c !== '' && words.every((w) => c.toLowerCase().includes(w))).map((c) => ({ value: c, label: c }));
+		const own = cursor ? [] : states.filter((c) => words.every((w) => c.toLowerCase().includes(w))).map((c) => ({ value: c, label: c }));
 		return { items: [...own, ...res.models.map((m) => ({ value: m.group, label: m.group, description: m.repo }))], next: res.nextCursor };
+	}
+
+	// The param's choices holding the typed words, and the typed words themselves where they are none of the choices
+	async function fetchChoices(query: string, cursor: string): Promise<PickerPage<string>> {
+		if (cursor) return { items: [], next: '' };
+		const typed = query.trim();
+		const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
+		const items: Option<string>[] = states.filter((c) => words.every((w) => c.toLowerCase().includes(w))).map((c) => ({ value: c, label: c }));
+		if (typed && !states.includes(typed)) items.unshift({ value: typed, label: typed, description: 'as typed' });
+		return { items, next: '' };
 	}
 
 	function put(name: string, v: string | number | undefined) {
@@ -110,8 +121,8 @@
 		<Switch checked={(current === '' ? restsOn : current) === yes} {label} {info} stacked disabled={fixed} onchange={(on) => state_(on ? yes : no)} />
 	{:else if toggles}
 		<Segmented value={current === '' && restsOn !== undefined && states.includes(restsOn) ? restsOn : current} options={ways} {label} {info} disabled={fixed} onchange={state_} />
-	{:else if p.choices.length}
-		<Select value={current || undefined} options={states.map((c) => ({ value: c, label: c }))} {label} {info} clearable disabled={fixed} onchange={set} />
+	{:else if states.length}
+		<Picker value={current || undefined} fetch={fetchChoices} {label} {info} current={current || undefined} clearable disabled={fixed} onchange={set} />
 	{:else if p.type === ParamType.PATH}
 		<Path value={current} {label} {info} filter={p.directory ? 'directories' : 'any'} onchange={set} />
 	{:else if span}

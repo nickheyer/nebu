@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -120,9 +121,16 @@ func (f *fakeVoices) TranscribeSample(_ context.Context, req *connect.Request[v1
 
 func (f *fakeVoices) ListSpeechRoutes(context.Context, *connect.Request[v1.ListSpeechRoutesRequest]) (*connect.Response[v1.ListSpeechRoutesResponse], error) {
 	return connect.NewResponse(&v1.ListSpeechRoutesResponse{
-		Speech: []*v1.SpeechRoute{{Name: "tts", Family: &v1.SpeechFamily{Id: "omnivoice", Name: "OmniVoice", Clones: true, Designs: true,
-			Attributes: []*v1.VoiceAttribute{{Id: "pitch", Label: "Pitch", Choices: []string{"low pitch", "high pitch"}}}, Sounds: []string{"[laughter]"}}}},
-		Transcription: []string{"stt"}, DefaultSpeech: "tts", DefaultTranscription: "stt", DefaultVoice: "nick",
+		Speech: []*v1.SpeechRoute{{Name: "tts", Runtime: "vllm-omni", Reference: true, Instructions: true, Languages: []string{"en", "zh"},
+			Params: []*v1.Param{
+				{Name: "num_inference_steps", Label: "Steps", Type: v1.ParamType_PARAM_TYPE_INT, Default: "32", Min: 1, Max: 64, Description: "Fewer are faster"},
+				{Name: "emotion", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: []string{"calm", "happy"}},
+				{Name: "top_k", Type: v1.ParamType_PARAM_TYPE_INT, Min: 1, Max: 100, Unit: "tokens", Names: []*v1.ParamName{{Value: "-1", Label: "No limit"}}},
+			},
+			Voices: []*v1.ModelVoice{{Name: "Vivian", Label: "Vivian", Language: "zh", Gender: "female"}, {Name: "ryan", Label: "Ryan", Language: "en", Gender: "male", Description: "Steady"}}},
+			{Name: "cloud", DefaultVoice: "alloy", AnyVoice: true, Voices: []*v1.ModelVoice{{Name: "alloy", Label: "alloy"}}}},
+		DefaultSpeech: "tts", DefaultTranscription: "stt", DefaultVoice: "nick",
+		Transcribers: []*v1.TranscriptionRoute{{Name: "stt", Native: true, Runtime: "vllm", Languages: []string{"en", "de"}, Translates: true, Timestamps: true}, {Name: "ears", Runtime: "llamacpp"}},
 	}), nil
 }
 
@@ -152,6 +160,11 @@ func (f *fakeVoices) mount(mux *http.ServeMux) {
 		f.mu.Lock()
 		f.heard = append(f.heard, head.Filename+" by "+r.FormValue("model")+" in "+r.FormValue("language"))
 		f.mu.Unlock()
+		// Any form but JSON is answered as itself
+		if form := r.FormValue("response_format"); form != "json" {
+			io.WriteString(w, "the words as "+form+", hinted "+r.FormValue("prompt")+"\n")
+			return
+		}
 		json.NewEncoder(w).Encode(map[string]string{"text": " the words that were said "})
 	})
 	mux.HandleFunc("GET /v1/realtime", func(w http.ResponseWriter, r *http.Request) {
@@ -267,7 +280,29 @@ func TestVoicesCommands(t *testing.T) {
 		t.Fatalf("update with a recording sent %v", got.GetVoice())
 	}
 
-	contains(t, d.run(t, "voices", "routes"), "tts", "OmniVoice", "a recording to clone, a design in words", "default", "tts design, pitch: low pitch, high pitch", "[laughter]", "transcribes: stt (default stt)", "default voice: nick")
+	// A voice's settings are shown with what its route says of them
+	d.run(t, "voices", "preset", "tuned", "ryan", "--model", "tts", "--language", "en", "--param", "top_k=-1", "--param", "num_inference_steps=8", "--param", "warmth=3")
+	sameMessage(t, "preset with settings", d.voices.creates[3], &v1.CreateVoiceRequest{Voice: &v1.Voice{Name: "tuned", Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "ryan", Model: "tts", Language: "en", Params: map[string]string{"top_k": "-1", "num_inference_steps": "8", "warmth": "3"}}})
+	shown := d.run(t, "voices", "show", "tuned")
+	for _, want := range []string{`setting num_inference_steps\s+8\n`, `setting top_k\s+-1 \(no limit\)`, `setting warmth\s+3\n`} {
+		if !regexp.MustCompile(want).MatchString(shown) {
+			t.Errorf("voices show lacks %s:\n%s", want, shown)
+		}
+	}
+
+	// Each route lists its voices and the settings it takes
+	routes := d.run(t, "voices", "routes")
+	contains(t, routes, "tts (default)", "vllm-omni", "cloned, designed, preset", "en, zh", "cloud", "default voice: nick")
+	for _, want := range []string{
+		`Vivian\s+zh\s+female`, `ryan\s+en\s+male\s+Steady`,
+		`num_inference_steps\s+int\s+32\s+Fewer are faster`, `emotion\s+string\s+calm,happy`,
+		`default voice\s+alloy`,
+		`stt\s+transcription model\s+vllm\s+en, de\s+timestamps, translates\s+default`, `ears\s+audio chat model\s+llamacpp\s+any\s+-`,
+	} {
+		if !regexp.MustCompile(want).MatchString(routes) {
+			t.Errorf("voices routes lacks %s:\n%s", want, routes)
+		}
+	}
 	contains(t, d.run(t, "voices", "remove", "viv"), "removed viv")
 
 	for _, bad := range [][]string{
@@ -331,11 +366,14 @@ func TestSpeakAndTranscribe(t *testing.T) {
 	if got := d.voices.spoken[2]; got["response_format"] != "pcm" {
 		t.Fatalf("played from %v", got)
 	}
+	// A file is asked for in the format its name ends in, whatever that is: the route says whether it makes it
+	d.run(t, "speak", "Hi.", "-o", filepath.Join(dir, "out.aac"))
+	if got := d.voices.spoken[len(d.voices.spoken)-1]; got["response_format"] != "aac" {
+		t.Fatalf("a file of another ending asked as %v", got)
+	}
 	for _, bad := range [][]string{
-		{"speak", "Hi.", "-o", filepath.Join(dir, "out.txt")},
 		{"speak", "Hi.", "--format", "mp3"},
 		{"speak", "Hi.", "--model", "broken", "-o", file},
-		{"speak", " "},
 	} {
 		if _, errOut, code := runCLI(t, t.TempDir(), "", d.url, bad...); code == 0 {
 			t.Errorf("nebu %s succeeded: %s", strings.Join(bad, " "), errOut)
@@ -346,7 +384,7 @@ func TestSpeakAndTranscribe(t *testing.T) {
 	}
 	// Nothing to play with says what would
 	t.Setenv("PATH", t.TempDir())
-	if _, errOut, code := runCLI(t, t.TempDir(), "", d.url, "speak", "Hi."); code == 0 || !strings.Contains(errOut, "nothing here plays audio") {
+	if _, errOut, code := runCLI(t, t.TempDir(), "", d.url, "speak", "Hi."); code == 0 || !strings.Contains(errOut, "no audio player is available") {
 		t.Fatalf("with no player: %d %q", code, errOut)
 	}
 
@@ -359,6 +397,28 @@ func TestSpeakAndTranscribe(t *testing.T) {
 		t.Fatalf("sent as %q", d.voices.heard[0])
 	}
 	contains(t, d.run(t, "--json", "transcribe", recording, "--model", "other"), `"model": "other"`, `"text": "the words that were said"`)
+	// Subtitles and timed segments print as the route answered them
+	if out := d.run(t, "transcribe", recording, "--format", "srt", "--prompt", "Kenobi"); out != "the words as srt, hinted Kenobi\n" {
+		t.Fatalf("subtitles came as %q", out)
+	}
+	if out := d.run(t, "transcribe", recording, "--format", "text"); out != "the words that were said\n" {
+		t.Fatalf("text came as %q", out)
+	}
+	// A form the command does not know is the route's to answer
+	if out := d.run(t, "transcribe", recording, "--format", "docx"); out != "the words as docx, hinted \n" {
+		t.Fatalf("another form came as %q", out)
+	}
+
+	// A request carries settings of its own, each a number or a switch where it reads as one, with a language and a style
+	d.run(t, "speak", "Hi.", "--param", "num_inference_steps=8", "--param", "emotion=calm", "--param", "denoise=false", "--language", "de", "--instructions", "whisper", "-o", file)
+	last := d.voices.spoken[len(d.voices.spoken)-1]
+	extra, _ := last["extra_params"].(map[string]any)
+	if extra["num_inference_steps"] != 8.0 || extra["emotion"] != "calm" || extra["denoise"] != false || last["language"] != "de" || last["instructions"] != "whisper" {
+		t.Fatalf("spoken with %v", last)
+	}
+	if _, errOut, code := runCLI(t, t.TempDir(), "", d.url, "speak", "Hi.", "--param", "steps", "-o", file); code == 0 || !strings.Contains(errOut, `--param "steps" is not name=value`) {
+		t.Fatalf("a setting with no value: %d %q", code, errOut)
+	}
 }
 
 func TestTalk(t *testing.T) {

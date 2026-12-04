@@ -4,7 +4,7 @@
 	import { enumLabel } from '#lib/format.js';
 	import { InstanceState, InstanceStateSchema, type Instance } from '#lib/proto/nebu/v1/instance_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
-	import { followTask } from '#lib/state/tasks.svelte.js';
+
 	import Confirm from '#lib/ui/Confirm.svelte';
 	import ListRow from '#lib/ui/ListRow.svelte';
 	import type { MenuItem } from '#lib/ui/Menu.svelte';
@@ -29,8 +29,8 @@
 	async function start() {
 		starting = true;
 		try {
-			const res = await rpc.instances.startInstance({ id: instance.id });
-			followTask(res.task, `Start ${instance.name}`);
+			await rpc.instances.startInstance({ id: instance.id });
+			toast.success(`Starting ${instance.name}`);
 		} catch (err) {
 			toast.error('Start failed', reason(err));
 		} finally {

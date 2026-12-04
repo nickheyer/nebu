@@ -52,10 +52,13 @@ enum ModelKind {
   MODEL_KIND_LANGUAGE = 1;
   // A diffusion model that generates images or video
   MODEL_KIND_DIFFUSION = 2;
-  // A part another model loads and no runtime serves alone, such as a diffusion model's autoencoder or a speech model's codec
+  // Model component loaded by another model, such as an autoencoder or speech codec. Cannot be served on its
+  // own.
   MODEL_KIND_COMPONENT = 3;
-  // A model that answers in audio: speech synthesis, and omni models that talk
+  // Model that generates audio, including speech synthesis and multimodal speech models.
   MODEL_KIND_SPEECH = 4;
+  // Model that transcribes audio to text.
+  MODEL_KIND_TRANSCRIPTION = 5;
 }
 
 // One file belonging to a model
@@ -96,6 +99,9 @@ message Model {
   repeated Tree trees = 7;
   // Directories the source could not list, one line each.
   repeated string warnings = 8;
+  // Task and tags assigned to the repository by its source.
+  string task = 9;
+  repeated string tags = 10;
 }
 
 // One tensor as read from a header
@@ -151,6 +157,8 @@ message Descriptor {
   ModelKind kind = 12;
   // Diffusion outputs: image, video, or both. Empty for other model kinds.
   repeated string generates = 13;
+  // Every kind the model is when it is more than one, kind first: a speech model that also transcribes names both.
+  repeated ModelKind kinds = 14;
 }
 
 // Supported weight format and display metadata.

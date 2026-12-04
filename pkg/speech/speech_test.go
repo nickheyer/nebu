@@ -4,7 +4,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
+
+func TestMetadataKeepsModelLanguageNames(t *testing.T) {
+	meta := Metadata(map[string]string{"model_type": "qwen3_tts", "talker_config.codec_language_id.english": "2050", "talker_config.codec_language_id.french": "2061"})
+	if !slices.Equal(LanguagesOf(meta), []string{"english", "french"}) {
+		t.Fatalf("language metadata: %v", meta)
+	}
+}
 
 func TestSplit(t *testing.T) {
 	long := strings.Repeat("word ", 70)
@@ -221,6 +230,19 @@ func TestCleaner(t *testing.T) {
 		}
 	}
 
+	// Reasoning that opens and closes on one line holds sentences of its own, and none of them is a place to cut:
+	// the words after such a cut would have lost the tag that hides them
+	oneLine := "Right. <think>The user wants a greeting. Keep it short. It costs $$5. Fine.</think>Hello there, friend. With math $$a. b$$ too. And <THINK>more. of it.</Think> done. "
+	for size := 1; size <= len(oneLine); size++ {
+		var pieces []string
+		for at := 0; at < len(oneLine); at += size {
+			pieces = append(pieces, oneLine[at:min(at+size, len(oneLine))])
+		}
+		if got, _ := clean(pieces...); got != "Right. Hello there, friend. With math too. And done. " {
+			t.Fatalf("in pieces of %d: %q", size, got)
+		}
+	}
+
 	// Nothing of a block is said while it may still be code or reasoning
 	var c Cleaner
 	for _, piece := range []string{"Sure. ", "<think>", "secret. words. ", "more. "} {
@@ -280,20 +302,46 @@ func TestCleanerIntoSplitter(t *testing.T) {
 	}
 }
 
-func TestNamed(t *testing.T) {
-	for name, want := range map[string]string{
-		"k2-fsa/OmniVoice":                  "omnivoice",
-		"huggingface/k2-fsa/OmniVoice/main": "omnivoice",
-		"omni_voice-v2":                     "omnivoice",
-		"Qwen/Qwen3-TTS-12Hz-1.7B-Base":     "qwen3_tts",
-		"ResembleAI/chatterbox":             "chatterbox",
-		"FunAudioLLM/CosyVoice3-0.5B":       "cosyvoice3",
-		"kokoro":                            "",
-		"meta-llama/Llama-3.3-70B":          "",
-		"":                                  "",
-	} {
-		if got := Named(name); got != want {
-			t.Errorf("%q is named for %q, want %q", name, got, want)
-		}
+// A config that only listens is a transcription model's and never a speech one's, and one that answers in audio
+// is not said to transcribe
+func TestHearingIsNotSpeaking(t *testing.T) {
+	listens := map[string]string{"model_type": "whisper", "architectures": "WhisperForConditionalGeneration"}
+	if _, speaks := Detect(listens); speaks || !Hears(listens) || Metadata(listens)[KeyHears] == "" || FamilyOf(Metadata(listens)) != "" {
+		t.Fatalf("a listener's metadata %v", Metadata(listens))
+	}
+	speaks := map[string]string{"model_type": "example_tts", "num_audio_codebook": "8"}
+	if Hears(speaks) || Metadata(speaks)[KeyHears] != "" || FamilyOf(Metadata(speaks)) == "" {
+		t.Fatalf("a speaker's metadata %v", Metadata(speaks))
+	}
+	if codec := map[string]string{"model_type": "whisper_tokenizer", "sample_rate": "16000"}; Hears(codec) || Metadata(codec) != nil {
+		t.Fatalf("a codec's metadata %v", Metadata(codec))
+	}
+}
+
+// What a repository's listing files as transcribing is a transcription model, a speech model filed so is both, a
+// part is neither, and a rebuild from the files alone keeps what the listing said
+func TestFiledHearing(t *testing.T) {
+	speaks, hears := v1.ModelKind_MODEL_KIND_SPEECH, v1.ModelKind_MODEL_KIND_TRANSCRIPTION
+	language := &v1.Descriptor{Kind: v1.ModelKind_MODEL_KIND_LANGUAGE}
+	filed := AsHearing(language)
+	if filed.GetKind() != hears || len(filed.GetKinds()) != 0 || language.GetKind() != v1.ModelKind_MODEL_KIND_LANGUAGE || !slices.Equal(Kinds(filed), []v1.ModelKind{hears}) {
+		t.Fatalf("filed %v from %v", filed, language)
+	}
+	if both := AsHearing(&v1.Descriptor{Kind: speaks}); both.GetKind() != speaks || !slices.Equal(Kinds(both), []v1.ModelKind{speaks, hears}) || AsHearing(both) != both {
+		t.Fatalf("a speech model filed as transcribing: %v", both)
+	}
+	if part := (&v1.Descriptor{Kind: v1.ModelKind_MODEL_KIND_COMPONENT}); AsHearing(part) != part {
+		t.Fatal("a component was made a transcription model")
+	}
+	if kept := Kept(&v1.Descriptor{Kind: v1.ModelKind_MODEL_KIND_LANGUAGE}, filed); kept.GetKind() != hears {
+		t.Fatalf("rebuilt %v", kept)
+	}
+	// A speech checkpoint its repository made of weights that transcribe by their own config goes on transcribing
+	if made := AsFiled(&v1.Descriptor{Kind: hears, Metadata: map[string]string{KeyHears: "true"}}); !slices.Equal(Kinds(made), []v1.ModelKind{speaks, hears}) {
+		t.Fatalf("filed as speech: %v", made)
+	}
+	// A part of a checkpoint is a component alone
+	if part := AsPart(AsHearing(&v1.Descriptor{Kind: speaks}), "default"); !slices.Equal(Kinds(part), []v1.ModelKind{v1.ModelKind_MODEL_KIND_COMPONENT}) {
+		t.Fatalf("part %v", part)
 	}
 }

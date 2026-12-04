@@ -78,12 +78,12 @@ func TestReferencesGoWhereTheModelTakesThem(t *testing.T) {
 		"first and last frame":      {takes: map[string]bool{"init_image": true, "end_image": true}, video: true, refs: []reference{pic, pic}, init: p, end: p},
 		"one frame too many":        {takes: map[string]bool{"init_image": true, "end_image": true}, video: true, refs: []reference{pic, pic, pic}, refuse: "a first frame and a last one"},
 		"first frame then the rest": {takes: map[string]bool{"init_image": true, "ref_images": true}, video: true, refs: []reference{pic, pic, pic}, init: p, images: 2},
-		"a prompt alone":            {takes: map[string]bool{"init_image": false, "ref_images": false}, video: true, refs: []reference{pic}, refuse: "from a prompt alone"},
-		"no video taken":            {takes: map[string]bool{"init_image": true, "ref_videos": false}, video: true, refs: []reference{{kind: kindVideo}}, refuse: "takes no video"},
-		"no audio taken":            {takes: map[string]bool{"init_image": true, "ref_audios": false}, video: true, refs: []reference{{kind: kindAudio}}, refuse: "takes no audio"},
+		"a prompt alone":            {takes: map[string]bool{"init_image": false, "ref_images": false}, video: true, refs: []reference{pic}, refuse: "supports only text prompts"},
+		"no video taken":            {takes: map[string]bool{"init_image": true, "ref_videos": false}, video: true, refs: []reference{{kind: kindVideo}}, refuse: "does not support video input"},
+		"no audio taken":            {takes: map[string]bool{"init_image": true, "ref_audios": false}, video: true, refs: []reference{{kind: kindAudio}}, refuse: "does not support audio input"},
 		"an image edit":             {takes: map[string]bool{"init_image": true, "ref_images": true}, refs: []reference{pic, pic}, images: 2},
 		"an image from an image":    {takes: map[string]bool{"init_image": true, "ref_images": false}, refs: []reference{pic}, init: p},
-		"a video for an image":      {takes: map[string]bool{"init_image": true}, refs: []reference{{kind: kindVideo}}, refuse: "takes no video"},
+		"a video for an image":      {takes: map[string]bool{"init_image": true}, refs: []reference{{kind: kindVideo}}, refuse: "does not support video input"},
 		"a runtime that says none":  {video: true, refs: []reference{pic, pic, {kind: kindVideo, data: []byte("v")}, {kind: kindAudio, data: []byte("a")}}, init: p, images: 1, videos: 1, audios: 1},
 	} {
 		m := &mediaRequest{}
@@ -212,10 +212,10 @@ func TestMediaReferences(t *testing.T) {
 		t.Fatalf("two frames sent as %v", keys(job))
 	}
 	for want, fields := range map[string]map[string]any{
-		"takes no video":             {"input_reference": dataURL("video/mp4", loud)},
-		"could not be read":          {"ref_videos": []string{dataURL("video/mp4", []byte("no video at all"))}},
-		"the soundtrack of no video": {"ref_video_audios": []string{dataURL("audio/wav", named)}},
-		"neither a picture":          {"input_reference": dataURL("text/plain", []byte("hello"))},
+		"does not support video input": {"input_reference": dataURL("video/mp4", loud)},
+		"could not be read":            {"ref_videos": []string{dataURL("video/mp4", []byte("no video at all"))}},
+		"has no matching video":        {"ref_video_audios": []string{dataURL("audio/wav", named)}},
+		"neither a picture":            {"input_reference": dataURL("text/plain", []byte("hello"))},
 	} {
 		if r := h.do(http.MethodPost, "/v1/videos", body(fields)); r.status != http.StatusBadRequest || !strings.Contains(string(r.body), want) {
 			t.Fatalf("answered %d %s, want 400 holding %q", r.status, r.body, want)

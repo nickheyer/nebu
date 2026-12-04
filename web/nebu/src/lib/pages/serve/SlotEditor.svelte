@@ -65,7 +65,7 @@
 			runtimes = (await rpc.runtimes.listRuntimes({})).runtimes;
 		} catch (err) {
 			runtimes = [];
-			toast.error('Runtimes failed to list', reason(err));
+			toast.error('Could not load runtimes', reason(err));
 		}
 	});
 
@@ -206,10 +206,10 @@
 			<Text bind:value={description} label="Description" max={140} />
 		</FieldRow>
 	</FormSection>
-	<FormSection title="Launch settings" info="What a model launched in the slot runs with. A launch or swap into the slot replaces them with its own.">
+	<FormSection title="Launch settings" info="Settings for models launched in this slot. Launching or swapping a model replaces these with the new launch settings.">
 		<RuntimeFields {runtimes} bind:runtimeId bind:installId optional />
 		<Text bind:value={args} label="Extra arguments" max={512} mono />
-		<KeyValues bind:value={() => paramsEnv(params), (env) => setEnv(env)} label="Environment" info="Variables the server runs with" keyLabel="Name" addLabel="Variable" />
+		<KeyValues bind:value={() => paramsEnv(params), (env) => setEnv(env)} label="Environment" info="Server environment variables" keyLabel="Name" addLabel="Variable" />
 	</FormSection>
 	{#if runtimeParams.length}
 		<FormSection title="Parameters">
@@ -218,7 +218,7 @@
 	{/if}
 	{#if limits}
 		<FormSection title="Memory limit">
-			<p class="secondary">The most a model in this slot may take on each device</p>
+			<p class="secondary">Maximum memory per device for models in this slot</p>
 			<PoolMemory bind:value={limits} profile={live.host} />
 			{#if closed}<p class="error-text secondary">A slot needs memory on at least one device</p>{/if}
 		</FormSection>
@@ -250,7 +250,7 @@
 		</Row>
 	</FormSection>
 </Stack>
-<SaveBar always={!editing} {dirty} {saving} {error} label={editing ? 'Save' : 'Create'} needs={!name.trim() ? 'Name the slot' : closed ? 'Give the slot memory on at least one device' : ''} leading={editing ? deleteButton : undefined} onsave={save} ondiscard={onclose} />
+<SaveBar always={!editing} {dirty} {saving} {error} label={editing ? 'Save' : 'Create'} needs={!name.trim() ? 'Name the slot' : closed ? 'Allocate slot memory on at least one device' : ''} leading={editing ? deleteButton : undefined} onsave={save} ondiscard={onclose} />
 {#if slot && occupied}
 	<NameConfirm bind:open={deleteOpen} title="Delete slot" name={slot.name} message="Stops the model running in it" onconfirm={remove} />
 {/if}

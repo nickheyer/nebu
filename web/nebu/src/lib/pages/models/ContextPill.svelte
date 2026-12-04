@@ -32,7 +32,9 @@
 			<NeoPill size="small" tinted color={state.fit.lamp} label={[state.fit.where, state.fit.context].filter(Boolean).join(' \u00b7 ')} aria-label={state.fit.tip} />
 		</Tip>
 	{:else}
-		<span class="word muted">No runtime loads it</span>
+		<Tip text="No installed runtime reports support for this format. For a new model, runtime compatibility data may be out of date." tag="span">
+			<span class="word muted">Unknown</span>
+		</Tip>
 	{/if}
 </span>
 

@@ -63,9 +63,8 @@ func TestVLLMModalities(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := VLLMModalities(vision, c.params)
-			if err != nil || strings.Join(got, ",") != c.want {
-				t.Fatalf("modalities %v %v, want %s", got, err, c.want)
+			if got := VLLMModalities(vision, c.params); strings.Join(got, ",") != c.want {
+				t.Fatalf("modalities %v, want %s", got, c.want)
 			}
 		})
 	}

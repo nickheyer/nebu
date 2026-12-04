@@ -51,16 +51,16 @@
 		error = undefined;
 		try {
 			const base = live.settings ?? (await rpc.settings.getSettings({})).settings;
-			if (!base) throw new Error('the daemon answered without settings');
+			if (!base) throw new Error('The server returned no settings');
 			const settings = clone(SettingsSchema, base);
 			const next = clone(ToolServerSchema, s);
 			next.name = next.name.trim();
 			if (editing && !settings.toolServers.some((t) => t.id === next.id)) throw new Error(`${next.name} was deleted`);
 			if (editing) settings.toolServers = settings.toolServers.map((t) => (t.id === next.id ? next : t));
-			else if (settings.toolServers.some((t) => t.name === next.name)) throw new Error(`a tool server named ${next.name} exists`);
+			else if (settings.toolServers.some((t) => t.name === next.name)) throw new Error(`A tool server named ${next.name} already exists`);
 			else settings.toolServers = [...settings.toolServers, next];
 			await rpc.settings.updateSettings({ settings });
-			toast.success(`Saved ${next.name}`);
+			toast.success(editing ? `Saved ${next.name}` : `Created ${next.name}`);
 			onclose();
 		} catch (err) {
 			error = reason(err);
@@ -72,10 +72,10 @@
 	// What the server still needs, the first thing missing for its kind
 	const missing = $derived.by(() => {
 		if (!s.name.trim()) return 'Name the server';
-		if (s.kind === ToolServerKind.SEARCH && s.provider === 'brave' && !s.braveKey.trim() && !draft?.braveKey) return 'Give the Brave key';
-		if (s.kind === ToolServerKind.SEARCH && s.provider !== 'brave' && !s.searxngUrl.trim()) return 'Give the SearXNG URL';
-		if (s.kind === ToolServerKind.STDIO && !s.command.trim()) return 'Give the command';
-		if (s.kind === ToolServerKind.HTTP && !s.url.trim()) return 'Give the URL';
+		if (s.kind === ToolServerKind.SEARCH && s.provider === 'brave' && !s.braveKey.trim() && !draft?.braveKey) return 'Enter the Brave API key';
+		if (s.kind === ToolServerKind.SEARCH && s.provider !== 'brave' && !s.searxngUrl.trim()) return 'Enter the SearXNG URL';
+		if (s.kind === ToolServerKind.STDIO && !s.command.trim()) return 'Enter the command';
+		if (s.kind === ToolServerKind.HTTP && !s.url.trim()) return 'Enter the URL';
 		return '';
 	});
 </script>
@@ -87,9 +87,9 @@
 			<Select bind:value={s.kind} options={kinds} label="Kind" disabled={editing} onchange={pickKind} />
 			<Text bind:value={s.name} label="Name" required />
 		</FieldRow>
-		{#key generation}<Switch bind:checked={s.enabled} label="Enabled" info="A server turned off offers its tools to no chat and no bot" />{/key}
+		{#key generation}<Switch bind:checked={s.enabled} label="Enabled" info="Disable this server to make its tools unavailable to chats and bots" />{/key}
 		{#if s.kind === ToolServerKind.FETCH}
-			{#key generation}<Switch bind:checked={s.local} label="Local addresses" info="Lets fetches reach this host and its network" />{/key}
+			{#key generation}<Switch bind:checked={s.local} label="Local addresses" info="Allow fetch requests to this host and its local network" />{/key}
 		{/if}
 	</FormSection>
 	{#key generation}
@@ -100,7 +100,7 @@
 					{#if s.provider === 'brave'}
 						<Secret bind:value={s.braveKey} label="Brave key" required />
 					{:else}
-						<Text bind:value={s.searxngUrl} label="SearXNG URL" info="Needs its JSON format turned on" type="url" required />
+						<Text bind:value={s.searxngUrl} label="SearXNG URL" info="Requires JSON output to be enabled" type="url" required />
 					{/if}
 				</FieldRow>
 			</FormSection>
@@ -122,7 +122,7 @@
 		{/if}
 		<FormSection title="Tools">
 			<FieldRow>
-				<Chips bind:value={s.allowedTools} label="Allowed tools" info="The tools of the server a chat or bot may call, by name" unset="every tool the server offers" />
+				<Chips bind:value={s.allowedTools} label="Allowed tools" info="Tool names that chats and bots are allowed to call" unset="All available tools" />
 			</FieldRow>
 		</FormSection>
 	{/key}

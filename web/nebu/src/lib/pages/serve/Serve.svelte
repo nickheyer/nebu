@@ -255,7 +255,7 @@
 		</Card>
 	{:else if slots.length === 0 && loose.length === 0}
 		<Card tools={launchTools}>
-			<Empty icon={PlayIcon} text="Nothing serving" hint={live.models.size === 0 ? 'A launch runs a stored model, and none is stored yet' : 'A launch runs a stored model and gives it a route'} />
+			<Empty icon={PlayIcon} text="Nothing serving" hint={live.models.size === 0 ? 'Download a model to start serving requests.' : 'Launch a stored model to make it available through a route.'} />
 		</Card>
 	{:else}
 		{@render servingCard()}

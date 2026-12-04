@@ -307,7 +307,7 @@ func (m *Manager) runtime(run *v1.RunRequest, stored *v1.StoredModel, d *v1.Desc
 		}
 	}
 	for _, rt := range m.Runtimes.List() {
-		if installed[rt.ID()] && runtimes.Accepts(rt, stored.GetFormatId(), d.GetKind()) {
+		if installed[rt.ID()] && runtimes.Loads(rt, stored.GetFormatId(), d) {
 			return rt, nil
 		}
 	}

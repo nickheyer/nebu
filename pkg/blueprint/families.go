@@ -245,7 +245,7 @@ var families = []Family{
 	{ID: Speech, Name: "Speech model", Pipeline: "speech", Makes: "speech from text, in a voice cloned from a clip, described in words, or the model's own",
 		Fills: []Fill{
 			req(SlotWeights, Part{Kind: "weights", Name: "weights"}),
-			req(SlotConfig, Part{Kind: "config", Name: "architecture config"}),
+			opt(SlotConfig, Part{Kind: "config", Name: "architecture config"}),
 			opt(SlotTokenizer, Part{Kind: "tokenizer", Name: "tokenizer"}),
 		}},
 }

@@ -121,7 +121,7 @@ func TestCrossMeshExportImport(t *testing.T) {
 	}
 	// A token imports once
 	c := newNode(t, ctx, 200*time.Millisecond)
-	if _, err := c.ImportMesh(ctx, token); err == nil || !strings.Contains(err.Error(), "used already") {
+	if _, err := c.ImportMesh(ctx, token); err == nil || !strings.Contains(err.Error(), "has already been used") {
 		t.Fatalf("a used export token: %v", err)
 	}
 	// A withdrawn pool drains then goes

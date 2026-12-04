@@ -29,8 +29,8 @@ func poolCommands() command {
 	return command{name: "pools", summary: "groups of endpoints routes send requests to", run: runPoolsList, sub: []command{
 		{name: "list", summary: "list pools with their ready endpoints", run: runPoolsList},
 		{name: "show", summary: "show a pool's spec, conditions, and endpoints", run: runPoolsShow},
-		{name: "put", summary: "create a pool or change the settings given on one", run: runPoolsPut},
-		{name: "delete", summary: "remove a pool a user authored", run: runPoolsDelete},
+		{name: "put", summary: "create a pool or update the specified settings", run: runPoolsPut},
+		{name: "delete", summary: "remove a user-created pool", run: runPoolsDelete},
 	}}
 }
 
@@ -38,8 +38,8 @@ func routeCommands() command {
 	return command{name: "routes", summary: "gateway model names and the weighted pools they send to", run: runRoutesList, sub: []command{
 		{name: "list", summary: "list routes with their pools, counters, and limits", run: runRoutesList},
 		{name: "show", summary: "show a route's rules, limits, profile, objective, and conditions", run: runRoutesShow},
-		{name: "put", summary: "create a route or change the settings given on one", run: runRoutesPut},
-		{name: "delete", summary: "remove a route a user authored", run: runRoutesDelete},
+		{name: "put", summary: "create a route or update the specified settings", run: runRoutesPut},
+		{name: "delete", summary: "remove a user-created route", run: runRoutesDelete},
 	}}
 }
 
@@ -47,7 +47,7 @@ func objectiveCommands() command {
 	return command{name: "objectives", summary: "latency objectives and priority bands requests name", run: runObjectivesList, sub: []command{
 		{name: "list", summary: "list objectives", run: runObjectivesList},
 		{name: "put", summary: "create or replace an objective", run: runObjectivesPut},
-		{name: "delete", summary: "remove an objective no route names", run: runObjectivesDelete},
+		{name: "delete", summary: "remove an objective that no route uses", run: runObjectivesDelete},
 	}}
 }
 
@@ -57,7 +57,7 @@ func schedulerCommands() command {
 		{name: "show", summary: "print a configuration's YAML and conditions", run: runSchedulersShow},
 		{name: "put", summary: "create or replace a configuration from a YAML file", run: runSchedulersPut},
 		{name: "validate", summary: "load a YAML file as the daemon would, storing nothing", run: runSchedulersValidate},
-		{name: "delete", summary: "remove a configuration no pool runs", run: runSchedulersDelete},
+		{name: "delete", summary: "remove a configuration that no pool uses", run: runSchedulersDelete},
 	}}
 }
 
@@ -201,7 +201,7 @@ func setFields(m proto.Message) map[string]string {
 
 func runPoolsPut(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("pools put")
-	file := fs.String("file", "", "a YAML or JSON PoolSpec the other flags apply over, the pool's current spec when unset")
+	file := fs.String("file", "", "YAML or JSON PoolSpec file. Other flags override its values. Omit to use the current pool settings.")
 	apply := poolFlags(fs)
 	positional, err := e.parse(fs, args, 1, 1, "pools put <id> [--file SPEC] [--model M] [--runtime R] [--port N]... [--protocol http|h2c|grpc] [--failure-mode fail-close|fail-open] [--scheduler-config NAME] [--static ADDR[,role=R][,rank=N][,kv-capacity=TOKENS]]... [--export] [--concurrency N] [--selector k=v]...")
 	if err != nil {
@@ -253,9 +253,9 @@ func poolFlags(fs *flag.FlagSet) func(*v1.PoolSpec) error {
 	scheduler := fs.String("scheduler-config", "", "the scheduler configuration requests run through, by name")
 	fs.Var(&statics, "static", "server nebu does not manage as ADDR[,role=ROLE][,rank=N][,kv-capacity=TOKENS], repeatable, replacing the current list")
 	export := fs.Bool("export", false, "offer the pool to every member of the mesh")
-	fs.Var(&concurrency, "concurrency", "`count` of requests one endpoint runs at once when its runtime reports no capacity")
+	fs.Var(&concurrency, "concurrency", "concurrent request `count` per endpoint when the runtime does not report capacity")
 	fs.Var(&selector, "selector", "label an endpoint carries to join as name=value, repeatable, replacing the current selector")
-	fs.Var(&modalities, "modality", "what servers nebu does not launch take in and give back: text, image, audio, video, embedding, rerank, speech, or transcription, repeatable, replacing the current list")
+	fs.Var(&modalities, "modality", "input and output modalities for external servers: text, image, audio, video, embedding, rerank, speech or transcription. Repeatable. Replaces the current list.")
 	return func(spec *v1.PoolSpec) error {
 		set := given(fs)
 		if set["modality"] {
@@ -528,21 +528,21 @@ func balanceOf(name string) (v1.RouteBalance, error) {
 
 func runRoutesPut(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("routes put")
-	file := fs.String("file", "", "a YAML or JSON RouteSpec the other flags apply over, the route's current spec when unset")
+	file := fs.String("file", "", "YAML or JSON RouteSpec file. Other flags override its values. Omit to use the current route settings.")
 	var targets []*v1.RewriteTarget
 	fs.Func("target", "weighted destination as POOL[=MODEL][:WEIGHT], repeatable, weight 1 when no trailing :N", func(s string) error {
 		t, err := parseTarget(s)
 		targets = append(targets, t)
 		return err
 	})
-	fs.Func("when", "a CEL condition over now, ready and free the --target before it is drawn under", func(s string) error {
+	fs.Func("when", "CEL condition for the preceding --target, using now, ready and free", func(s string) error {
 		if len(targets) == 0 {
 			return errors.New("--when follows the --target it holds for")
 		}
 		targets[len(targets)-1].When = s
 		return nil
 	})
-	match := fs.String("match", "", "the client model name the rule of the targets takes, every request when empty")
+	match := fs.String("match", "", "client model name to match for these targets. Leave empty to match all requests.")
 	objective := fs.String("objective", "", "the objective requests carry unless they name their own")
 	balance := fs.String("balance", "", "weights, ready-endpoints, free-capacity, or ordered, the targets then tried in the order given")
 	policy, readPolicy := policyFlags(fs)
@@ -734,7 +734,7 @@ func runObjectivesPut(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("objectives put")
 	var priority i32
 	var ttft, tpot u32
-	fs.Var(&priority, "priority", "`band` from -1000 to 1000, higher shed later under saturation, 0 the default band")
+	fs.Var(&priority, "priority", "priority `band` from -1000 to 1000. Higher priorities are rejected last under load. Default: 0.")
 	fs.Var(&ttft, "ttft-ms", "time to first token requests are routed to meet, in `milliseconds`, none when 0")
 	fs.Var(&tpot, "tpot-ms", "time per output token requests are routed to meet, in `milliseconds`, none when 0")
 	positional, err := e.parse(fs, args, 1, 1, "objectives put <name> [--priority N] [--ttft-ms N] [--tpot-ms N]")

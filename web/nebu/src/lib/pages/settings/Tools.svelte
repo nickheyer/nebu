@@ -52,7 +52,7 @@
 	// Writes the settings back with one stored tool server changed, refusing when it is gone
 	async function write(t: ToolServer, change: (list: ToolServer[]) => ToolServer[]) {
 		const base = live.settings ?? (await rpc.settings.getSettings({})).settings;
-		if (!base) throw new Error('the daemon answered without settings');
+		if (!base) throw new Error('The server returned no settings');
 		if (!base.toolServers.some((x) => x.id === t.id)) throw new Error(`${t.name} was deleted`);
 		const settings = clone(SettingsSchema, base);
 		settings.toolServers = change(settings.toolServers);
@@ -127,7 +127,7 @@
 		{:else if servers.error}
 			<Empty text={servers.error} action="Retry" onclick={() => servers.refresh()} />
 		{:else if rows.length === 0}
-			<Empty icon={WrenchIcon} text="No tool servers" hint="A tool server gives chats and bots tools to call, such as web search" />
+			<Empty icon={WrenchIcon} text="No tool servers" hint="Connect a tool server to give chats and bots access to tools such as web search." />
 		{:else}
 			<List head={{ primary: 'Server', secondary: 'Kind', facts: ['Target', 'Tools'], action: 'Enabled' }}>
 				{#each rows as st (st.ref || st.server?.name)}

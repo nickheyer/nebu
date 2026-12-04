@@ -247,7 +247,7 @@ func trained(in Launch) float64 {
 	return formats.ParamsOf(in.Descriptor.GetParams()).ContextTrain
 }
 
-// Weight quantization, the runtime's quantization param over the checkpoint's own precision
+// Prefer the runtime's explicit quantization setting over the model's stored precision.
 func quantizationOf(in Launch, params map[string]string) string {
 	if q := strings.TrimSpace(params["quantization"]); q != "" {
 		return q

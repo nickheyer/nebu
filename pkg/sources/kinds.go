@@ -2,6 +2,7 @@ package sources
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -16,7 +17,7 @@ import (
 const (
 	FacetFormat  = "format"
 	FacetRuntime = "runtime"
-	// Model kinds by name: language, diffusion, speech, or component
+	// Model kinds by name: language, diffusion, speech, transcription, or component
 	FacetKind = "kind"
 )
 
@@ -27,8 +28,8 @@ var SharedFacets = []string{FacetFormat, FacetRuntime, FacetKind}
 func SharedColumns() []*v1.HitColumn {
 	return []*v1.HitColumn{
 		{Id: "formats", Label: "Formats", Type: AsList, Shown: true},
-		{Id: "kind", Label: "Kind", Type: AsText, Description: "Language model, diffusion model, speech model, or a component of one"},
-		{Id: "runtimes", Label: "Runs on", Type: AsList, Description: "Runtimes here that serve the model"},
+		{Id: "kind", Label: "Kind", Type: AsText, Description: "Language model, diffusion model, speech model, transcription model, or a component of one"},
+		{Id: "runtimes", Label: "Runs on", Type: AsList, Description: "Compatible runtimes on this host"},
 	}
 }
 
@@ -41,7 +42,7 @@ func Kinds(req *v1.SearchRequest) ([]v1.ModelKind, error) {
 	for _, name := range Filter(req, FacetKind) {
 		n, ok := v1.ModelKind_value["MODEL_KIND_"+strings.ToUpper(name)]
 		if !ok || n == 0 {
-			return nil, fmt.Errorf("%w: no model kind %q, one of language, diffusion, speech, or component", ErrSource, name)
+			return nil, fmt.Errorf("%w: no model kind %q, one of language, diffusion, speech, transcription, or component", ErrSource, name)
 		}
 		if !slices.Contains(out, v1.ModelKind(n)) {
 			out = append(out, v1.ModelKind(n))
@@ -92,6 +93,20 @@ var languageTasks = map[string]bool{
 	"zero-shot-classification": true, "table-question-answering": true, "text-ranking": true, "audio-text-to-text": true, "video-text-to-text": true,
 }
 
+// KindTasks returns the tasks a catalog files a kind under. Language models and components are filed under too
+// many tasks, or none, to be asked for by task.
+func KindTasks(kind v1.ModelKind) []string {
+	switch kind {
+	case v1.ModelKind_MODEL_KIND_SPEECH:
+		return speech.Tasks()
+	case v1.ModelKind_MODEL_KIND_TRANSCRIPTION:
+		return speech.HearingTasks()
+	case v1.ModelKind_MODEL_KIND_DIFFUSION:
+		return slices.Sorted(maps.Keys(diffusionTasks))
+	}
+	return nil
+}
+
 // The task of a model that takes and answers in more than text, which says nothing of whether it talks
 const anyToAny = "any-to-any"
 
@@ -104,9 +119,7 @@ var civitaiKinds = map[string]v1.ModelKind{
 	"LLM": v1.ModelKind_MODEL_KIND_LANGUAGE, "VisionLanguage": v1.ModelKind_MODEL_KIND_LANGUAGE,
 }
 
-// Kind infers model kind from catalog task, library, and tags. Insufficient metadata returns
-// unspecified. A model that answers in audio is speech by its task, its library or a tag naming its family, which
-// an omni model filed under a task of text keeps
+// Kind infers model kind from catalog task, library, and tags. Insufficient metadata returns unspecified.
 func Kind(h *v1.SearchHit) v1.ModelKind {
 	task := strings.ToLower(strings.TrimSpace(h.GetTask()))
 	if k, ok := civitaiKinds[strings.TrimSpace(h.GetTask())]; ok {
@@ -115,11 +128,10 @@ func Kind(h *v1.SearchHit) v1.ModelKind {
 	switch {
 	case diffusionTasks[task]:
 		return v1.ModelKind_MODEL_KIND_DIFFUSION
-	case speech.Task(task) || speech.Hub(h.GetLibrary(), h.GetTags()):
+	case speech.Task(task), (task == "" || task == anyToAny) && slices.ContainsFunc(h.GetTags(), speech.Task):
 		return v1.ModelKind_MODEL_KIND_SPEECH
-	case (task == "" || task == anyToAny) && slices.ContainsFunc(h.GetTags(), speech.Task):
-		// An omni model is filed under any-to-any and tagged with what it answers in
-		return v1.ModelKind_MODEL_KIND_SPEECH
+	case speech.HearingTask(task), task == "" && slices.ContainsFunc(h.GetTags(), speech.HearingTask):
+		return v1.ModelKind_MODEL_KIND_TRANSCRIPTION
 	case languageTasks[task]:
 		return v1.ModelKind_MODEL_KIND_LANGUAGE
 	}
@@ -156,6 +168,19 @@ func Kind(h *v1.SearchHit) v1.ModelKind {
 		}
 	}
 	return v1.ModelKind_MODEL_KIND_UNSPECIFIED
+}
+
+// HitKinds is every kind a hit is: its kind, and the other of speech and transcription beside it where its task and
+// tags file it under both.
+func HitKinds(h *v1.SearchHit) []v1.ModelKind {
+	switch kind := Kind(h); {
+	case kind == v1.ModelKind_MODEL_KIND_SPEECH && speech.FiledHearing(h.GetTask(), h.GetTags()):
+		return []v1.ModelKind{kind, v1.ModelKind_MODEL_KIND_TRANSCRIPTION}
+	case kind == v1.ModelKind_MODEL_KIND_TRANSCRIPTION && speech.Filed(h.GetTask(), h.GetTags()):
+		return []v1.ModelKind{kind, v1.ModelKind_MODEL_KIND_SPEECH}
+	default:
+		return []v1.ModelKind{kind}
+	}
 }
 
 // Formats infers format IDs from catalog tags and library. Diffusion safetensors also match the

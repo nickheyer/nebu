@@ -7,10 +7,8 @@ import (
 
 	"github.com/nickheyer/nebu/internal/instances/fake"
 	"github.com/nickheyer/nebu/pkg/chattemplate"
-	"github.com/nickheyer/nebu/pkg/descriptor"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/speech"
 )
 
 // The fake as a runtime whose launches speak and answer no chat
@@ -66,58 +64,6 @@ func TestALaunchThatAnswersNoChatReadsNoTemplate(t *testing.T) {
 		if strings.Contains(label, "thinking") || strings.Contains(label, "tools") {
 			t.Fatalf("a launch that only speaks is labelled %s=%s", label, eps[0].Labels[label])
 		}
-	}
-	if _, err := m.Stop(ctx, in.GetId()); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// What an instance's speech endpoint takes is read from the descriptor of the model it serves: nothing for a model
-// that does not speak or an instance this node does not run, and the runtime's answer for one that does
-func TestSpeechReadsTheServedDescriptor(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	n := newSeatNode(t, ctx)
-	m := n.manager(t, ctx, nil)
-	if m.Speech("nope") != nil || m.SpeechFamily("nope") != "" {
-		t.Fatal("an instance this node does not run has no speech endpoint and no family")
-	}
-	in, _, err := m.Run(ctx, soloRun(nil))
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitState(t, m, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
-	if m.Speech(in.GetId()) != nil || m.SpeechFamily(in.GetId()) != "" {
-		t.Fatal("a language model does not speak")
-	}
-	if _, err := m.Stop(ctx, in.GetId()); err != nil {
-		t.Fatal(err)
-	}
-	// The same stored model, its descriptor now saying it speaks
-	stored, err := n.store.ReadManifest("src", "org/model", "q4")
-	if err != nil {
-		t.Fatal(err)
-	}
-	stored.Descriptor_.Metadata = map[string]string{descriptor.RevisionKey: descriptor.Revision, speech.KeyFamily: "omnivoice", speech.KeySampleRate: "24000"}
-	if err := n.store.WriteManifest(stored); err != nil {
-		t.Fatal(err)
-	}
-	run := soloRun(nil)
-	run.Name = "voice"
-	in, _, err = m.Run(ctx, run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitState(t, m, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
-	traits := m.Speech(in.GetId())
-	if traits == nil || traits.Rate != 24000 || !traits.Encodes("pcm") {
-		t.Fatalf("traits %+v", traits)
-	}
-	if byName := m.Speech("voice"); byName == nil || byName.Rate != 24000 {
-		t.Fatalf("an instance is found by its name too: %+v", byName)
-	}
-	if got := m.SpeechFamily(in.GetId()); got != "omnivoice" {
-		t.Fatalf("family %q", got)
 	}
 	if _, err := m.Stop(ctx, in.GetId()); err != nil {
 		t.Fatal(err)

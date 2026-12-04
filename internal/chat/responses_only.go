@@ -87,7 +87,7 @@ func (r responsesOnly) Render(c *Request) (string, []byte, error) {
 	case c.Kind == Count:
 		return "", nil, bad("this sign-in is served chats alone, over the Responses API, which counts no tokens")
 	case c.Kind == Generate && c.Raw:
-		return "", nil, bad("this sign-in is served chats alone, over the Responses API, which takes no raw prompt, so completions take a key for the provider")
+		return "", nil, bad("this sign-in supports only chats through the Responses API. Raw prompt completions require a provider API key.")
 	case c.N > 1:
 		return "", nil, bad("the Responses API answers one choice a call, so n=%d takes a call per choice", c.N)
 	}

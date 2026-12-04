@@ -9,7 +9,7 @@ import "nebu/v1/runtime.proto";
 
 option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
 
-// How the gateway speaks to the endpoints of a pool
+// Protocol used between the gateway and pool endpoints.
 enum AppProtocol {
   APP_PROTOCOL_UNSPECIFIED = 0;
   APP_PROTOCOL_HTTP = 1;
@@ -17,7 +17,7 @@ enum AppProtocol {
   APP_PROTOCOL_GRPC = 3;
 }
 
-// What the gateway does when the scheduler cannot answer
+// Fallback behavior when the scheduler is unavailable.
 enum FailureMode {
   FAILURE_MODE_UNSPECIFIED = 0;
   FAILURE_MODE_FAIL_CLOSE = 1;
@@ -38,11 +38,11 @@ message MetricNames {
   string waiting_adapters_label = 10;
   string metrics_path = 11;
   string health_path = 12;
-  // JSON slot listing KV use is summed from when the runtime exports no KV gauge
+  // JSON slot listing used to calculate KV cache usage when the runtime has no KV gauge.
   string slots_path = 13;
-  // Port serving the metrics path when the runtime serves it apart from the endpoint port
+  // Metrics port, when different from the endpoint port.
   uint32 metrics_port = 14;
-  // Label values a series must match to count toward the gauge of the same name, an absent label matching empty
+  // Required label values for each gauge. An absent label matches an empty value.
   map<string, string> queued_requests_match = 15;
   map<string, string> running_requests_match = 16;
   map<string, string> kv_cache_utilization_match = 17;
@@ -57,11 +57,12 @@ message MetricNames {
   // JSON document and field holding how many adapters one batch runs
   string max_lora_path = 24;
   string max_lora_field = 25;
-  // Whether every running request holds a full length cache, KV use being running over capacity
+  // Whether each active request reserves a full-length KV cache. When true, cache usage is active requests
+  // divided by capacity.
   bool static_cache = 26;
-  // Label naming the scheduler replica a series reports, series sharing its value counting once at their largest
+  // Label identifying the scheduler replica. Series with the same value count once, using their maximum value.
   string replica_label = 27;
-  // Counter that only grows as the runtime serves requests, read to see work done between two samples
+  // Monotonic request counter used to measure work completed between samples.
   string work_counter = 28;
 }
 
@@ -70,7 +71,8 @@ message StaticEndpoint {
   string address = 1 [(buf.validate.field).string.host_and_port = true];
   string role = 2;
   uint32 rank = 3;
-  // KV cache tokens the server's whole pool holds, needed for a runtime whose metrics state only per slot context
+  // Total KV cache token capacity across the server's pool. Required when runtime metrics report only context
+  // per slot.
   uint32 kv_capacity = 4;
 }
 
@@ -98,7 +100,8 @@ message PoolSpec {
   MetricNames metrics = 8;
   // Servers the pool reaches that nebu does not manage
   repeated StaticEndpoint static_endpoints = 9;
-  // Whether the pool is offered to every member of the mesh, an owner derived pool exporting unless set false
+  // Whether to export the pool to all mesh members. Pools derived from an owner are exported unless explicitly
+  // disabled.
   optional bool export = 10;
   // Requests one endpoint may run at once when the runtime reports no capacity
   uint32 concurrency = 11;
@@ -106,7 +109,8 @@ message PoolSpec {
   string accelerator = 12;
   // Context length, quantization, accelerator, modalities and throughput class the owner's launch reports
   RuntimeInventory inventory = 13;
-  // Whether the gateway encodes prompts itself and sends token ids, decoding answers from ids where the endpoint protocol returns them
+  // Whether the gateway tokenizes prompts and sends token IDs. Also decodes response token IDs when the endpoint
+  // protocol returns them.
   bool tokens_in_out = 14;
 }
 

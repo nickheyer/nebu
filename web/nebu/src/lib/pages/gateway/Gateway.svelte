@@ -101,7 +101,7 @@
 	}
 
 	function targetMs(v: number): string {
-		return v ? ms(v) : '—';
+		return v ? ms(v) : 'N/A';
 	}
 </script>
 
@@ -135,7 +135,7 @@
 		secondary={slim ? undefined : (p.spec?.model ?? '')}
 		secondaryKind="repo"
 		secondaryWidth="40ch"
-		facts={[{ value: `${num(p.status?.readyEndpoints)} / ${num(p.status?.totalEndpoints)}`, tip: 'Ready of total' }]}
+		facts={[{ value: `${num(p.status?.readyEndpoints)} / ${num(p.status?.totalEndpoints)}`, tip: 'Ready / total' }]}
 		selected={p.id === id}
 		onclick={() => goto(hrefOf('pools', p.id))}
 		menu={poolMenu(p)}
@@ -146,7 +146,7 @@
 	<ListRow
 		primary={o.name}
 		facts={[
-			{ value: String(o.priority), tip: 'Higher is turned away last under load' },
+			{ value: String(o.priority), tip: 'Higher priorities are rejected last when capacity is full' },
 			{ value: targetMs(o.ttftMs), tip: o.ttftMs ? 'The target' : 'No target' },
 			{ value: targetMs(o.tpotMs), tip: o.tpotMs ? 'The target' : 'No target' }
 		]}
@@ -161,7 +161,7 @@
 	<ListRow
 		lamp={conditionsLamp(c.status?.conditions)}
 		primary={c.name}
-		secondary={slim ? undefined : schedulerSummary(c.spec?.yaml ?? '') || '\u2014'}
+		secondary={slim ? undefined : schedulerSummary(c.spec?.yaml ?? '') || 'N/A'}
 		secondaryWidth="32ch"
 		facts={[{ value: schedulerWord(c.status?.conditions) }, { value: refs ? plural(refs, 'pool') : 'no pool' }]}
 		selected={c.name === id}
@@ -172,7 +172,7 @@
 
 {#snippet importRow(imp: PoolImport)}
 	{@const eps = imp.status?.endpoints ?? []}
-	<ListRow primary={imp.id} facts={[{ value: `${num(eps.filter((e) => e.ready).length)} / ${num(eps.length)}`, tip: 'Ready of total' }]}>
+	<ListRow primary={imp.id} facts={[{ value: `${num(eps.filter((e) => e.ready).length)} / ${num(eps.length)}`, tip: 'Ready / total' }]}>
 		{#snippet badges()}<StateWord label={imp.status?.routingMode || imp.spec?.routingMode || 'endpoint'} lamp="primary" />{/snippet}
 		{#snippet expand()}
 			<Stack gap={16}>
@@ -210,7 +210,7 @@
 			{#if !live.ready}
 				<Skeleton rows={4} secondary="24ch" />
 			{:else if routes.length === 0}
-				<Empty icon={SignpostIcon} text="No routes" hint="A route is a model name clients ask for, sent to one pool or split over several" />
+				<Empty icon={SignpostIcon} text="No routes" hint="Routes send requests for a model name to one or more pools." />
 			{:else}
 				<List head={{ primary: 'Route', secondary: 'Target' }}>
 					{#each routes as r (r.name)}{@render routeRow(r)}{/each}
@@ -222,7 +222,7 @@
 			{#if !live.ready}
 				<Skeleton rows={4} secondary="40ch" />
 			{:else if pools.length === 0}
-				<Empty icon={StackIcon} text="No pools" hint="A pool is the set of endpoints serving one model, and a launch makes its own" />
+				<Empty icon={StackIcon} text="No pools" hint="A pool groups endpoints serving one model. Launching a model creates a pool." />
 			{:else}
 				<List head={{ primary: 'Pool', secondary: 'Model', facts: ['Ready'] }}>
 					{#each pools as p (p.id)}{@render poolRow(p)}{/each}
@@ -234,7 +234,7 @@
 			{#if !live.ready}
 				<Skeleton rows={3} dot={false} secondary="16ch" facts={2} action={false} />
 			{:else if objectives.length === 0}
-				<Empty icon={TargetIcon} text="No objectives" hint="An objective gives the requests of a route a priority and latency targets" />
+				<Empty icon={TargetIcon} text="No objectives" hint="Objectives set request priority and latency targets for a route." />
 			{:else}
 				<List head={{ primary: 'Objective', facts: ['Priority', 'Time to first token', 'Time per output token'] }}>
 					{#each objectives as o (o.name)}{@render objectiveRow(o)}{/each}
@@ -246,7 +246,7 @@
 			{#if !live.ready}
 				<Skeleton rows={3} secondary="14ch" action={false} />
 			{:else if configs.length === 0}
-				<Empty icon={FlowArrowIcon} text="No schedulers" hint="A scheduler picks the endpoint of a pool each request goes to" />
+				<Empty icon={FlowArrowIcon} text="No schedulers" hint="Schedulers choose which endpoint in a pool handles each request." />
 			{:else}
 				<List head={{ primary: 'Scheduler', secondary: 'Holds', facts: ['State', 'Used by'] }}>
 					{#each configs as c (c.name)}{@render schedulerRow(c)}{/each}
@@ -277,7 +277,7 @@
 		{#if !group.importsLoaded}
 			<Skeleton rows={3} dot={false} secondary={false} action={false} menu={false} />
 		{:else if group.imports.length === 0}
-			<Empty icon={CloudArrowDownIcon} text="No imported pools" hint="Pools the other nodes of a mesh export are listed here" action={live.inMesh ? undefined : 'Set up a mesh'} href="/mesh" />
+			<Empty icon={CloudArrowDownIcon} text="No imported pools" hint="Pools exported by other mesh nodes appear here." action={live.inMesh ? undefined : 'Set up a mesh'} href="/mesh" />
 		{:else}
 			<List head={{ primary: 'Pool', facts: ['Ready'] }}>
 				{#each group.imports as imp (imp.id)}{@render importRow(imp)}{/each}

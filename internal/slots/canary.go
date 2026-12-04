@@ -158,7 +158,7 @@ func blended(was, now pools.WeightedTarget) string {
 	if was.Pool != now.Pool || was.Model != now.Model {
 		return ""
 	}
-	return fmt.Sprintf("the canary serves as %s in the occupant's pool %s, so no split tells them apart, give it another served_model_name", now.Model, now.Pool)
+	return fmt.Sprintf("the canary uses model name %s in the existing model pool %s. Traffic cannot be split between them. Set a different served_model_name.", now.Model, now.Pool)
 }
 
 // Waits out one step on the clock, ending early with why once the canary stops serving or the swap ends
@@ -266,7 +266,7 @@ func (m *Manager) promote(ctx context.Context, h *tasks.Handle, s *v1.Slot, old,
 		note = fmt.Sprintf("the old occupant %s did not stop: %v", old.name(), retireErr)
 		h.Logf("%s", note)
 	}
-	m.setPhase(s.GetId(), phase{reason: CanaryPromoted, message: fmt.Sprintf("%s held up through step %d and took all traffic", fresh.name(), steps)})
+	m.setPhase(s.GetId(), phase{reason: CanaryPromoted, message: fmt.Sprintf("%s passed step %d and now receives all traffic", fresh.name(), steps)})
 	m.settle(ctx, s, &fresh, note)
 	h.Progress(total, total, "ready")
 	return retireErr

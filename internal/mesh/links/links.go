@@ -102,10 +102,10 @@ func (p *Prober) Measure(ctx context.Context, from string, t Target, last *v1.Li
 	}
 	link.Class, link.Detail = Classify(link, t.PeerRDMA)
 	if download > 0 {
-		link.Detail += fmt.Sprintf("; %s back", gbits(download))
+		link.Detail += fmt.Sprintf(". %s return path", gbits(download))
 	}
 	if hold {
-		link.Detail += "; bandwidth kept from the last run, a formation is serving"
+		link.Detail += ". Previous bandwidth measurement retained while a formation is serving"
 	}
 	return link, nil
 }

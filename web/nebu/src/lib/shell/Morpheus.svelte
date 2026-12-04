@@ -220,7 +220,7 @@
 				name={turn.role === 'user' ? userName : 'Morpheus'}
 				traceLinks
 				pending={turn === lastAssistant ? morpheus.waiting : []}
-				onretry={turn === lastAssistant && idle ? () => attempt('Ask again failed', () => morpheus.again()) : undefined}
+				onretry={turn === lastAssistant && idle ? () => attempt('Could not regenerate the response', () => morpheus.again()) : undefined}
 				onrun={(c: PendingCall) => attempt('Tool call failed', () => morpheus.run(c))}
 				onskip={(c: PendingCall) => attempt('Tool call failed', () => morpheus.skip(c))}
 			/>
@@ -253,7 +253,7 @@
 				<NeoTextarea bind:value={() => morpheus.text, (v) => (morpheus.text = String(v ?? ''))} placeholder={session.model === '' ? 'No models running' : 'Message Morpheus'} aria-label="Message Morpheus" rows={1} autoResize={{ min: 1, max: 8 }} disabled={session.model === ''} elevation={0} hover={0} borderless placement="inside" floating={false} width="100%" resize="none" />
 			</div>
 			<div class="controls">
-				<Tip text={prefs.morpheusAsks ? 'Ask before changes: Morpheus waits for you to run or skip a call that changes something' : 'Morpheus runs calls that change something without asking first'}>
+				<Tip text={prefs.morpheusAsks ? 'Morpheus waits for approval before running tools that make changes' : 'Morpheus runs tools that make changes without asking for approval'}>
 					<NeoButton text class="chip" aria-label="Ask before changes" aria-pressed={prefs.morpheusAsks} color={prefs.morpheusAsks ? 'primary' : undefined} onclick={() => (prefs.morpheusAsks = !prefs.morpheusAsks)}>
 						{#snippet icon()}<HandPalmIcon size={16} weight={prefs.morpheusAsks ? 'fill' : 'regular'} />{/snippet}<span class="word">Ask</span>
 					</NeoButton>

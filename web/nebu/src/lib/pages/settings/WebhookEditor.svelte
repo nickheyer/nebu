@@ -96,7 +96,7 @@
 	</Stack>
 	{#key generation}
 		<Checklist bind:value={w.events} options={webhookEvents} label="Send a message when" />
-		<Switch bind:checked={w.enabled} label="Enabled" info="A webhook turned off is sent nothing" />
+		<Switch bind:checked={w.enabled} label="Enabled" info="Disabled webhooks receive no events" />
 	{/key}
 </Stack>
 <SaveBar {dirty} always={!editing} {saving} {error} label={editing ? 'Save' : 'Create'} needs={missing} onsave={save} ondiscard={discard} />

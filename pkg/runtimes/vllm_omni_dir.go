@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -14,74 +16,65 @@ import (
 	"github.com/nickheyer/nebu/pkg/speech"
 )
 
-// The stored parts of a speech checkpoint among the models stored beside it, by the directory each sits in below
-// the checkpoint's own: the groups of its repository in a subdirectory of its group
-func omniParts(model *v1.StoredModel, stored []*v1.StoredModel) map[string]*v1.StoredModel {
+// The stored parts of a speech checkpoint among the models stored beside it, by group name.
+func omniParts(model *v1.StoredModel, d *v1.Descriptor, stored []*v1.StoredModel) map[string]*v1.StoredModel {
+	named := speech.PartsOf(d.GetMetadata())
 	out := map[string]*v1.StoredModel{}
 	for _, m := range stored {
-		if m.GetSourceId() != model.GetSourceId() || m.GetRepo() != model.GetRepo() {
+		if m.GetSourceId() != model.GetSourceId() || m.GetRepo() != model.GetRepo() || m.GetGroup() == model.GetGroup() {
 			continue
 		}
-		if sub, ok := speech.PartOf(model.GetGroup(), m.GetGroup()); ok {
+		if slices.Contains(named, m.GetGroup()) {
+			out[m.GetGroup()] = m
+		} else if sub, ok := speech.PartOf(model.GetGroup(), m.GetGroup()); ok && slices.Contains(named, sub) {
 			out[sub] = m
 		}
 	}
 	return out
 }
 
-// The parts a checkpoint's descriptor names that the store does not hold, in name order
-func omniLacks(d *v1.Descriptor, parts map[string]*v1.StoredModel) []string {
-	var out []string
-	for _, sub := range speech.PartsOf(d.GetMetadata()) {
-		if parts[sub] == nil {
-			out = append(out, sub)
+// The directory of its repository a stored checkpoint's weights sit in, empty for the root.
+func storedDir(m *v1.StoredModel) string {
+	for _, sa := range m.GetArtifacts() {
+		if sa.GetArtifact().GetRole() != v1.ArtifactRole_ARTIFACT_ROLE_WEIGHTS {
+			continue
 		}
+		if dir := path.Dir(sa.GetArtifact().GetPath()); dir != "." {
+			return dir
+		}
+		return ""
 	}
-	sort.Strings(out)
-	return out
+	return ""
 }
 
-// Lays out the directory the server loads: a link to each of the checkpoint's files where its repository had it,
-// and to each part's files under the part's own subdirectory, so the loader finds every part beside the checkpoint
-// and reaches for nothing else. A part the checkpoint's repository lists and the store lacks refuses the launch
-// here, with the pull that fetches it, since the server would only fail on it after loading the rest
-func omniLayout(dir string, in Launch) error {
+// Lays out a directory as the launch's repository was published: a link to every stored file of it, whichever
+// group keeps the file.
+func repoLayout(dir string, in Launch) error {
 	model := in.Model
 	if model == nil {
-		return fmt.Errorf("%w: a launch needs its stored checkpoint to lay out", ErrParam)
-	}
-	parts := omniParts(model, in.Stored)
-	if lacks := omniLacks(in.Descriptor, parts); len(lacks) > 0 {
-		return fmt.Errorf("%w: %s loads %s from its repository, which is not stored. Pull %s again without alone and its parts come with it", ErrParam, model.GetGroup(), list(lacks), model.GetRepo())
-	}
-	want := map[string]string{}
-	place := func(m *v1.StoredModel, under string) error {
-		for _, sa := range m.GetArtifacts() {
-			rel, err := filepath.Rel(m.GetPath(), sa.GetPath())
-			if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-				return fmt.Errorf("%w: %s %s keeps %s outside its directory", ErrParam, m.GetRepo(), m.GetGroup(), sa.GetPath())
-			}
-			want[filepath.Join(under, rel)] = sa.GetPath()
-		}
 		return nil
 	}
-	if err := place(model, ""); err != nil {
-		return err
-	}
-	subs := make([]string, 0, len(parts))
-	for sub := range parts {
-		subs = append(subs, sub)
-	}
-	sort.Strings(subs)
-	for _, sub := range subs {
-		if err := place(parts[sub], filepath.FromSlash(sub)); err != nil {
-			return err
+	want := map[string]string{}
+	for _, m := range append([]*v1.StoredModel{model}, in.Stored...) {
+		if m.GetSourceId() != model.GetSourceId() || m.GetRepo() != model.GetRepo() {
+			continue
+		}
+		for _, sa := range m.GetArtifacts() {
+			at := filepath.Clean(filepath.FromSlash(sa.GetArtifact().GetPath()))
+			if at == "." || filepath.IsAbs(at) || strings.HasPrefix(at, "..") {
+				continue
+			}
+			want[at] = sa.GetPath()
 		}
 	}
+	return layOut(dir, want)
+}
+
+// Makes a directory hold a link for each name wanted and nothing else.
+func layOut(dir string, want map[string]string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	// What an earlier launch laid out and this one does not want goes first, deepest first so emptied directories go too
 	var stale []string
 	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
 		if err != nil {
@@ -126,8 +119,7 @@ func omniLayout(dir string, in Launch) error {
 	return nil
 }
 
-// Points a link at a file, leaving one that already does alone so a launch beside a running one moves nothing
-// under it, and swapping any other in one rename
+// Points a link at a file in one rename, leaving one that already does alone.
 func omniLink(target, link string) error {
 	if have, err := os.Readlink(link); err == nil && have == target {
 		return nil
@@ -145,23 +137,9 @@ func omniLink(target, link string) error {
 	return os.Rename(next, link)
 }
 
-// Names joined as a sentence lists them
-func list(names []string) string {
-	switch len(names) {
-	case 0:
-		return ""
-	case 1:
-		return names[0]
-	}
-	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
-}
-
-// Writes the deploy config a launch serves under: the config the model starts from, named as its base, with the
-// first stage's settings and the step count a request runs when it names none laid over it. vLLM-Omni merges the
-// two by stage, and a base named by an absolute path stands wherever this file is
+// Writes a deploy config naming another as its base, with the first stage's settings and step count over it.
 func omniDeploy(file, base string, stage map[string]any, steps int64) error {
 	quote := func(v any) (string, error) {
-		// YAML reads a JSON scalar as the same scalar
 		out, err := json.Marshal(v)
 		return string(out), err
 	}
@@ -170,8 +148,9 @@ func omniDeploy(file, base string, stage map[string]any, steps int64) error {
 		return err
 	}
 	var b strings.Builder
-	b.WriteString("# Written by nebu at launch: the settings of this launch over the deploy config the model starts from\n")
-	b.WriteString("base_config: " + based + "\n")
+	b.WriteString("base_config: ")
+	b.WriteString(based)
+	b.WriteString("\n")
 	b.WriteString("stages:\n  - stage_id: 0\n")
 	keys := make([]string, 0, len(stage))
 	for k := range stage {
@@ -183,7 +162,11 @@ func omniDeploy(file, base string, stage map[string]any, steps int64) error {
 		if err != nil {
 			return err
 		}
-		b.WriteString("    " + k + ": " + v + "\n")
+		b.WriteString("    ")
+		b.WriteString(k)
+		b.WriteString(": ")
+		b.WriteString(v)
+		b.WriteString("\n")
 	}
 	if steps > 0 {
 		fmt.Fprintf(&b, "    default_sampling_params:\n      num_inference_steps: %d\n", steps)

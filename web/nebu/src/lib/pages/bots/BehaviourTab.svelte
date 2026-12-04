@@ -70,30 +70,30 @@
 		<FormSection title="Answering">
 			<FieldRow>
 				<Switch bind:checked={engagement.directMessages} label="Direct messages" />
-				<Switch bind:checked={engagement.requireMention} label="Only when mentioned" info="In servers, a mention, a reply or a wake word" />
+				<Switch bind:checked={engagement.requireMention} label="Only when mentioned" info="In servers, respond only to mentions, replies or wake words" />
 			</FieldRow>
 			<FieldRow>
 				<Switch bind:checked={engagement.answerBots} label="Answer other bots" />
-				<Switch bind:checked={engagement.memberEvents} label="See joins and leaves" info="Needs the members intent" />
+				<Switch bind:checked={engagement.memberEvents} label="Member join and leave events" info="Requires the Discord members intent" />
 			</FieldRow>
 			{#if guilds.length}
-				<Checklist bind:value={engagement.guildIds} options={guildChoices} label="Servers" info="Every server when none is checked" />
+				<Checklist bind:value={engagement.guildIds} options={guildChoices} label="Servers" info="All servers if none are selected" />
 				<FieldRow>
-					<ChannelTree bind:value={engagement.channelIds} {guilds} label="Channels" info="Every channel when none is checked" />
+					<ChannelTree bind:value={engagement.channelIds} {guilds} label="Channels" info="All channels if none are selected" />
 					<ChannelTree bind:value={engagement.deniedChannelIds} {guilds} label="Blocked channels" />
 				</FieldRow>
 			{/if}
 			<FieldRow>
-				<Chips bind:value={engagement.userIds} label="Users" info="Discord user ids, everyone when empty" numeric />
+				<Chips bind:value={engagement.userIds} label="Users" info="Discord user IDs. Leave empty to allow everyone." numeric />
 				<Chips bind:value={engagement.deniedUserIds} label="Blocked users" numeric />
 			</FieldRow>
 			<FieldRow>
-				<NumberField bind:value={engagement.maxBotChain} min={0} label="Bot messages in a row" info="Stops answering after this many" fallback={3} emptyZero />
-				<NumberField bind:value={engagement.maxConcurrent} min={0} label="Answers at once" fallback={4} emptyZero />
+				<NumberField bind:value={engagement.maxBotChain} min={0} label="Max consecutive bot messages" info="Stop replying after this many consecutive bot messages" fallback={3} emptyZero />
+				<NumberField bind:value={engagement.maxConcurrent} min={0} label="Concurrent replies" fallback={4} emptyZero />
 			</FieldRow>
 			<FieldRow wide>
-				<Duration bind:value={engagement.cooldownMs} base="ms" smallest="s" max={3_600_000} label="Pause per channel" emptyZero />
-				<Duration bind:value={engagement.userCooldownMs} base="ms" smallest="s" max={3_600_000} label="Pause per person" emptyZero />
+				<Duration bind:value={engagement.cooldownMs} base="ms" smallest="s" max={3_600_000} label="Channel cooldown" emptyZero />
+				<Duration bind:value={engagement.userCooldownMs} base="ms" smallest="s" max={3_600_000} label="User cooldown" emptyZero />
 			</FieldRow>
 		</FormSection>
 		<FormSection title="Commands">
@@ -102,9 +102,9 @@
 				<Text bind:value={engagement.prefix} label="Text prefix" info="Starts a text command, such as !" max={1} />
 			</FieldRow>
 			{#if guilds.length}
-				<Checklist bind:value={commands.guildIds} options={guildChoices} label="Register in" info="At once in the checked servers, up to an hour everywhere when none is" />
+				<Checklist bind:value={commands.guildIds} options={guildChoices} label="Command servers" info="Register commands immediately in selected servers. If none are selected, register globally, which can take up to an hour." />
 			{/if}
-			<MultiSelect bind:value={commands.disabled} options={commandRoles.map((r) => ({ value: r, label: r }))} label="Turned off" />
+			<MultiSelect bind:value={commands.disabled} options={commandRoles.map((r) => ({ value: r, label: r }))} label="Disabled commands" />
 			<KeyValues bind:value={names} label="Names" fixedKeys keyLabel="Command" valueLabel="Name" />
 		</FormSection>
 		<FormSection title="Memory">
@@ -113,22 +113,22 @@
 				<NumberField bind:value={memory.maxChars} min={0} label="Characters" fallback={8000} emptyZero />
 			</FieldRow>
 			<FieldRow wide>
-				<Duration bind:value={() => memory.windowMinutes * 60, (s) => (memory.windowMinutes = Math.round(s / 60))} base="s" max={604_800} label="No older than" emptyZero />
+				<Duration bind:value={() => memory.windowMinutes * 60, (s) => (memory.windowMinutes = Math.round(s / 60))} base="s" max={604_800} label="Max message age" emptyZero />
 				<Switch bind:checked={memory.includeNames} label="Author names" />
 			</FieldRow>
 		</FormSection>
 		<!-- A generation setting left empty is not sent, so the model makes it at its default, written under the box when its runtime lists it -->
 		<FormSection title="Media">
 			<FieldRow>
-				<NumberField bind:value={media.videoFrames} min={0} label="Video frames" info="Frames of a video shown to the model" emptyZero unset="none, the video only named" />
-				<BytesField bind:value={() => Number(media.maxUploadBytes), (n) => (media.maxUploadBytes = BigInt(Math.round(n)))} label="Largest attachment" info="The largest file the bot posts, for a server that takes no more" emptyZero unset="no limit" />
+				<NumberField bind:value={media.videoFrames} min={0} label="Video frames" info="Number of video frames to send to the model" emptyZero unset="No frames, filename only" />
+				<BytesField bind:value={() => Number(media.maxUploadBytes), (n) => (media.maxUploadBytes = BigInt(Math.round(n)))} label="Max attachment size" info="Maximum upload size. Set this to the server upload limit." emptyZero unset="no limit" />
 			</FieldRow>
 			<FieldRow>
 				<Text bind:value={media.imageSize} label="Image size" info="Width and height in pixels, as WIDTHxHEIGHT" unset={restsOn(imageModels, (m) => size(m.defaults?.images))} error={sizeError(media.imageSize)} />
 				<NumberField bind:value={media.imageSteps} min={0} label="Image steps" emptyZero unset={restsOn(imageModels, (m) => count(m.defaults?.images?.steps))} />
 			</FieldRow>
 			<FieldRow>
-				<NumberField bind:value={media.imageCount} min={0} label="Images" info="Made per request" emptyZero unset={restsOn(imageModels, (m) => count(m.defaults?.images?.n))} />
+				<NumberField bind:value={media.imageCount} min={0} label="Images" info="Number of images per request" emptyZero unset={restsOn(imageModels, (m) => count(m.defaults?.images?.n))} />
 				<Text bind:value={media.videoSize} label="Video size" info="Width and height in pixels, as WIDTHxHEIGHT" unset={restsOn(videoModels, (m) => size(m.defaults?.videos))} error={sizeError(media.videoSize)} />
 			</FieldRow>
 			<FieldRow>
@@ -149,7 +149,7 @@
 		<FormSection title="Shards">
 			<FieldRow>
 				<NumberField bind:value={spec.shardCount} min={0} label="Count" fallback={recommendedShards || undefined} emptyZero />
-				<Chips bind:value={() => spec.shardIds.map(String), (ids) => (spec.shardIds = ids.map(Number))} label="Run only" info="Shard numbers this host runs, all when empty" numeric />
+				<Chips bind:value={() => spec.shardIds.map(String), (ids) => (spec.shardIds = ids.map(Number))} label="Shard IDs" info="Shards to run on this host. Leave empty to run all shards." numeric />
 			</FieldRow>
 		</FormSection>
 	</div>

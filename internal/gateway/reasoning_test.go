@@ -186,7 +186,7 @@ func TestAnthropicDisabledThinkingRefused(t *testing.T) {
 	h.publishTemplate("thinker", alwaysThinkingTemplate, front)
 	body := `{"model":"thinker","max_tokens":8,"messages":[{"role":"user","content":"hello there"}],"thinking":{"type":"disabled"}}`
 	r := h.do(http.MethodPost, "/v1/messages", body, "anthropic-version", "2023-06-01")
-	if r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "no variable that turns thinking off") {
+	if r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "no option to disable reasoning") {
 		t.Fatalf("status %d: %s", r.status, r.body)
 	}
 }

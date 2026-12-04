@@ -63,13 +63,13 @@ export function cell(h: SearchHit, c: HitColumn, runtimes: Map<number, string>):
 			value = c.id === 'runtimes' ? [...runtimes].filter(([bit]) => (Number(v) & bit) !== 0).map(([, name]) => name).join(', ') : listed(v);
 			break;
 		default:
-			value = c.id === 'kind' ? (v === ModelKind.UNSPECIFIED ? '' : enumLabel(ModelKindSchema, Number(v))) : String(v ?? '');
+			value = c.id === 'kind' ? (h.kinds.length ? h.kinds : [h.kind]).filter((k) => k !== ModelKind.UNSPECIFIED).map((k) => enumLabel(ModelKindSchema, k)).join(', ') : String(v ?? '');
 	}
 	if (!wordy(c)) return { value: value || blank, tip };
 	return { value: value || blank, tip: value.length > whole ? value : undefined, clip: true };
 }
 
-const blank = '\u2014';
+const blank = 'N/A';
 
 // The values most a set filter names in full, the rest counted after them
 const named = 2;

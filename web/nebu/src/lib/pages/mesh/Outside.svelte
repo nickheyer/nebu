@@ -37,10 +37,10 @@
 		if (!s) return [];
 		return [
 			{ id: 'name', label: 'Name', value: s.nodeName || 'unnamed', note: s.nodeId ? `id ${shortId(s.nodeId)}` : undefined, tip: s.nodeId || undefined, wide: true },
-			{ id: 'listen', label: 'Listening on', value: s.listen || 'nothing', mono: s.listen !== '', quiet: !s.listen, lamp: s.listen ? undefined : 'warning', note: s.listen ? undefined : 'no other node can call it', wide: s.listen !== '' },
-			{ id: 'address', label: 'Reached at', value: s.address || 'nowhere', mono: s.address !== '', quiet: !s.address, note: s.address ? undefined : s.listen ? 'it listens on this machine alone' : 'nothing listens', wide: s.address !== '' },
-			{ id: 'announce', label: 'Beacons', value: s.announce ? 'on' : 'off', lamp: s.announce ? 'success' : undefined, quiet: !s.announce, note: s.announce ? 'nodes nearby hear it' : 'it stays silent' },
-			{ id: 'heard', label: 'Heard nearby', value: num(meshes.length + nodes.length), note: `${plural(meshes.length, 'mesh', 'meshes')}, ${plural(nodes.length, 'node')}` }
+			{ id: 'listen', label: 'Listening on', value: s.listen || 'nothing', mono: s.listen !== '', quiet: !s.listen, lamp: s.listen ? undefined : 'warning', note: s.listen ? undefined : 'unreachable from other nodes', wide: s.listen !== '' },
+			{ id: 'address', label: 'Reached at', value: s.address || 'nowhere', mono: s.address !== '', quiet: !s.address, note: s.address ? undefined : s.listen ? 'listening on localhost only' : 'not listening', wide: s.address !== '' },
+			{ id: 'announce', label: 'Beacons', value: s.announce ? 'on' : 'off', lamp: s.announce ? 'success' : undefined, quiet: !s.announce, note: s.announce ? 'visible to nearby nodes' : 'not advertising' },
+			{ id: 'heard', label: 'Discovered nearby', value: num(meshes.length + nodes.length), note: `${plural(meshes.length, 'mesh', 'meshes')}, ${plural(nodes.length, 'node')}` }
 		];
 	});
 	const heard = $derived(meshes.length > 0 || nodes.length > 0);
@@ -54,7 +54,7 @@
 			await rpc.mesh.ask({ meshHash, nodeId, address });
 			toast.success('Asked to join');
 		} catch (err) {
-			toast.error('Ask failed', reason(err));
+			toast.error('Join request failed', reason(err));
 		} finally {
 			asking = '';
 		}
@@ -123,7 +123,7 @@
 		joining = true;
 		try {
 			const res = await rpc.mesh.join({ token: joinToken.trim() });
-			toast.success(`Joined ${res.mesh?.name ?? 'the mesh'}`);
+			toast.success(`Joined ${res.mesh?.name ?? 'mesh'}`);
 			joinOpen = false;
 		} catch (err) {
 			toast.error('Join failed', reason(err));
@@ -204,7 +204,7 @@
 
 {#if !heard && admissions.length === 0}
 	<Card title="Nearby">
-		<Empty icon={ShareNetworkIcon} text="No node or mesh heard on this network" hint={status?.announce ? 'Nodes on the same network find each other by beacon. One further away joins with a token made by a member of the mesh.' : 'Beacons are off on this node, so it hears no other and no other hears it. A node joins a mesh with a token made by one of its members.'} />
+		<Empty icon={ShareNetworkIcon} text="No nodes or meshes discovered on this network" hint={status?.announce ? 'Nodes on the same network use beacons to discover each other. Nodes on other networks can join with a token from a mesh member.' : 'Beacons are disabled, so this node cannot discover nearby nodes or advertise itself. Use a token from a mesh member to join.'} />
 	</Card>
 {:else if heard && admissions.length}
 	<Columns ratio="3/2">
@@ -244,7 +244,7 @@
 </Dialog>
 
 <Dialog bind:open={joinOpen} title="Join with a token" confirm="Join" busy={joining} needs={joinToken.trim() ? '' : 'Paste the join token'} onconfirm={join}>
-	<p class="secondary">A member of the mesh makes the token on its Mesh page, under Token, and it works until the time it was given runs out.</p>
+	<p class="secondary">A mesh member can create a join token under Token on the Mesh page. Use it before it expires.</p>
 	<Secret bind:value={joinToken} label="Join token" required />
 </Dialog>
 

@@ -306,7 +306,8 @@ func Of(d *v1.Descriptor) *Family {
 	switch d.GetKind() {
 	case v1.ModelKind_MODEL_KIND_DIFFUSION:
 		return Get(diffusion.Canonical(diffusion.FamilyOf(d)))
-	case v1.ModelKind_MODEL_KIND_LANGUAGE:
+	// A transcription checkpoint is laid out as a language model's is: weights, config and tokenizer
+	case v1.ModelKind_MODEL_KIND_LANGUAGE, v1.ModelKind_MODEL_KIND_TRANSCRIPTION:
 		return Get(Language)
 	case v1.ModelKind_MODEL_KIND_SPEECH:
 		return Get(Speech)

@@ -69,7 +69,7 @@
 	let saveError = $state<string | undefined>(undefined);
 	const dirty = $derived(editing === undefined || pattern !== start.pattern || streamGb !== start.streamGb || tflops !== start.tflops || fixedSeconds !== start.fixedSeconds);
 	// What the profile still needs, the first thing missing
-	const missing = $derived(pattern.trim() === '' ? 'Give the pattern of the devices it matches' : streamGb <= 0 ? 'Give its memory bandwidth' : tflops <= 0 ? 'Give its compute' : '');
+	const missing = $derived(pattern.trim() === '' ? 'Enter a device name pattern' : streamGb <= 0 ? 'Enter the memory bandwidth' : tflops <= 0 ? 'Enter the compute performance' : '');
 
 	function edit(p?: DeviceProfile) {
 		editing = p?.pattern;
@@ -88,7 +88,7 @@
 		try {
 			const profile = create(DeviceProfileSchema, { pattern: pattern.trim(), streamBytesPerSecond: streamGb * 1e9, computeFlops: tflops * 1e12, fixedSeconds });
 			profiles = (await rpc.mesh.setDeviceProfile({ profile })).profiles;
-			toast.success(`Saved ${profile.pattern}`);
+			toast.success(editing === undefined ? `Created ${profile.pattern}` : `Saved ${profile.pattern}`);
 			editorOpen = false;
 		} catch (err) {
 			saveError = reason(err);
@@ -109,14 +109,14 @@
 </script>
 
 {#snippet list()}
-	<Card title="Device profiles" info="Speeds assumed for a device when a model is split" flush>
+	<Card title="Device profiles" info="Device performance estimates used to plan distributed models" flush>
 		{#snippet tools()}
 			<NeoButton class="primary" elevation={2} onclick={() => edit()}>{#snippet icon()}<PlusIcon size={16} />{/snippet}Profile</NeoButton>
 		{/snippet}
 		{#if !loaded}
 			<Skeleton rows={4} dot={false} secondary="12ch" facts={2} action={false} />
 		{:else if profiles.length === 0}
-			<Empty icon={GaugeIcon} text="No device profiles" hint="A profile states the speeds to assume for a device when a model is split over several" />
+			<Empty icon={GaugeIcon} text="No device profiles" hint="Add device performance estimates for planning models across multiple devices." />
 		{:else}
 			<List head={{ primary: 'Pattern', secondary: 'Stream', facts: ['Compute', 'Fixed'] }}>
 				{#each profiles as p (p.pattern)}
@@ -137,7 +137,7 @@
 		{/if}
 	</Card>
 	{#if loaded && ratios.length}
-		<Card title="Ratios" info="Learned from formations that ran" flush>
+		<Card title="Ratios" info="Measured from previous formations" flush>
 			<List head={{ primary: 'Shape', secondary: 'Runtime', facts: ['First token ratio', 'Per token ratio', 'Samples'] }}>
 				{#each ratios as r, i (i)}
 					<ListRow
@@ -145,7 +145,7 @@
 						primaryTip={r.updatedAt ? `updated ${when(r.updatedAt)}` : undefined}
 						secondary={r.runtimeId}
 						secondaryWidth="16ch"
-						facts={[{ value: r.ttftRatio.toFixed(2), tip: 'Measured time to first token over the planned one' }, { value: r.tptRatio.toFixed(2), tip: 'Measured time per output token over the planned one' }, { value: num(r.samples) }]}
+						facts={[{ value: r.ttftRatio.toFixed(2), tip: 'Measured time to first token divided by the estimate' }, { value: r.tptRatio.toFixed(2), tip: 'Measured time per output token divided by the estimate' }, { value: num(r.samples) }]}
 					>
 						{#snippet badges()}{#if r.linkClass}<StateWord label={linkLabel(r.linkClass)} lamp={linkLamp(r.linkClass)} />{/if}{/snippet}
 					</ListRow>

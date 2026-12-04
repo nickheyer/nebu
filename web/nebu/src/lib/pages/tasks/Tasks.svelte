@@ -83,7 +83,7 @@
 	// When a run ended comes first, so a row cut to one fact still says when it ran
 	function historyFacts(t: Task) {
 		return [
-			{ value: t.finishedAt ? ago(t.finishedAt, clockTick.now) : '\u2014', tip: t.finishedAt ? when(t.finishedAt) : 'Not finished' },
+			{ value: t.finishedAt ? ago(t.finishedAt, clockTick.now) : 'N/A', tip: t.finishedAt ? when(t.finishedAt) : 'Not finished' },
 			{ value: duration(t.startedAt ?? t.createdAt, t.finishedAt, clockTick.now) }
 		];
 	}

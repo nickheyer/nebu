@@ -125,7 +125,7 @@
 			<div class="actions">
 				<Tip text={running ? 'Running' : undefined} tag="span">
 					<Confirm label="Remove" question="Remove {m.repo}{m.group ? ` ${m.group}` : ''}?" danger disabled={running} placement="top-start" onconfirm={remove}>
-						{#snippet body()}<Switch bind:checked={collect} label="Delete its files" info="Files another model uses stay" compact />{/snippet}
+						{#snippet body()}<Switch bind:checked={collect} label="Delete its files" info="Files shared with other models are kept" compact />{/snippet}
 					</Confirm>
 				</Tip>
 				<span class="fill"></span>

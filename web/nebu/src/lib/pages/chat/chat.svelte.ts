@@ -204,7 +204,7 @@ export class ChatSession {
 	async #again(servers: ToolServerStatus[], mode: Mode): Promise<void> {
 		if (mode !== 'image' && mode !== 'video') return this.answer(servers);
 		const prompt = this.turns.findLast((t) => t.role === 'user');
-		if (!prompt) throw new Error(`no prompt comes before it to make ${mode === 'image' ? 'an image' : 'a video'} from`);
+		if (!prompt) throw new Error(`no earlier prompt is available to generate ${mode === 'image' ? 'an image' : 'a video'}`);
 		if (mode === 'image') await this.makeImages(prompt.text, [], false);
 		else await this.makeVideo(prompt.text, [], false);
 	}

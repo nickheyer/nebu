@@ -1,0 +1,137 @@
+package runtimes
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/nickheyer/nebu/pkg/estimate"
+	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/triage"
+)
+
+type Hear struct{}
+
+func (Hear) ID() string   { return "nebu-hear" }
+func (Hear) Name() string { return "NebuHear" }
+func (Hear) Description() string {
+	return "Transcribes with a NeMo transducer in ONNX form, run inside nebu by ONNX Runtime on the CPU"
+}
+
+func (Hear) Formats() []string { return []string{"onnx"} }
+
+// The model types of a NeMo ONNX export's config the engine decodes.
+func (Hear) Architectures() []string { return []string{"nemo-conformer-tdt", "nemo-conformer-rnnt"} }
+
+// The engine decodes those exports and nothing else.
+func (Hear) OwnAlone() {}
+
+func (Hear) Kind() v1.ModelKind { return v1.ModelKind_MODEL_KIND_TRANSCRIPTION }
+func (Hear) API() v1.ApiFlavor  { return v1.ApiFlavor_API_FLAVOR_OPENAI }
+
+func (Hear) Requirements() []string         { return nil }
+func (Hear) Unmet(*v1.HostProfile) []string { return nil }
+
+func (Hear) Methods() []Method {
+	return []Method{
+		{ID: "adopt", Description: "Use an installed ONNX Runtime library, such as /usr/lib/libonnxruntime.so", Kind: v1.InstallKind_INSTALL_KIND_ADOPTED, Binaries: []string{"libonnxruntime.so"}},
+		{ID: "source", Description: "Fetch ONNX Runtime's library from its package on PyPI", Kind: v1.InstallKind_INSTALL_KIND_BUILT, RecipeID: "onnxruntime"},
+	}
+}
+
+func (Hear) Params() []*v1.Param {
+	return []*v1.Param{
+		{Name: "threads", Label: "Threads", Type: v1.ParamType_PARAM_TYPE_INT, Min: 1, Step: 1, Group: "Compute", Flag: "--threads", Placeholder: "by ONNX Runtime",
+			Description: "CPU threads per graph"},
+	}
+}
+
+// Runs nebu hear on the directory the group is stored in.
+func (r Hear) Launch(in Launch) (*Command, error) {
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"hear", "--listen", net.JoinHostPort(in.Host, strconv.Itoa(in.Port)), "--library", in.Install.Path, "--model", in.Model.GetPath(), "--served", in.Name}
+	flags, env, emitted := Flags(r.Params(), in.Params)
+	return &Command{Command: self, Args: append(args, flags...), Env: env, Params: emitted, Port: in.Port}, nil
+}
+
+func (Hear) Prepares(string) bool             { return false }
+func (Hear) Prepare(Launch) (*Command, error) { return nil, nil }
+func (Hear) PrepareTimeout() time.Duration    { return 0 }
+func (Hear) StopGrace() time.Duration         { return 5 * time.Second }
+func (Hear) Probes() []Probe                  { return nil }
+func (Hear) Measure([]string) []*v1.Measurement {
+	return nil
+}
+func (Hear) Triage() []triage.Set { return []triage.Set{triage.Hear{}} }
+
+func (Hear) Health() Health {
+	return Health{Path: "/health", Interval: time.Second, SlowAfter: 2 * time.Minute}
+}
+
+// The graphs are held in host memory.
+func (Hear) Policy() *estimate.Policy {
+	policy := &estimate.Policy{Margin: 0.05, OverheadBytes: func(*estimate.Scope) uint64 { return 1 << 30 }}
+	for _, kind := range []v1.TensorGroupKind{v1.TensorGroupKind_TENSOR_GROUP_KIND_EMBEDDING, v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, v1.TensorGroupKind_TENSOR_GROUP_KIND_OUTPUT,
+		v1.TensorGroupKind_TENSOR_GROUP_KIND_VISION, v1.TensorGroupKind_TENSOR_GROUP_KIND_AUDIO, v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, v1.TensorGroupKind_TENSOR_GROUP_KIND_OTHER} {
+		policy.Groups = append(policy.Groups, estimate.GroupRule{Kind: kind, Pool: v1.PoolKind_POOL_KIND_HOST})
+	}
+	policy.States = func(*estimate.Scope) []*v1.ParamState {
+		return []*v1.ParamState{bounds("threads", 1, 256, 1)}
+	}
+	return policy
+}
+
+func (Hear) Shapes(*v1.Install) []v1.Shape { return []v1.Shape{v1.Shape_SHAPE_SOLO} }
+
+func (Hear) Roles(shape v1.Shape) []Role {
+	if shape == v1.Shape_SHAPE_SOLO {
+		return soloRoles()
+	}
+	return nil
+}
+
+func (r Hear) LaunchSeat(in Launch) (*Command, error) {
+	if in.Seat == nil {
+		return nil, fmt.Errorf("%w: a seat launch needs a seat block", ErrParam)
+	}
+	if _, err := RoleOf(r, in.Seat); err != nil {
+		return nil, err
+	}
+	return r.Launch(in)
+}
+
+func (Hear) Transport([]string) string                           { return "" }
+func (Hear) Metrics() *v1.MetricNames                            { return &v1.MetricNames{HealthPath: "/health"} }
+func (Hear) MetricsPort(_ map[string]string, port int) int       { return port }
+func (Hear) AppProtocol(map[string]string) v1.AppProtocol        { return v1.AppProtocol_APP_PROTOCOL_HTTP }
+func (Hear) GRPCPort(map[string]string, int) int                 { return 0 }
+func (Hear) PortSpan(Launch) int                                 { return 1 }
+func (Hear) Ranks(map[string]string) int                         { return 1 }
+func (Hear) ExpertParallel(map[string]string) int                { return 1 }
+func (Hear) Capacity(map[string]string) uint32                   { return 0 }
+func (Hear) KVCapacity(map[string]string, *v1.MemoryPlan) uint32 { return 0 }
+func (Hear) Adapters(string, map[string]string) AdapterClient    { return nil }
+func (Hear) Sleeper(string, map[string]string) SleepClient       { return nil }
+
+func (Hear) Inventory(Launch, map[string]string) (*v1.RuntimeInventory, error) {
+	return &v1.RuntimeInventory{Modalities: []string{ModalityTranscription}, Accelerator: "cpu"}, nil
+}
+
+func (Hear) Audio(map[string]string, *v1.RuntimeInventory) ([]string, bool) {
+	return []string{CapabilityTranscription}, false
+}
+
+// It answers json, text and verbose_json with word times. The gateway makes subtitles of those.
+func (Hear) Transcription(map[string]string, *v1.Descriptor) *TranscriptionTraits {
+	return &TranscriptionTraits{Timestamps: true, Formats: []string{"json", "text", "verbose_json"}}
+}
+
+func (Hear) PortRule() triage.Rule { return Relay{}.PortRule() }
+
+// Exports carry their config's model type as a tag.
+func (r Hear) Catalog() (string, []string) { return TaskTranscription, r.Architectures() }

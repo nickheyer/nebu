@@ -4,6 +4,7 @@ package nebu.v1;
 
 import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
+import "nebu/v1/runtime.proto";
 
 option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
 
@@ -12,13 +13,13 @@ enum VoiceKind {
   VOICE_KIND_UNSPECIFIED = 0;
   // Cloned from a recording of someone speaking
   VOICE_KIND_CLONED = 1;
-  // Described in words, then frozen into a clip so that it sounds the same every time
+  // Voice generated from a description and saved as a reference clip for consistent speech.
   VOICE_KIND_DESIGNED = 2;
-  // One a speech model speaks in by itself, by the model's own name for it
+  // Built-in voice identified by its name in the speech model.
   VOICE_KIND_PRESET = 3;
 }
 
-// The clip a voice speaks from, as the daemon keeps it: mono 16 bit WAV
+// Voice reference clip stored as a WAV file.
 message VoiceSample {
   string media_type = 1;
   uint64 size_bytes = 2;
@@ -26,50 +27,50 @@ message VoiceSample {
   uint32 sample_rate = 4;
 }
 
-// How to sound, kept once and named by every request after
+// Saved voice configuration that requests can reference by name.
 message Voice {
   string id = 1;
-  // What a request's voice field says, unique among its owner's voices
+  // Name used in the request's voice field. Must be unique among the owner's voices.
   string name = 2 [(buf.validate.field).string.max_len = 64];
   VoiceKind kind = 3;
-  // The speech route the voice was made for, any route that can speak it when empty
+  // Speech route for this voice. Empty allows any compatible route.
   string model = 4 [(buf.validate.field).string.max_len = 256];
-  // The language the voice speaks unless a request names another, as a name or a code
+  // Default language name or code. Requests can override it.
   string language = 5 [(buf.validate.field).string.max_len = 64];
-  // What the clip says. A speech model continues from the clip and its words, so a wrong transcript spoils the voice
+  // Transcript of the reference clip. It must match the recording because the speech model uses both to generate
+  // the voice.
   string transcript = 6 [(buf.validate.field).string.max_len = 4000];
-  // The design a designed voice was made from, or a style laid over a cloned one
+  // Voice design description or style instructions for a cloned voice.
   string instructions = 7 [(buf.validate.field).string.max_len = 4000];
   // The model's own name for a preset voice
   string preset = 8 [(buf.validate.field).string.max_len = 128];
   // Speaking rate, 1 when zero
   double speed = 9 [(buf.validate.field).double = {
     gte: 0
-    lte: 4
     finite: true
   }];
-  // Settings the speech model takes for this voice, such as num_step, sent as its extra parameters
+  // Default request settings for this voice, using the parameter names supported by its route.
   map<string, string> params = 10;
   VoiceSample sample = 11;
-  // Whether every account may speak with the voice
+  // Whether all accounts can use this voice.
   bool shared = 12;
-  // Who said this voice may be copied and how, required of a cloned voice before it is shared
+  // Voice cloning consent: who granted permission and how.
   string consent = 13 [(buf.validate.field).string.max_len = 1000];
   google.protobuf.Timestamp created_at = 14;
   google.protobuf.Timestamp updated_at = 15;
-  // Whether the voice is the caller's own, false for one another account shares
+  // Whether the caller owns this voice. False for voices shared by another account.
   bool mine = 16;
   string description = 17 [(buf.validate.field).string.max_len = 1000];
-  // Why the voice cannot be spoken with now, empty when it can
+  // Reason the voice is unavailable. Empty when ready to use.
   string error = 18;
 }
 
-// Asks for the caller's voices and the shared ones whose name, model or description holds every word of the query
+// Lists the caller's voices and shared voices matching every query word in their name, model, or description.
 message ListVoicesRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
 }
 
-// Returns voices by name, the caller's own first
+// Returns voices sorted by name, with the caller's own voices first.
 message ListVoicesResponse {
   repeated Voice voices = 1;
 }
@@ -83,13 +84,13 @@ message GetVoiceResponse {
   Voice voice = 1;
 }
 
-// Makes a voice. A cloned voice needs a recording, a designed one instructions and either the clip a preview made of
-// them or a sentence for the daemon to make one from, a preset neither
+// Creates a voice. Cloned voices require a recording. Designed voices require instructions and either a preview
+// clip or text to generate one. Preset voices require neither.
 message CreateVoiceRequest {
   Voice voice = 1 [(buf.validate.field).required = true];
-  // The recording, in any format the daemon reads: WAV always, others where the host has ffmpeg
+  // Reference recording. WAV is always supported. Other formats require ffmpeg on the host.
   bytes sample = 2;
-  // What a designed voice says in the clip made for it when no sample is given
+  // Text for generating a designed voice's reference clip when no sample is supplied.
   string text = 3 [(buf.validate.field).string.max_len = 1000];
 }
 
@@ -113,7 +114,7 @@ message DeleteVoiceRequest {
 
 message DeleteVoiceResponse {}
 
-// Fetches the clip a voice speaks from
+// Fetches the voice's reference clip.
 message GetVoiceSampleRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
 }
@@ -123,7 +124,7 @@ message GetVoiceSampleResponse {
   bytes data = 2;
 }
 
-// Speaks a sentence in a voice not saved yet, or in a saved one named by id alone
+// Generates a preview from an unsaved voice configuration or a saved voice ID.
 message PreviewVoiceRequest {
   Voice voice = 1 [(buf.validate.field).required = true];
   bytes sample = 2;
@@ -133,71 +134,86 @@ message PreviewVoiceRequest {
   }];
 }
 
-// Returns the sentence as a WAV clip, which a designed voice may be saved with as its sample
+// Returns a WAV preview. Can be saved as a designed voice's reference sample.
 message PreviewVoiceResponse {
   bytes audio = 1;
   VoiceSample sample = 2;
 }
 
-// Writes out what a recording says, by the default transcription route
+// Transcribes a recording using the default transcription route.
 message TranscribeSampleRequest {
   bytes sample = 1 [(buf.validate.field).bytes.min_len = 1];
   string language = 2 [(buf.validate.field).string.max_len = 64];
 }
 
-// Returns the words, and the recording as the daemon would keep it
+// Returns the transcript and the recording in its storage format.
 message TranscribeSampleResponse {
   string text = 1;
   VoiceSample sample = 2;
-  // The transcription route that wrote it out
+  // Route used to transcribe the recording.
   string model = 3;
 }
 
-// What a speech family lets a voice say of itself, for the forms that make one
-message SpeechFamily {
-  string id = 1;
-  string name = 2;
-  bool clones = 3;
-  bool designs = 4;
-  bool presets = 5;
-  // The words a design may hold, by what they describe, empty for a family taking any description
-  repeated VoiceAttribute attributes = 6;
-  // Sounds a text may hold in brackets, such as [laughter]
-  repeated string sounds = 7;
-  // The shortest and the longest clip a clone is best made from, in seconds
-  double clip_min_seconds = 8;
-  double clip_max_seconds = 9;
-}
-
-// One thing a design may say, with the words for it
-message VoiceAttribute {
-  string id = 1;
+// Built-in model voice.
+message ModelVoice {
+  // What a request's voice field says
+  string name = 1;
   string label = 2;
-  repeated string choices = 3;
-  // What the choices apply to when not everything, such as English text only
-  string note = 4;
+  string language = 3;
+  string gender = 4;
+  string description = 5;
 }
 
-// A ready route that speaks, with what its model's family takes
+// Ready speech route and its supported request settings.
 message SpeechRoute {
   string name = 1;
-  SpeechFamily family = 2;
-  // The names the route speaks in by itself
-  repeated string presets = 3;
+  // The voices the endpoint lists
+  repeated ModelVoice voices = 2;
+  // Default voice for requests that omit one. Empty for routes that use a separate reference clip for each
+  // caller.
+  string default_voice = 3;
+  // The runtime behind the route, empty for a server joined by address
+  string runtime = 4;
+  // Whether requests support reference clips for cloned or designed voices.
+  bool reference = 5;
+  // A clip needs the words it says
+  bool transcript = 6;
+  // Instructions are read
+  bool instructions = 7;
+  // Whether to forward voice names missing from the endpoint's voice list.
+  bool any_voice = 8;
+  // The settings a request or a voice may carry
+  repeated Param params = 9;
+  // Languages supported by the endpoint. Empty means unrestricted or unspecified.
+  repeated string languages = 10;
+}
+
+// A ready route that transcribes
+message TranscriptionRoute {
+  string name = 1;
+  // Supported transcription languages. Empty means unrestricted or unspecified.
+  repeated string languages = 2;
+  // Whether the route has a transcription endpoint. When unset, the gateway transcribes through an audio chat
+  // model.
+  bool native = 3;
+  bool translates = 4;
+  bool streams = 5;
+  bool timestamps = 6;
+  string runtime = 7;
 }
 
 message ListSpeechRoutesRequest {}
 
-// Returns the routes that speak and the ones that transcribe, ready ones only
+// Returns ready speech and transcription routes.
 message ListSpeechRoutesResponse {
   repeated SpeechRoute speech = 1;
-  repeated string transcription = 2;
-  // The route a request naming no model is spoken by, empty when nothing speaks
-  string default_speech = 3;
-  // The route that writes out what is said where none is named, empty when nothing transcribes
-  string default_transcription = 4;
-  // The voice a request naming none is spoken in, empty for the model's own
-  string default_voice = 5;
+  // Default speech route. Empty when no speech route is available.
+  string default_speech = 2;
+  // Default transcription route. Empty when no transcription route is available.
+  string default_transcription = 3;
+  // Default voice. Empty uses the model's default.
+  string default_voice = 4;
+  repeated TranscriptionRoute transcribers = 5;
 }
 
 // Voices, each account's own and the ones shared with everyone

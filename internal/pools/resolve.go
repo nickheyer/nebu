@@ -225,7 +225,7 @@ func (m *Manager) Resolve(ctx context.Context, clientModel string) (datalayer.Po
 	}
 	t, drawn := m.draw(ctx, v, r)
 	if !drawn {
-		return datalayer.Pool{}, "", fmt.Errorf("%w: route %s has no target left whose condition holds", requestcontrol.ErrNoReadyEndpoints, r.route)
+		return datalayer.Pool{}, "", fmt.Errorf("%w: no target in route %s meets its condition", requestcontrol.ErrNoReadyEndpoints, r.route)
 	}
 	pool, ok := m.store.Pool(t.pool)
 	if !ok {

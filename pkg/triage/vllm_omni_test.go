@@ -19,7 +19,7 @@ func TestVLLMOmniRulesReadItsOwnLines(t *testing.T) {
 		"(APIServer pid=2004395) ERROR 11-30 23:27:28 [inline_stage_diffusion_client.py:193] RuntimeError: Failed to load OmniVoice ASR model 'openai/whisper-large-v3-turbo' on device cuda:0: We couldn't connect to 'https://huggingface.co' to load the files, and couldn't find them in the cached files.",
 		"(APIServer pid=2004395) WARNING 11-30 23:27:28 [stage_pool.py:213] Stage-0 failed 2 consecutive stage executions; the stage worker is likely corrupted. Rejecting further requests until the engine is restarted.",
 	)
-	if len(breaker) != 2 || !strings.Contains(breaker["engine-refuses"], "two requests in a row failed") || breaker["clip-without-words"] != "a reference clip came without its transcript, so the server tried to load openai/whisper-large-v3-turbo to write one" {
+	if len(breaker) != 2 || !strings.Contains(breaker["engine-refuses"], "two consecutive engine requests failed") || breaker["clip-without-words"] != "the reference clip had no transcript. The server tried to load openai/whisper-large-v3-turbo for transcription." {
 		t.Fatalf("the breaker and what tripped it, the hub line standing behind the clip's: %v", breaker)
 	}
 	// The same breaker tripped by two requests for no steps, as the server nebu launched logged it
@@ -28,7 +28,7 @@ func TestVLLMOmniRulesReadItsOwnLines(t *testing.T) {
 		"(APIServer pid=2269039) WARNING 12-01 00:21:25 [stage_pool.py:213] Stage-0 failed 2 consecutive stage executions; the stage worker is likely corrupted. Rejecting further requests until the engine is restarted.",
 		"(APIServer pid=2269039) ERROR 12-01 00:21:25 [serving_speech.py:2699] RuntimeError: Diffusion request speech-822c1083ddc229f5-a4dbc880 must have positive total_steps, got -3",
 	)
-	if len(steps) != 2 || steps["steps-not-positive"] != "a request asked for 0 denoising steps" || steps["engine-refuses"] == "" {
+	if len(steps) != 2 || steps["steps-not-positive"] != "Invalid denoising step count: 0" || steps["engine-refuses"] == "" {
 		t.Fatalf("the breaker tripped by a step count: %v", steps)
 	}
 	// A launch directory without the part the checkpoint loads
@@ -56,7 +56,7 @@ func TestVLLMOmniRulesReadItsOwnLines(t *testing.T) {
 	}
 	// A stage setting the stage's engine does not take
 	field := scan("ValueError: Unknown diffusion config field(s) for stage 0: 'default_sampling_params'")
-	if len(field) != 1 || field["stage-setting"] != "stage 0 takes no setting named 'default_sampling_params'" {
+	if len(field) != 1 || field["stage-setting"] != "stage 0 does not support setting 'default_sampling_params'" {
 		t.Fatalf("an unknown stage setting: %v", field)
 	}
 	// Per step execution with no step count

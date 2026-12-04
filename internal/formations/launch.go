@@ -52,7 +52,7 @@ const (
 func (m *Manager) Run(ctx context.Context, run *v1.RunRequest) (*v1.Formation, *v1.Task, error) {
 	// A seat request carries its block and would conduct a formation named for the seat, so it is refused
 	if seat := run.GetSeat(); seat != nil {
-		return nil, nil, fmt.Errorf("%w: %s is a %s seat of the formation %s, not a formation of its own; run %s", ErrFormation, run.GetName(), seat.GetRole(), seat.GetName(), seat.GetName())
+		return nil, nil, fmt.Errorf("%w: %s is a %s seat in formation %s. Run %s to launch the formation.", ErrFormation, run.GetName(), seat.GetRole(), seat.GetName(), seat.GetName())
 	}
 	if run.GetSlotId() != "" {
 		if m.SlotView == nil {
@@ -101,7 +101,7 @@ func (m *Manager) relaunch(ctx context.Context, prev *v1.Formation) (*v1.Formati
 		return nil, nil, err
 	}
 	if len(dropped) > 0 {
-		p.plan.Detail = strings.TrimSuffix(p.plan.GetDetail(), ".") + fmt.Sprintf("; %s left the mesh and dropped out of the span", strings.Join(dropped, ", "))
+		p.plan.Detail = strings.TrimSuffix(p.plan.GetDetail(), ".") + fmt.Sprintf(". %s left the mesh and was removed from the span", strings.Join(dropped, ", "))
 	}
 	return m.start(ctx, run, p, prev)
 }
@@ -455,7 +455,7 @@ func (m *Manager) canary(ctx context.Context, h *tasks.Handle, id string) error 
 	breakEven, window := f.GetPlan().GetRelayBreakEvenPrompt(), f.GetPlan().GetContext()
 	words := breakEven + canaryMargin
 	if window > 0 && words+canaryMargin >= window {
-		return fmt.Errorf("%w: the plan's relay break even of %d tokens leaves no room under its %d token context, so no request takes the pair", ErrFormation, breakEven, window)
+		return fmt.Errorf("%w: relay break-even length of %d tokens exceeds the usable context of %d tokens. No request can use this pair.", ErrFormation, breakEven, window)
 	}
 	owner := ownerOf(id)
 	name := f.GetName() + ".canary"
@@ -1163,7 +1163,7 @@ func (m *Manager) degrade(id, why string) {
 	if next := nextRelaunches(f); next > maxRelaunches {
 		m.Log.Warn("formation degraded repeatedly, not relaunched", "formation", f.GetName(), "relaunches", f.GetRelaunches())
 		m.update(id, func(r *v1.Formation) {
-			r.Error = fmt.Sprintf("%s; degraded %d times in a row within %s of ready, so it stays stopped; run it again to retry", why, f.GetRelaunches()+1, relaunchStable)
+			r.Error = fmt.Sprintf("%s. Degraded %d consecutive times within %s of becoming ready. The formation remains stopped. Run it again to retry.", why, f.GetRelaunches()+1, relaunchStable)
 			r.DesiredRunning = false
 		})
 		m.Mesh.Bump()
@@ -1177,7 +1177,7 @@ func (m *Manager) degrade(id, why string) {
 	}
 	if _, _, err := m.relaunch(m.base, f); err != nil {
 		m.Log.Warn("formation relaunch failed", "formation", f.GetName(), "err", err)
-		m.update(id, func(r *v1.Formation) { r.Error = why + "; relaunch failed: " + err.Error() })
+		m.update(id, func(r *v1.Formation) { r.Error = why + ". Relaunch failed: " + err.Error() })
 	}
 }
 

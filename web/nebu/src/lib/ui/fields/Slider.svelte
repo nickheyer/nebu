@@ -65,7 +65,7 @@
 		return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
 	});
 	const unset = $derived(value === undefined);
-	// A hollow knob marks where an unset value rests, no knob when it rests on no number
+	// A hollow knob marks where an unset value rests, no knob when it defaults to no number
 	const ghost = $derived(unset && rest !== undefined);
 	const bare = $derived(off || (unset && rest === undefined && optional));
 	const at = $derived(value !== undefined && !off ? place(value, span) : rest !== undefined ? place(rest, span) : 0);
@@ -149,7 +149,7 @@
 		touched = undefined;
 	}
 
-	// Steps from the value, one with no place on the rail first taking the number it rests on or the rail's start
+	// Steps from the value, one with no place on the rail first taking the number it defaults to or the rail's start
 	function bump(up: boolean, times: number) {
 		if (value === undefined || off) return take(rest ?? min);
 		const next = value + (up ? step : -step) * times;
@@ -231,7 +231,7 @@
 		knob?.focus({ preventScroll: true });
 	}
 
-	// What the value rests on in words, a named number by its name and a number with its unit
+	// What the value defaults to in words, a named number by its name and a number with its unit
 	const restWords = $derived.by(() => {
 		if (restingText !== undefined) return restingText;
 		if (resting === undefined || resting === '') return undefined;
@@ -241,7 +241,7 @@
 	});
 	// Named numbers offered as buttons, all but the one set and the one the value rests on
 	const offers = $derived(names.filter((n) => n.value !== value && String(n.value) !== String(resting ?? '')));
-	const spoken = $derived(value === undefined ? ['unset', restWords === undefined ? '' : `rests on ${restWords}`].filter(Boolean).join(', ') : [reading, name ? '' : unit].filter(Boolean).join(' '));
+	const spoken = $derived(value === undefined ? ['unset', restWords === undefined ? '' : `defaults to ${restWords}`].filter(Boolean).join(', ') : [reading, name ? '' : unit].filter(Boolean).join(' '));
 </script>
 
 <div class="slider" class:ghost class:bare class:held class:pointed class:disabled class:dense={inline} style:--t={at} style:--stops={stops} style:--knob="{size}px">
@@ -406,7 +406,7 @@
 	.ghost .knob::after {
 		content: none;
 	}
-	/* A rail whose value rests on no number shows no knob until the keys reach it */
+	/* A rail whose value defaults to no number shows no knob until the keys reach it */
 	.bare .knob {
 		opacity: 0;
 		pointer-events: none;

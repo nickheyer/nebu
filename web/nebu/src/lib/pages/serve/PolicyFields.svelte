@@ -35,7 +35,7 @@
 			} while (cursor);
 			listed = all;
 		} catch (err) {
-			toast.error('Tool servers failed to list', reason(err));
+			toast.error('Could not load tool servers', reason(err));
 		}
 	});
 
@@ -63,11 +63,11 @@
 	<FieldRow>
 		<NumberField bind:value={policy.maxInFlight} min={0} max={1_000_000} label="Concurrent requests" emptyZero fallback={d?.maxInFlight || undefined} {disabled} />
 		<NumberField bind:value={policy.requestsPerSecond} min={0} step={0.5} label="Requests per second" emptyZero fallback={d?.requestsPerSecond || undefined} {disabled} />
-		<NumberField bind:value={policy.burst} min={0} max={1_000_000} label="Burst" info="Requests let through at once above the rate" emptyZero fallback={burstFallback(policy, d)} {disabled} />
+		<NumberField bind:value={policy.burst} min={0} max={1_000_000} label="Burst" info="Extra requests allowed in a burst above the rate limit" emptyZero fallback={burstFallback(policy, d)} {disabled} />
 	</FieldRow>
 	<FieldRow wide>
 		<Duration bind:value={policy.requestTimeoutMs} base="ms" max={86_400_000} label="Request timeout" emptyZero fallback={d?.requestTimeoutMs || undefined} {disabled} />
-		<Duration bind:value={policy.upstreamTimeoutMs} base="ms" max={86_400_000} label="Runtime timeout" info="Longest wait for the runtime to answer" emptyZero fallback={d?.upstreamTimeoutMs || undefined} {disabled} />
+		<Duration bind:value={policy.upstreamTimeoutMs} base="ms" max={86_400_000} label="Runtime timeout" info="Maximum wait for a runtime response" emptyZero fallback={d?.upstreamTimeoutMs || undefined} {disabled} />
 	</FieldRow>
 </FormSection>
 {#if servers.length}

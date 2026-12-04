@@ -78,24 +78,24 @@ type fieldDef struct {
 // The settings each transport kind reads, in display order
 var transportFields = map[string][]fieldDef{
 	TransportHTTP: {
-		{"endpoint", "Endpoint", "API host the source talks to", v1.ConfigType_CONFIG_TYPE_URL},
+		{"endpoint", "Endpoint", "API host for this source", v1.ConfigType_CONFIG_TYPE_URL},
 		{"token", "Token", "", v1.ConfigType_CONFIG_TYPE_SECRET},
 		{"username", "Username", "", v1.ConfigType_CONFIG_TYPE_SECRET},
 	},
 	TransportDistribution: {
-		{"endpoint", "Registry", "OCI distribution registry layers are pulled from", v1.ConfigType_CONFIG_TYPE_URL},
+		{"endpoint", "Registry", "OCI registry for downloading layers", v1.ConfigType_CONFIG_TYPE_URL},
 		{"token", "Registry credential", "user:secret for the registry's token service", v1.ConfigType_CONFIG_TYPE_SECRET},
 	},
 	TransportFile: {
 		{"path", "Directory", "Directory on this host", v1.ConfigType_CONFIG_TYPE_PATH},
 	},
 	TransportGit: {
-		{"endpoint", "Git host", "Base URL repositories are cloned under", v1.ConfigType_CONFIG_TYPE_URL},
+		{"endpoint", "Git host", "Base URL for cloning repositories", v1.ConfigType_CONFIG_TYPE_URL},
 		{"token", "Token", "", v1.ConfigType_CONFIG_TYPE_SECRET},
 		{"username", "Username", "", v1.ConfigType_CONFIG_TYPE_SECRET},
 	},
 	TransportHFCLI: {
-		{"command", "CLI command", "hf, huggingface-cli, or an executable path. Empty uses HTTP", v1.ConfigType_CONFIG_TYPE_STRING},
+		{"command", "CLI command", "CLI executable: hf, huggingface-cli, or a file path. Empty uses HTTP", v1.ConfigType_CONFIG_TYPE_STRING},
 	},
 }
 

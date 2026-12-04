@@ -81,7 +81,7 @@
 		try {
 			await rpc.auth.putCredential({ id: editing?.id ?? '', sourceId: editing ? '' : sourceId, name: name.trim(), secret: secret.trim() });
 			keyOpen = false;
-			toast.success(editing ? `Updated ${name || editing.name}` : `Key kept for ${sourceName(sourceId)}`);
+			toast.success(`Saved ${name.trim() || editing?.name || sourceName(sourceId)}`);
 			await changed();
 		} catch (err) {
 			error = reason(err);
@@ -94,7 +94,7 @@
 	async function remove(c: ProviderCredential) {
 		try {
 			const res = await rpc.auth.deleteCredential({ id: c.id });
-			if (res.revocationUnconfirmed) toast.warning(`Removed ${c.name}`, `${sourceName(c.sourceId)} has yet to confirm ending its session. nebu keeps asking, disconnect nebu there to end it now`);
+			if (res.revocationUnconfirmed) toast.warning(`Removed ${c.name}`, `${sourceName(c.sourceId)} has not confirmed session revocation. nebu will retry. Disconnect nebu in your provider account to revoke access now.`);
 			else toast.success(`Removed ${c.name}`);
 			await changed();
 		} catch (err) {
@@ -214,7 +214,7 @@
 		try {
 			await rpc.auth.putCredential({ id: budgeting?.id ?? '', budgets, budgetsSet: true });
 			budgetsOpen = false;
-			toast.success(`Budgets saved for ${budgeting?.name}`);
+			toast.success(`Saved ${budgeting?.name} budgets`);
 			await credentials.load({});
 		} catch (err) {
 			error = reason(err);
@@ -251,7 +251,7 @@
 	{:else if credentials.error}
 		<Empty text={credentials.error} action="Retry" onclick={() => credentials.refresh()} />
 	{:else if credentials.items.length === 0}
-		<Empty icon={PlugsConnectedIcon} text="No credentials" hint="Requests to a provider's models carry your own" />
+		<Empty icon={PlugsConnectedIcon} text="No credentials" hint="Add your credentials to use provider models." />
 	{:else}
 		<List head={{ primary: 'Name', secondary: 'Source', instrument: 'Kind', facts: ['Expires'] }}>
 			{#each credentials.items as c (c.id)}
@@ -259,7 +259,7 @@
 					primary={c.name}
 					secondary={sourceName(c.sourceId)}
 					secondaryWidth="16ch"
-					facts={[c.expiresAt ? { value: ago(c.expiresAt, clockTick.now), tip: `access lapses ${when(c.expiresAt)}, refreshed before` } : { value: '', tip: `updated ${when(c.updatedAt)}` }]}
+					facts={[c.expiresAt ? { value: ago(c.expiresAt, clockTick.now), tip: `access expires ${when(c.expiresAt)}, refreshed before` } : { value: '', tip: `updated ${when(c.updatedAt)}` }]}
 					menu={[
 						...(c.kind === CredentialKind.KEY ? [{ label: 'Replace key', onclick: () => openKey(c) }] : [{ label: 'Sign in again', onclick: () => openSignIn(c) }]),
 						{ label: 'Budgets', onclick: () => openBudgets(c) },
@@ -292,7 +292,7 @@
 		<div class="budget">
 			<FieldRow>
 				<Text bind:value={b.name} label="Name" max={64} required />
-				<NumberField bind:value={b.limit} label={b.unit === BudgetUnit.PERCENT_USED ? 'Limit, percent used' : 'Limit'} info={b.unit === BudgetUnit.PERCENT_USED ? 'Spent once this much of the reported window is used' : undefined} min={0} fraction />
+				<NumberField bind:value={b.limit} label={b.unit === BudgetUnit.PERCENT_USED ? 'Limit, percent used' : 'Limit'} info={b.unit === BudgetUnit.PERCENT_USED ? 'Stop using this credential when usage reaches this percentage of the reported limit' : undefined} min={0} fraction />
 			</FieldRow>
 			<FieldRow>
 				<Select bind:value={b.unit} options={units} label="Unit" />
@@ -334,13 +334,13 @@
 		<!-- The provider sends the browser to an address on the person's own machine, where nothing answers -->
 		<p class="secondary">Open the page and approve. Your browser then lands on an address beginning <span class="mono">{pending.redirect}</span> and says the page cannot be reached, which is expected. Copy that whole address from the address bar and paste it here.</p>
 		<a href={pending.url} target="_blank" rel="noreferrer">Open sign-in page</a>
-		<Text bind:value={landed} label="Address the browser landed on" placeholder={`${pending.redirect}?code=…`} required />
+		<Text bind:value={landed} label="Redirect URL" placeholder={`${pending.redirect}?code=…`} required />
 	{:else if pending}
 		<p class="secondary">Open the page and approve, then paste the code it shows</p>
 		<a href={pending.url} target="_blank" rel="noreferrer">Open sign-in page</a>
 		<Text bind:value={landed} label="Code" required />
 	{:else if again}
-		<p class="secondary">Signs in to {sourceName(sourceId)} again with the same account and replaces this sign-in's tokens, its budgets and place kept</p>
+		<p class="secondary">Signs in to {sourceName(sourceId)} again with the same account to replace its tokens. Budgets and credential order are preserved.</p>
 	{:else}
 		<Select bind:value={sourceId} options={signed} label="Source" required />
 		<Text bind:value={name} label="Name" max={64} placeholder={sourceName(sourceId)} />

@@ -135,7 +135,7 @@ func (m *Manager) checkExportToken(ctx context.Context, token string, now time.T
 		return exportGrant{}, err
 	}
 	if !fresh {
-		return exportGrant{}, fmt.Errorf("%w: the export token was used already; mint another", ErrMesh)
+		return exportGrant{}, fmt.Errorf("%w: this export token has already been used. Create a new token.", ErrMesh)
 	}
 	return g, nil
 }

@@ -213,7 +213,7 @@ func outputText(detok StreamDetokenizer, stream *TokenStream, skip bool, seq *vl
 	}
 	ids := seq.GetTokenIds()
 	if len(ids) == 0 && seq.GetNumTokens() > 0 {
-		return "", transcode.BadGateway("backend answer lacks the token ids tokens out mode asked for")
+		return "", transcode.BadGateway("backend response is missing token IDs required by tokens out mode")
 	}
 	if whole {
 		fresh := detok.Stream(skip)
@@ -243,7 +243,7 @@ func emptyCompletionLogprobs() *completionLogprobs {
 // Appends the echoed prompt token logprobs, the first prompt token carrying no score
 func (a *completion) promptLogprobs(out *completionLogprobs, pi *vllmpb.PromptInfo) error {
 	if pi == nil {
-		return transcode.BadGateway("backend answer lacks prompt info for echoed logprobs")
+		return transcode.BadGateway("backend response is missing prompt information for echoed logprobs")
 	}
 	ps, err := positions(pi.GetTokenIds(), pi.GetLogprobs(), pi.GetRanks(), pi.GetCandidateTokens())
 	if err != nil {
@@ -266,7 +266,7 @@ func (a *completion) whole(resp *vllmpb.GenerateResponse) ([]byte, error) {
 	seq := resp.GetOutputs()
 	fi := seq.GetFinishInfo()
 	if fi == nil || resp.GetPromptInfo() == nil {
-		return nil, transcode.BadGateway("backend answer lacks prompt or finish info")
+		return nil, transcode.BadGateway("backend response is missing prompt or finish information")
 	}
 	reason, stop, err := finishReason(fi)
 	if err != nil {

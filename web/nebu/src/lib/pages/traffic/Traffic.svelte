@@ -260,7 +260,7 @@
 
 	function durationTip(t: Trace): string {
 		const first = ttft(t);
-		const lines = [`time to first token ${first === undefined ? '—' : ms(first)}`, `${num(t.promptTokens)} prompt, ${num(t.completionTokens)} completion`, `${num(t.cachedTokens)} cached`];
+		const lines = [`time to first token ${first === undefined ? 'N/A' : ms(first)}`, `${num(t.promptTokens)} prompt, ${num(t.completionTokens)} completion`, `${num(t.cachedTokens)} cached`];
 		return isShed(t) && t.error ? [t.error, ...lines].join('\n') : lines.join('\n');
 	}
 
@@ -274,8 +274,8 @@
 </script>
 
 {#snippet rangeFields()}
-	<Duration bind:value={fromAgo} base="s" label="From, ago" message={fromAgo <= toAgo ? 'Starts after it ends' : undefined} />
-	<Duration bind:value={toAgo} base="s" label="To, ago" info="Now when empty" emptyZero />
+	<Duration bind:value={fromAgo} base="s" label="From, ago" message={fromAgo <= toAgo ? 'Start time is after end time' : undefined} />
+	<Duration bind:value={toAgo} base="s" label="To, ago" info="Leave empty for now" emptyZero />
 {/snippet}
 
 <!-- Every filter sits in one row under the toolbar, which a narrow screen opens as a dialog over the list -->
@@ -314,7 +314,7 @@
 		{#if !statsSettled}
 			<Skeleton rows={1} kind="strip" />
 		{:else if statsError}
-			<Empty text="Traffic facts failed to load" hint={statsError} action="Retry" onclick={() => loadStats(params)} />
+			<Empty text="Could not load traffic statistics" hint={statsError} action="Retry" onclick={() => loadStats(params)} />
 		{:else}
 			<Facts items={facts} />
 		{/if}
@@ -327,7 +327,7 @@
 	{:else if windowId === 'range'}
 		<Empty icon={PulseIcon} text="No requests in the range" action="Live 5m" onclick={() => (windowId = '5m')} />
 	{:else if live.ready && live.routes.size === 0}
-		<Empty icon={PulseIcon} text="No requests" hint="Nothing is being served, so the gateway has no request to take" action={launchEntry(live).long} href={launchEntry(live).href} primary />
+		<Empty icon={PulseIcon} text="No requests" hint="Start serving a model to receive requests." action={launchEntry(live).long} href={launchEntry(live).href} primary />
 	{:else}
 		<Empty icon={PulseIcon} text="No requests" hint="Requests sent to the gateway are listed here as they arrive" action="Open chat" href="/chat" />
 	{/if}

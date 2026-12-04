@@ -1,10 +1,12 @@
 package runtimes
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/nickheyer/nebu/pkg/formats/gguf"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/triage"
 )
@@ -104,15 +106,111 @@ func (LlamaCpp) Inventory(in Launch, params map[string]string) (*v1.RuntimeInven
 			return nil, err
 		}
 		inv.Modalities = append(inv.Modalities, more...)
+		// The server answers chat only for a model with a chat template
+		if speaks, _ := projectorSpeech(mmproj); speaks {
+			if !llamaTemplated(in) {
+				inv.Modalities = nil
+			}
+			inv.Modalities = append(inv.Modalities, ModalitySpeech)
+		}
 	}
 	return inv, nil
 }
 
-func (LlamaCpp) Audio(_ map[string]string, inv *v1.RuntimeInventory) ([]string, bool) {
-	if slices.Contains(inv.GetModalities(), "audio") {
-		return []string{CapabilityTranscription}, true
+// GGUF keys: a projector that writes audio, one that hears, and a model's chat template.
+const (
+	llamaWritesAudioKey = gguf.KeyWritesAudio
+	llamaHearsKey       = "clip.has_audio_encoder"
+	llamaTemplateKey    = "tokenizer.chat_template"
+)
+
+// Whether a projector file writes audio and whether it hears.
+func projectorSpeech(path string) (speaks, hears bool) {
+	meta, _ := ggufMetadata(path)
+	return meta[llamaWritesAudioKey] == "true", meta[llamaHearsKey] == "true"
+}
+
+// Whether the launch's model carries a chat template, true when its header cannot be read.
+func llamaTemplated(in Launch) bool {
+	for _, sa := range in.Model.GetArtifacts() {
+		if sa.GetArtifact().GetRole() != v1.ArtifactRole_ARTIFACT_ROLE_WEIGHTS {
+			continue
+		}
+		meta, err := ggufMetadata(sa.GetPath())
+		return err != nil || meta[llamaTemplateKey] != ""
 	}
-	return nil, true
+	return true
+}
+
+func (LlamaCpp) Audio(_ map[string]string, inv *v1.RuntimeInventory) ([]string, bool) {
+	modalities := inv.GetModalities()
+	speaks := slices.Contains(modalities, ModalitySpeech)
+	var caps []string
+	if speaks {
+		caps = append(caps, CapabilitySpeech)
+	}
+	if slices.Contains(modalities, "audio") {
+		caps = append(caps, CapabilityTranscription)
+	}
+	return caps, !speaks || slices.Contains(modalities, "text")
+}
+
+// A speech setting, listed as a launch param is.
+func speechSetting(name, label string, typ v1.ParamType, min, max, step float64, description string) *v1.Param {
+	return &v1.Param{Name: name, Label: label, Type: typ, Min: min, Max: max, Step: step, Group: "Generation", Description: description}
+}
+
+// The members llama-server's speech request reads for every model.
+func llamaSpeechSettings() []*v1.Param {
+	return []*v1.Param{
+		speechSetting("temperature", "Temperature", v1.ParamType_PARAM_TYPE_FLOAT, 0, 2, 0.05, "0 samples greedily"),
+		speechSetting("top_p", "Top p", v1.ParamType_PARAM_TYPE_FLOAT, 0, 1, 0.01, ""),
+		speechSetting("top_k", "Top k", v1.ParamType_PARAM_TYPE_INT, 0, 0, 1, ""),
+		speechSetting("repeat_penalty", "Repeat penalty", v1.ParamType_PARAM_TYPE_FLOAT, 0, 0, 0.01, ""),
+		speechSetting("n_predict", "Max frames", v1.ParamType_PARAM_TYPE_INT, 1, 0, 1, "Maximum audio frames per request"),
+		speechSetting("loudness", "Loudness", v1.ParamType_PARAM_TYPE_FLOAT, 0, 0, 1, "target loudness in LUFS, below zero"),
+		speechSetting("cfg_scale", "Guidance scale", v1.ParamType_PARAM_TYPE_FLOAT, 0, 0, 0.1, ""),
+		speechSetting("flow_steps", "Flow steps", v1.ParamType_PARAM_TYPE_INT, 1, 1024, 1, ""),
+		speechSetting("raw_prompt", "Raw prompt", v1.ParamType_PARAM_TYPE_BOOL, 0, 0, 0, "give the model the text as written, skipping its template"),
+	}
+}
+
+// A launch whose projector writes audio speaks. The server encodes wav and pcm, and names pcm's rate only in a
+// Content-Type the gateway does not read, so wav is listed alone. It lists its voices among /props.
+func (LlamaCpp) Speech(params map[string]string, _ *v1.Descriptor) *SpeechTraits {
+	mmproj := strings.TrimSpace(params["mmproj"])
+	if mmproj == "" {
+		return nil
+	}
+	speaks, hears := projectorSpeech(mmproj)
+	if !speaks {
+		return nil
+	}
+	return &SpeechTraits{Reference: hears, Language: true, Seeds: true, Extras: true, Formats: []string{"wav"},
+		Params: llamaSpeechSettings(), Queries: []SpeechQuery{VoicesAt("/props")}, Wire: llamaWire}
+}
+
+// Every setting is a member of the request, a language is lang, and a clip is bare base64 with its words beside it.
+func llamaWire(_ *SpeechTraits, fields map[string]json.RawMessage) map[string]json.RawMessage {
+	out := liftAll(fields)
+	for from, to := range map[string]string{"language": "lang", "ref_text": "speaker_ref_text", "ref_audio": "speaker_ref_b64"} {
+		if v, held := out[from]; held {
+			delete(out, from)
+			out[to] = v
+		}
+	}
+	if clip, held := out["speaker_ref_b64"]; held {
+		out["speaker_ref_b64"] = bareClip(clip)
+	}
+	return out
+}
+
+// The server turns a recording into a chat and answers json alone.
+func (LlamaCpp) Transcription(params map[string]string, _ *v1.Descriptor) *TranscriptionTraits {
+	if strings.TrimSpace(params["mmproj"]) == "" {
+		return nil
+	}
+	return &TranscriptionTraits{Formats: []string{"json"}}
 }
 
 // Tokens one slot holds, the trained length per slot until llama.cpp's own context is recorded

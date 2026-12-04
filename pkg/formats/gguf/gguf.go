@@ -19,9 +19,11 @@ const (
 	minVersion       = 2
 	defaultAlignment = 32
 	maxCount         = 1 << 24
-	maxString        = 64 << 20
-	maxJoined        = 1024
-	alignmentKey     = "general.alignment"
+	// The most bytes of one numeric array that are skipped
+	maxSkipped   = 8 << 30
+	maxString    = 64 << 20
+	maxJoined    = 1024
+	alignmentKey = "general.alignment"
 )
 
 const (
@@ -227,10 +229,18 @@ func readValue(r io.Reader, typ uint32, key string, into map[string]string) erro
 		if err != nil {
 			return err
 		}
+		into[key+".length"] = strconv.FormatUint(n, 10)
+		// A long numeric array is data for the runtime, as the files audio.cpp embeds in a header are, and is skipped
+		if width := scalarWidth(elemType); width > 0 && n > maxJoined {
+			if n > maxSkipped/width {
+				return fmt.Errorf("array too large")
+			}
+			_, err := io.CopyN(io.Discard, r, int64(n*width))
+			return err
+		}
 		if n > maxCount {
 			return fmt.Errorf("array too large")
 		}
-		into[key+".length"] = strconv.FormatUint(n, 10)
 		var parts []string
 		for i := uint64(0); i < n; i++ {
 			if elemType == typeArray {
@@ -258,6 +268,21 @@ func readValue(r io.Reader, typ uint32, key string, into map[string]string) erro
 	}
 	into[key] = s
 	return nil
+}
+
+// The byte width of a fixed width type, zero for a string or an array.
+func scalarWidth(typ uint32) uint64 {
+	switch typ {
+	case typeUint8, typeInt8, typeBool:
+		return 1
+	case typeUint16, typeInt16:
+		return 2
+	case typeUint32, typeInt32, typeFloat32:
+		return 4
+	case typeUint64, typeInt64, typeFloat64:
+		return 8
+	}
+	return 0
 }
 
 func readScalar(r io.Reader, typ uint32) (string, error) {

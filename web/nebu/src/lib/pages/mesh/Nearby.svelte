@@ -39,7 +39,7 @@
 		inviting = nodeId || address;
 		try {
 			const res = await rpc.mesh.invite({ nodeId, address });
-			toast.success('Invited', res.admission?.node?.name || address);
+			toast.success(`Invited ${res.admission?.node?.name || address}`);
 			if (address) inviteOpen = false;
 		} catch (err) {
 			toast.error('Invite failed', reason(err));

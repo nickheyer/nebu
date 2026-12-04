@@ -459,7 +459,7 @@ func (m *Manager) prepareInputs(ctx context.Context, req *v1.RunRequest, self st
 	// Use the slot's runtime or the first compatible runtime
 	var rt runtimes.Runtime
 	if req.GetRuntimeId() == "" {
-		rt, err = m.Inspector.DefaultRuntime(profile, stored.GetFormatId(), descriptor.GetKind())
+		rt, err = m.Inspector.DefaultRuntime(profile, stored.GetFormatId(), descriptor)
 	} else {
 		rt, err = m.Runtimes.Get(req.GetRuntimeId())
 	}
@@ -832,7 +832,7 @@ func (m *Manager) RefreshDescriptors(ctx context.Context) {
 				continue
 			}
 		}
-		mask := m.Runtimes.Mask(stored.GetFormatId(), d.GetKind())
+		mask := m.Runtimes.MaskFor(stored.GetFormatId(), d)
 		if proto.Equal(d, stored.GetDescriptor_()) && stored.GetRuntimes() == mask {
 			continue
 		}
@@ -862,7 +862,8 @@ func (m *Manager) rebuild(ctx context.Context, stored *v1.StoredModel) (*v1.Desc
 	for _, sa := range stored.GetArtifacts() {
 		a := proto.Clone(sa.GetArtifact()).(*v1.Artifact)
 		a.Path = sa.GetPath()
-		if a.GetRole() == v1.ArtifactRole_ARTIFACT_ROLE_WEIGHTS {
+		// A file of another format pulled into the group by its path is a file of the group, not weights
+		if a.GetRole() == v1.ArtifactRole_ARTIFACT_ROLE_WEIGHTS && (a.GetFormatId() == "" || a.GetFormatId() == stored.GetFormatId()) {
 			g.Weights = append(g.Weights, a)
 		} else {
 			g.Files[a.GetRole()] = append(g.Files[a.GetRole()], a)

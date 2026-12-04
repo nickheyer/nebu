@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,4 +159,32 @@ func TestForceOutlivesCancel(t *testing.T) {
 		t.Fatalf("%d probe tasks and %d probes started beside the first after shutdown", n, len(g.started))
 	}
 	g.release <- struct{}{}
+}
+
+// A provider no credential has been added for yet is enabled: the check of its source passes and fails no probe
+func TestProviderWithoutCredentialIsEnabled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := gate{started: make(chan struct{}, 1), release: make(chan struct{})}
+	d := newDoctor(t, ctx, g)
+	if err := d.Sources.Reload([]*v1.Source{{Id: "openai", Kind: v1.SourceKind_SOURCE_KIND_OPENAI, Name: "OpenAI"}}); err != nil {
+		t.Fatal(err)
+	}
+	d.Force()
+	<-g.started
+	g.release <- struct{}{}
+	settled(t, d)
+	task, lines, err := d.Tasks.Get(probeTasks(d)[0].GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said string
+	for _, line := range lines {
+		if strings.Contains(line, "source.openai") {
+			said = line
+		}
+	}
+	if !strings.HasPrefix(said, "ok ") || !strings.Contains(said, "enabled") || strings.Contains(task.GetError(), "failed") {
+		t.Fatalf("source check %q, task %s: %s", said, task.GetState(), task.GetError())
+	}
 }

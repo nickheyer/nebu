@@ -25,9 +25,9 @@ func (VLLMOmni) Facts() []string { return []string{"device.vendor", "device.comp
 // vllm-omni takes one vllm version and no other, so one version names both
 func (VLLMOmni) Vars() []Var {
 	return []Var{
-		{Name: "version", Label: "Version", Description: "version of vllm-omni and of the vllm it is built against, latest when empty"},
-		{Name: "python", Label: "Python", Default: "3.12", Description: "Python version uv fetches for the environment, one vllm takes: 3.11 to 3.13 for vllm 0.32"},
-		{Name: "extras", Label: "Extra packages", Description: "more requirements installed with it, space separated"},
+		{Name: "version", Label: "Version", Description: "Matching vllm-omni and vllm version. Leave empty for the latest."},
+		{Name: "python", Label: "Python", Default: "3.12", Description: "Python version downloaded by uv. Must be supported by vllm. For vllm 0.32, use 3.11 to 3.13."},
+		{Name: "extras", Label: "Extra packages", Description: "Additional packages to install, separated by spaces"},
 	}
 }
 

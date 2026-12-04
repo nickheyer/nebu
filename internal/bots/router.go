@@ -503,7 +503,7 @@ func (r *runner) streamed(ctx context.Context, sp *speaker, m *discordgo.Message
 func (r *runner) problem(sess session, m *discordgo.Message, p *v1.Persona, err error, trace string) {
 	r.count(func(s *v1.BotStatus) { s.Errors++ })
 	if p.GetHumanize().GetEnabled() {
-		r.activity("error", "reply", "answer failed, kept quiet as a person would: "+err.Error(), m.GuildID, m.ChannelID, p.GetName(), trace)
+		r.activity("error", "reply", "response failed and was not posted: "+err.Error(), m.GuildID, m.ChannelID, p.GetName(), trace)
 		return
 	}
 	r.activity("error", "reply", "answer failed: "+err.Error(), m.GuildID, m.ChannelID, p.GetName(), trace)

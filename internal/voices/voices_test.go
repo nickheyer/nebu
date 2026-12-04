@@ -1,6 +1,7 @@
 package voices
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -25,6 +26,13 @@ type fakeSpeech struct {
 	fields map[string]any
 	heard  []byte
 	err    error
+	// The settings each ready route lists, routes absent here being not ready to say
+	settings map[string][]*v1.Param
+}
+
+func (f *fakeSpeech) Settings(_ context.Context, model string) ([]*v1.Param, bool) {
+	params, ok := f.settings[model]
+	return params, ok
 }
 
 func (f *fakeSpeech) Speak(_ context.Context, model, text string, fields map[string]any) ([]byte, error) {
@@ -87,11 +95,12 @@ func blobCount(t *testing.T, m *Manager) int {
 	return len(entries)
 }
 
-func TestCloneKeepsANormalizedClip(t *testing.T) {
+// A recording that is a WAV file is kept as it was made: its own rate, its quiet ends and its whole length
+func TestCloneKeepsTheRecording(t *testing.T) {
 	m, _ := manager(t)
 	ctx := context.Background()
-	// Stereo would do as well: 44.1 kHz with a second of quiet each side
-	v, err := m.Create(ctx, ann, &v1.Voice{Name: " Nick ", Kind: v1.VoiceKind_VOICE_KIND_CLONED, Transcript: " hello there ", Language: "en", Params: map[string]string{"num_step": "16"}}, recording(44100, 4*time.Second, time.Second, time.Second), "", false)
+	made := recording(44100, 4*time.Second, time.Second, time.Second)
+	v, err := m.Create(ctx, ann, &v1.Voice{Name: " Nick ", Kind: v1.VoiceKind_VOICE_KIND_CLONED, Transcript: " hello there ", Language: "en", Params: map[string]string{"num_step": "16"}}, made, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,21 +108,17 @@ func TestCloneKeepsANormalizedClip(t *testing.T) {
 		t.Fatalf("created %v", v)
 	}
 	s := v.GetSample()
-	if s.GetSampleRate() != SampleRate || s.GetMediaType() != "audio/wav" || s.GetSeconds() < 4.1 || s.GetSeconds() > 4.3 {
-		t.Fatalf("sample %v, want the four seconds of sound with a tenth each side at 24 kHz", s)
+	if s.GetSampleRate() != 44100 || s.GetMediaType() != "audio/wav" || s.GetSeconds() != 6 {
+		t.Fatalf("sample %v, want the six seconds recorded at 44.1 kHz", s)
 	}
 	got, err := m.Resolve(ctx, ann, "Nick")
-	if err != nil || got.Voice.GetId() != v.GetId() || uint64(len(got.Clip)) != s.GetSizeBytes() {
-		t.Fatalf("resolve by name: %v %v", got, err)
-	}
-	clip, err := audio.ReadWAV(got.Clip)
-	if err != nil || clip.Rate != SampleRate {
-		t.Fatalf("kept clip %d Hz %v", clip.Rate, err)
+	if err != nil || got.Voice.GetId() != v.GetId() || !bytes.Equal(got.Clip, made) {
+		t.Fatalf("resolve by name: %v %v", got.Voice, err)
 	}
 	if byID, err := m.Resolve(ctx, ann, v.GetId()); err != nil || byID.Voice.GetName() != "Nick" {
 		t.Fatalf("resolve by id: %v", err)
 	}
-	fields := Fields(got.Voice, got.Clip)
+	fields := Fields(got.Voice, got.Clip, nil)
 	if fields["ref_text"] != "hello there" || fields["language"] != "en" || !strings.HasPrefix(fields["ref_audio"].(string), "data:audio/wav;base64,") || fields["extra_params"].(map[string]any)["num_step"] != 16.0 {
 		t.Fatalf("fields %v", fields)
 	}
@@ -125,7 +130,9 @@ func TestCloneKeepsANormalizedClip(t *testing.T) {
 	}
 }
 
-func TestRecordingsRefused(t *testing.T) {
+// A recording is refused only where nothing here can read it. How long a voice's clip may be and how much sound
+// it must hold is its model's to say
+func TestRecordingsKeptAndRefused(t *testing.T) {
 	m, _ := manager(t)
 	ctx := context.Background()
 	clone := func(name string, data []byte) error {
@@ -133,10 +140,8 @@ func TestRecordingsRefused(t *testing.T) {
 		return err
 	}
 	cases := map[string][]byte{
-		"needs a recording":    nil,
-		"at least 2":           recording(24000, time.Second, time.Second, time.Second),
-		"0.0 seconds of sound": recording(24000, 0, 3*time.Second, 0),
-		"no ffmpeg to read":    []byte("ID3 this is an mp3, honest"),
+		"needs a recording": nil,
+		"Install ffmpeg on this host to read other audio formats": []byte("ID3 this is an mp3, honest"),
 	}
 	for want, data := range cases {
 		if err := clone("x", data); !errors.Is(err, ErrVoice) || !strings.Contains(err.Error(), want) {
@@ -146,17 +151,23 @@ func TestRecordingsRefused(t *testing.T) {
 	if blobCount(t, m) != 0 {
 		t.Fatal("a refused recording left a blob behind")
 	}
-	// A long recording is kept to its first twenty seconds
-	v, err := m.Create(ctx, ann, &v1.Voice{Name: "long", Kind: v1.VoiceKind_VOICE_KIND_CLONED}, recording(24000, 31*time.Second, 0, 0), "", false)
-	if err != nil || v.GetSample().GetSeconds() > 20 || v.GetSample().GetSeconds() < 19 {
-		t.Fatalf("long recording kept %v %v", v.GetSample(), err)
+	for name, seconds := range map[string]float64{"short": 1, "quiet": 0, "long": 31} {
+		made := recording(24000, time.Duration(seconds*float64(time.Second)), 0, 0)
+		if seconds == 0 {
+			made = recording(24000, 0, 3*time.Second, 0)
+			seconds = 3
+		}
+		v, err := m.Create(ctx, ann, &v1.Voice{Name: name, Kind: v1.VoiceKind_VOICE_KIND_CLONED}, made, "", false)
+		if err != nil || v.GetSample().GetSeconds() != seconds {
+			t.Fatalf("%s recording kept %v %v", name, v.GetSample(), err)
+		}
 	}
-	// What ffmpeg, or anything given in its place, decodes is normalized like a WAV
+	// What ffmpeg, or anything given in its place, decodes is kept at the rate it was decoded to
 	m.Decode = func(context.Context, []byte) (audio.Clip, error) {
 		c, _ := audio.ReadWAV(recording(48000, 3*time.Second, 0, 0))
 		return c, nil
 	}
-	if v, err = m.Create(ctx, ann, &v1.Voice{Name: "mp3", Kind: v1.VoiceKind_VOICE_KIND_CLONED}, []byte("ID3"), "", false); err != nil || v.GetSample().GetSampleRate() != SampleRate {
+	if v, err := m.Create(ctx, ann, &v1.Voice{Name: "mp3", Kind: v1.VoiceKind_VOICE_KIND_CLONED}, []byte("ID3"), "", false); err != nil || v.GetSample().GetSampleRate() != 48000 {
 		t.Fatalf("decoded recording %v %v", v.GetSample(), err)
 	}
 	m.Decode = func(context.Context, []byte) (audio.Clip, error) {
@@ -172,25 +183,23 @@ func TestNamesAndFieldsAreChecked(t *testing.T) {
 	ctx := context.Background()
 	wav := recording(24000, 3*time.Second, 0, 0)
 	bad := map[string]*v1.Voice{
-		"needs a name":              {Kind: v1.VoiceKind_VOICE_KIND_CLONED},
-		"is not letters":            {Name: "a/b", Kind: v1.VoiceKind_VOICE_KIND_CLONED},
-		"does not open with voice_": {Name: "Voice_1", Kind: v1.VoiceKind_VOICE_KIND_CLONED},
-		"cloned, designed or":       {Name: "x"},
-		"needs instructions":        {Name: "x", Kind: v1.VoiceKind_VOICE_KIND_DESIGNED},
-		"needs the name its model":  {Name: "x", Kind: v1.VoiceKind_VOICE_KIND_PRESET},
-		"speed is from 0.25":        {Name: "x", Kind: v1.VoiceKind_VOICE_KIND_CLONED, Speed: 9},
-		"setting \"Bad Key\"":       {Name: "x", Kind: v1.VoiceKind_VOICE_KIND_CLONED, Params: map[string]string{"Bad Key": "1"}},
-		"takes the operate scope":   {Name: "x", Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Shared: true},
+		"needs a name": {Kind: v1.VoiceKind_VOICE_KIND_CLONED},
+		"Use up to 64 letters, digits, spaces, dots, dashes or underscores": {Name: "a/b", Kind: v1.VoiceKind_VOICE_KIND_CLONED},
+		"does not open with voice_":                                         {Name: "Voice_1", Kind: v1.VoiceKind_VOICE_KIND_CLONED},
+		"cloned, designed or":                                               {Name: "x"},
+		"needs the name its model":                                          {Name: "x", Kind: v1.VoiceKind_VOICE_KIND_PRESET},
+		"takes the operate scope":                                           {Name: "x", Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Shared: true},
 	}
 	for want, v := range bad {
 		if _, err := m.Create(ctx, ann, v, wav, "", false); !errors.Is(err, ErrVoice) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v", want, err)
 		}
 	}
-	if _, err := m.Create(ctx, ann, &v1.Voice{Name: "x", Kind: v1.VoiceKind_VOICE_KIND_CLONED, Shared: true}, wav, "", true); !errors.Is(err, ErrVoice) || !strings.Contains(err.Error(), "who agreed") {
-		t.Fatalf("a clone shared without consent: %v", err)
+	// A rate and settings of any name and value are the model's to judge
+	if v, err := m.Create(ctx, ann, &v1.Voice{Name: "wide", Kind: v1.VoiceKind_VOICE_KIND_CLONED, Speed: 9, Shared: true, Params: map[string]string{"Bad Key": "1", "zonos3.encoder_backend": strings.Repeat("x", 300)}}, wav, "", true); err != nil || v.GetSpeed() != 9 || len(v.GetParams()) != 2 {
+		t.Fatalf("a voice of wide settings: %v %v", v, err)
 	}
-	if _, err := m.Create(ctx, ann, &v1.Voice{Name: "x", Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian"}, wav, "", false); !errors.Is(err, ErrVoice) || !strings.Contains(err.Error(), "takes no recording") {
+	if _, err := m.Create(ctx, ann, &v1.Voice{Name: "x", Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian"}, wav, "", false); !errors.Is(err, ErrVoice) || !strings.Contains(err.Error(), "do not accept recordings") {
 		t.Fatalf("a preset with a recording: %v", err)
 	}
 	if _, err := m.Create(ctx, ann, &v1.Voice{Name: "twice", Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian"}, nil, "", false); err != nil {
@@ -199,8 +208,8 @@ func TestNamesAndFieldsAreChecked(t *testing.T) {
 	if _, err := m.Create(ctx, ann, &v1.Voice{Name: "twice", Kind: v1.VoiceKind_VOICE_KIND_CLONED}, wav, "", false); !errors.Is(err, ErrVoice) || !strings.Contains(err.Error(), "already have a voice named") {
 		t.Fatalf("a second voice of one name: %v", err)
 	}
-	if blobCount(t, m) != 0 {
-		t.Fatalf("refused voices left %d blobs", blobCount(t, m))
+	if blobCount(t, m) != 1 {
+		t.Fatalf("refused voices left %d blobs beside the one kept", blobCount(t, m))
 	}
 	// Another account may use the name
 	if _, err := m.Create(ctx, bob, &v1.Voice{Name: "twice", Kind: v1.VoiceKind_VOICE_KIND_CLONED}, wav, "", false); err != nil {
@@ -221,7 +230,7 @@ func TestDesignIsSpokenOnceAndKept(t *testing.T) {
 	if _, has := speech.fields["ref_audio"]; has {
 		t.Fatal("a design not yet made was spoken from a clip")
 	}
-	if v.GetTranscript() != speech.text || v.GetSample().GetSeconds() < 2.9 || v.GetSample().GetSampleRate() != SampleRate {
+	if v.GetTranscript() != speech.text || v.GetSample().GetSeconds() < 2.9 || v.GetSample().GetSampleRate() != 16000 {
 		t.Fatalf("frozen as %q with %v", v.GetTranscript(), v.GetSample())
 	}
 	// From then on it speaks from its clip, with its design beside it
@@ -229,7 +238,7 @@ func TestDesignIsSpokenOnceAndKept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fields := Fields(got.Voice, got.Clip)
+	fields := Fields(got.Voice, got.Clip, nil)
 	if fields["ref_text"] != speech.text || fields["instructions"] != "female, low pitch, british accent" || fields["ref_audio"] == nil {
 		t.Fatalf("fields %v", fields)
 	}
@@ -299,7 +308,7 @@ func TestSharingAndOwnership(t *testing.T) {
 	if got, err := m.Resolve(ctx, bob, "house"); err != nil || got.Voice.GetKind() != v1.VoiceKind_VOICE_KIND_PRESET || got.Clip != nil {
 		t.Fatalf("bob's own house voice: %v %v", got, err)
 	}
-	if fields := Fields(&v1.Voice{Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Speed: 1.5}, nil); fields["voice"] != "vivian" || fields["speed"] != 1.5 {
+	if fields := Fields(&v1.Voice{Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Speed: 1.5}, nil, nil); fields["voice"] != "vivian" || fields["speed"] != 1.5 {
 		t.Fatalf("preset fields %v", fields)
 	}
 	list, _ = m.List(ctx, bob)
@@ -362,14 +371,13 @@ func TestPreviewAndTranscribe(t *testing.T) {
 	m, speech := manager(t)
 	ctx := context.Background()
 	wav := recording(44100, 3*time.Second, time.Second, 0)
-	// A clone not saved yet is spoken from its recording, normalized first
+	// A clone not saved yet is spoken from its recording as it was made
 	audioOut, sample, err := m.Preview(ctx, ann, &v1.Voice{Kind: v1.VoiceKind_VOICE_KIND_CLONED, Transcript: "hi", Model: "omni"}, wav, "Say this.")
 	if err != nil || !audio.IsWAV(audioOut) || sample.GetSeconds() < 2.9 || speech.model != "omni" || speech.text != "Say this." || speech.fields["ref_text"] != "hi" {
 		t.Fatalf("preview %v %v by %q with %v", sample, err, speech.model, speech.fields)
 	}
-	ref, _, ok := audio.ParseDataURL(speech.fields["ref_audio"].(string))
-	if clip, err := audio.ReadWAV(ref); !ok || err != nil || clip.Rate != SampleRate {
-		t.Fatalf("the recording went to the speech route at %d Hz: %v", clip.Rate, err)
+	if ref, _, ok := audio.ParseDataURL(speech.fields["ref_audio"].(string)); !ok || !bytes.Equal(ref, wav) {
+		t.Fatal("the recording went to the speech route as something else")
 	}
 	if _, _, err := m.Preview(ctx, ann, &v1.Voice{Kind: v1.VoiceKind_VOICE_KIND_CLONED}, nil, "Say this."); !errors.Is(err, ErrVoice) {
 		t.Fatalf("a clone previewed without a recording: %v", err)
@@ -390,11 +398,11 @@ func TestPreviewAndTranscribe(t *testing.T) {
 	}
 
 	text, sample, model, err := m.Transcribe(ctx, wav, "en")
-	if err != nil || text != "what was said" || model != "stt" || speech.model != "whisper" || sample.GetSampleRate() != SampleRate {
+	if err != nil || text != "what was said" || model != "stt" || speech.model != "whisper" || sample.GetSampleRate() != 44100 {
 		t.Fatalf("transcribe %q by %q asked of %q: %v", text, model, speech.model, err)
 	}
-	if heard, err := audio.ReadWAV(speech.heard); err != nil || heard.Rate != SampleRate || heard.Duration() > 3200*time.Millisecond {
-		t.Fatalf("the transcription route heard %v at %d Hz: %v", heard.Duration(), heard.Rate, err)
+	if !bytes.Equal(speech.heard, wav) {
+		t.Fatal("the transcription route heard something other than the recording")
 	}
 	if _, _, _, err := m.Transcribe(ctx, []byte("nope"), ""); !errors.Is(err, ErrVoice) {
 		t.Fatalf("transcribe of nothing decodable: %v", err)
@@ -406,5 +414,143 @@ func TestParamValues(t *testing.T) {
 		if got := paramValue(in); got != want {
 			t.Errorf("%q read as %v, want %v", in, got, want)
 		}
+	}
+}
+
+// The settings of a model that lists one of every kind: a whole number in a range, a number, a switch, a choice, a
+// number that names a state beside its range, and words
+func listed() []*v1.Param {
+	return []*v1.Param{
+		{Name: "num_step", Type: v1.ParamType_PARAM_TYPE_INT, Default: "32", Min: 1, Max: 64},
+		{Name: "guidance_scale", Type: v1.ParamType_PARAM_TYPE_FLOAT, Max: 10},
+		{Name: "denoise", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "true"},
+		{Name: "emotion", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: []string{"calm", "happy"}},
+		{Name: "top_k", Type: v1.ParamType_PARAM_TYPE_INT, Min: 1, Max: 100, Names: []*v1.ParamName{{Value: "-1", Label: "No limit"}}},
+		{Name: "least", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0.5},
+		{Name: "tag", Type: v1.ParamType_PARAM_TYPE_STRING},
+	}
+}
+
+func TestSettingsAreTidiedAgainstWhatTheModelLists(t *testing.T) {
+	m, speech := manager(t)
+	speech.settings = map[string][]*v1.Param{"omni": listed()}
+	ctx := context.Background()
+	keep := func(name, model string, params map[string]string) (*v1.Voice, error) {
+		return m.Create(ctx, ann, &v1.Voice{Name: name, Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Model: model, Params: params}, nil, "", false)
+	}
+	// A value of another type than the setting, a number outside the range listed and a word that is none of the
+	// choices are all kept, the runtime's to judge
+	for i, params := range []map[string]string{{"num_step": "7.5"}, {"num_step": "many"}, {"denoise": "yes"}, {"num_step": "0"}, {"num_step": "65"}, {"guidance_scale": "10.5"}, {"guidance_scale": "-1"}, {"emotion": "angry"}, {"top_k": "0"}, {"least": "0.25"}} {
+		if _, err := keep("wide"+string(rune('a'+i)), "omni", params); err != nil {
+			t.Errorf("%v: %v", params, err)
+		}
+	}
+	// What the model takes is kept, tidied, with a setting it does not list beside it for the runtime to judge
+	v, err := keep("good", "omni", map[string]string{"num_step": " 16 ", "guidance_scale": "0", "denoise": "FALSE", "emotion": "calm", "top_k": "-1", "least": "3", "tag": "anything", "not_listed": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := v.GetParams(); p["num_step"] != "16" || p["denoise"] != "false" || p["top_k"] != "-1" || p["not_listed"] != "x" || len(p) != 8 {
+		t.Fatalf("kept %v", p)
+	}
+	// A voice for a model that is not running, and one for any model, is kept as it is given: nothing says what they take
+	for name, model := range map[string]string{"elsewhere": "gone", "anywhere": ""} {
+		if _, err := keep(name, model, map[string]string{"num_step": "0", "emotion": "angry"}); err != nil {
+			t.Fatalf("a voice for %q: %v", model, err)
+		}
+	}
+	// A change is kept as a new voice is, and a voice being heard before it is kept is spoken with what it holds
+	v.Params["num_step"] = "half"
+	if got, err := m.Update(ctx, ann, v, nil, false); err != nil || got.GetParams()["num_step"] != "half" {
+		t.Fatalf("an update to a setting of another type: %v %v", got, err)
+	}
+	if _, _, err := m.Preview(ctx, ann, &v1.Voice{Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Model: "omni", Params: map[string]string{"denoise": "maybe"}}, nil, "Say this."); err != nil || speech.fields["extra_params"].(map[string]any)["denoise"] != "maybe" {
+		t.Fatalf("a preview with a setting of another type: %v, sent %v", err, speech.fields)
+	}
+}
+
+func TestFieldsWriteSettingsAsTheTypesTheModelLists(t *testing.T) {
+	v := &v1.Voice{Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Params: map[string]string{"num_step": "16", "guidance_scale": "3", "denoise": "false", "tag": "7", "not_listed": "2.5", "word": "soft"}}
+	extra := Fields(v, nil, listed())["extra_params"].(map[string]any)
+	for name, want := range map[string]any{"num_step": int64(16), "guidance_scale": 3.0, "denoise": false, "tag": "7", "not_listed": 2.5, "word": "soft"} {
+		if extra[name] != want {
+			t.Errorf("%s written as %#v, want %#v", name, extra[name], want)
+		}
+	}
+	// With nothing said of the model, a setting is a number or a switch where it reads as one
+	extra = Fields(v, nil, nil)["extra_params"].(map[string]any)
+	if extra["num_step"] != 16.0 || extra["denoise"] != false || extra["tag"] != 7.0 {
+		t.Fatalf("with no settings listed: %v", extra)
+	}
+}
+
+func TestAVoiceHasOneSpeed(t *testing.T) {
+	m, speech := manager(t)
+	rate := &v1.Param{Name: "speed", Type: v1.ParamType_PARAM_TYPE_FLOAT, Default: "1", Min: 0.5, Max: 2}
+	speech.settings = map[string][]*v1.Param{"own": {rate}, "plain": {}}
+	ctx := context.Background()
+	// A model that lists a speaking rate among its settings keeps the voice's rate there
+	v, err := m.Create(ctx, ann, &v1.Voice{Name: "quick", Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Model: "own", Speed: 1.5}, nil, "", false)
+	if err != nil || v.GetSpeed() != 0 || v.GetParams()["speed"] != "1.5" {
+		t.Fatalf("kept speed %v and settings %v: %v", v.GetSpeed(), v.GetParams(), err)
+	}
+	fields := Fields(v, nil, []*v1.Param{rate})
+	if _, top := fields["speed"]; top || fields["extra_params"].(map[string]any)["speed"] != 1.5 {
+		t.Fatalf("the rate went as %v", fields)
+	}
+	// A rate past the range the model lists is kept, the runtime's to judge
+	if _, err := m.Create(ctx, ann, &v1.Voice{Name: "racing", Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Model: "own", Speed: 3}, nil, "", false); err != nil {
+		t.Fatalf("a rate past the model's own: %v", err)
+	}
+	// A model that lists none is sent the speed every OpenAI request may carry
+	v, err = m.Create(ctx, ann, &v1.Voice{Name: "brisk", Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Model: "plain", Speed: 1.5}, nil, "", false)
+	if err != nil || v.GetSpeed() != 1.5 || len(v.GetParams()) != 0 {
+		t.Fatalf("kept speed %v and settings %v: %v", v.GetSpeed(), v.GetParams(), err)
+	}
+	if fields := Fields(v, nil, nil); fields["speed"] != 1.5 || fields["extra_params"] != nil {
+		t.Fatalf("the rate went as %v", fields)
+	}
+	// A rate kept before the model listed one still goes where the model reads it
+	old := &v1.Voice{Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Speed: 1.25}
+	if fields := Fields(old, nil, []*v1.Param{rate}); fields["speed"] != nil || fields["extra_params"].(map[string]any)["speed"] != 1.25 {
+		t.Fatalf("an older voice's rate went as %v", fields)
+	}
+}
+
+func TestAChangeIsHeardBeforeItIsKept(t *testing.T) {
+	m, speech := manager(t)
+	speech.settings = map[string][]*v1.Param{"omni": listed()}
+	ctx := context.Background()
+	wav := recording(24000, 3*time.Second, 0, 0)
+	saved, err := m.Create(ctx, ann, &v1.Voice{Name: "kept", Kind: v1.VoiceKind_VOICE_KIND_CLONED, Transcript: "kept words", Model: "omni", Language: "en", Params: map[string]string{"num_step": "32"}}, wav, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The saved voice as it is being changed: its own clip, in the language, the style and the settings of the draft
+	draft := &v1.Voice{Id: saved.GetId(), Kind: v1.VoiceKind_VOICE_KIND_CLONED, Name: "kept", Transcript: "kept words", Model: "omni", Language: "de", Instructions: "whisper", Params: map[string]string{"num_step": "8", "denoise": "false"}}
+	if _, _, err := m.Preview(ctx, ann, draft, nil, "Say this."); err != nil {
+		t.Fatal(err)
+	}
+	extra, _ := speech.fields["extra_params"].(map[string]any)
+	if speech.model != "omni" || speech.fields["language"] != "de" || speech.fields["instructions"] != "whisper" || extra["num_step"] != int64(8) || extra["denoise"] != false || speech.fields["ref_text"] != "kept words" {
+		t.Fatalf("the draft was heard by %q as %v", speech.model, speech.fields)
+	}
+	if ref, _, ok := audio.ParseDataURL(speech.fields["ref_audio"].(string)); !ok || !audio.IsWAV(ref) {
+		t.Fatal("the draft was heard without the voice's clip")
+	}
+	// Nothing of it was kept
+	if got, _ := m.Get(ctx, ann, saved.GetId()); got.GetLanguage() != "en" || got.GetParams()["num_step"] != "32" {
+		t.Fatalf("hearing a change kept it: %v", got)
+	}
+	// A draft does not change what kind of voice it is, and another account's draft of the voice finds none
+	if _, _, err := m.Preview(ctx, ann, &v1.Voice{Id: saved.GetId(), Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian"}, nil, "Say this."); !errors.Is(err, ErrVoice) {
+		t.Fatalf("a draft of another kind: %v", err)
+	}
+	if _, _, err := m.Preview(ctx, bob, draft, nil, "Say this."); !errors.Is(err, ErrUnknownVoice) {
+		t.Fatalf("bob heard ann's voice: %v", err)
+	}
+	// A voice not saved yet is heard with its settings as well
+	if _, _, err := m.Preview(ctx, ann, &v1.Voice{Kind: v1.VoiceKind_VOICE_KIND_PRESET, Preset: "vivian", Model: "omni", Language: "zh", Params: map[string]string{"emotion": "happy"}}, nil, "Say this."); err != nil || speech.fields["voice"] != "vivian" || speech.fields["language"] != "zh" || speech.fields["extra_params"].(map[string]any)["emotion"] != "happy" {
+		t.Fatalf("a new voice was heard as %v: %v", speech.fields, err)
 	}
 }

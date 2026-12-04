@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,12 +18,14 @@ import (
 
 	"github.com/nickheyer/nebu/pkg/audio"
 	"github.com/nickheyer/nebu/pkg/proc"
+	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
 const (
 	// The gateway paths voices are made through
 	speechPath        = "/v1/audio/speech"
 	transcriptionPath = "/v1/audio/transcriptions"
+	voicesPath        = "/v1/audio/voices"
 	modelsPath        = "/v1/models"
 	// What the gateway's model listing names a route's abilities
 	capabilitySpeech        = "speech"
@@ -142,7 +145,56 @@ func (g *Gateway) Speak(ctx context.Context, model, text string, fields map[stri
 	return wav, nil
 }
 
+// The settings a ready route lists, from the gateway's voices path.
+func (g *Gateway) Settings(ctx context.Context, model string) ([]*v1.Param, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.Base+voicesPath+"?model="+url.QueryEscape(model), nil)
+	if err != nil {
+		return nil, false
+	}
+	resp, err := g.Client.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	var listed struct {
+		Settings []Setting `json:"settings"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&listed) != nil {
+		return nil, false
+	}
+	return paramsOf(listed.Settings), true
+}
+
+// The gateway's default transcription route, empty when it names none.
+func (g *Gateway) defaultTranscription(ctx context.Context) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.Base+voicesPath, nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := g.Client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	var listed struct {
+		Defaults struct {
+			Transcription string `json:"transcription"`
+		} `json:"defaults"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&listed) != nil {
+		return ""
+	}
+	return listed.Defaults.Transcription
+}
+
 func (g *Gateway) Transcribe(ctx context.Context, model, language string, wav []byte) (string, string, error) {
+	// With no route named, the gateway's default is taken, not the first by name
+	if model == "" {
+		model = g.defaultTranscription(ctx)
+	}
 	route, err := g.route(ctx, model, capabilityTranscription, "transcribes")
 	if err != nil {
 		return "", "", err
@@ -207,7 +259,7 @@ func FFmpeg() func(ctx context.Context, data []byte) (audio.Clip, error) {
 		}
 		cmd := exec.CommandContext(ctx, path, "-nostdin", "-hide_banner", "-loglevel", "error",
 			"-protocol_whitelist", "file,pipe", "-format_whitelist", decodable,
-			"-i", in, "-vn", "-map", "0:a:0", "-ac", "1", "-ar", fmt.Sprint(SampleRate), "-c:a", "pcm_s16le", "-f", "wav", "pipe:1")
+			"-i", in, "-vn", "-map", "0:a:0", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", "pipe:1")
 		cmd.Env = proc.Environ()
 		var out, said bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &limited{w: &said, left: 4 << 10}

@@ -25,7 +25,7 @@ func botCommands() command {
 		{name: "remove", summary: "delete a bot", run: runBotsRemove},
 		{name: "start", summary: "connect a bot", run: runBotsStart},
 		{name: "stop", summary: "disconnect a bot", run: runBotsStop},
-		{name: "activity", summary: "show or follow what a bot did", run: runBotsActivity},
+		{name: "activity", summary: "show or follow bot activity", run: runBotsActivity},
 		{name: "guilds", summary: "list the guilds and channels a running bot sees", run: runBotsGuilds},
 		{name: "probe", summary: "check a token with Discord", run: runBotsProbe},
 		{name: "say", summary: "post to a channel through a running bot", run: runBotsSay},
@@ -155,7 +155,7 @@ type botFlags struct {
 }
 
 func (f *botFlags) bind(fs *flag.FlagSet) {
-	fs.StringVar(&f.spec, "spec", "", "a YAML or JSON settings file in the shape bots export prints")
+	fs.StringVar(&f.spec, "spec", "", "YAML or JSON settings file in the format produced by bots export")
 	fs.StringVar(&f.model, "model", "", "the chat route of the default persona")
 	fs.StringVar(&f.imageModel, "image-model", "", "the image route of the default persona")
 	fs.StringVar(&f.videoModel, "video-model", "", "the video route of the default persona")
@@ -264,7 +264,7 @@ func runBotsUpdate(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("bots update")
 	var f botFlags
 	f.bind(fs)
-	token := fs.String("token", "", "a new token, the stored one kept when not given")
+	token := fs.String("token", "", "new token. Omit to keep the stored token.")
 	rename := fs.String("name", "", "a new name")
 	enabled := fs.String("enabled", "", "true or false, whether the daemon keeps the bot connected")
 	positional, err := e.parse(fs, args, 1, 1, "bots update <name|id> [--name NEW] [--token T] [--enabled B] [--spec FILE] [flags as create]")
@@ -356,8 +356,8 @@ func runBotsStop(ctx context.Context, e *env, args []string) error {
 
 func runBotsActivity(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("bots activity")
-	follow := fs.Bool("follow", false, "keep printing as the bot acts")
-	limit := fs.Int("limit", 50, "lines to show, 0 for everything kept")
+	follow := fs.Bool("follow", false, "stream bot activity")
+	limit := fs.Int("limit", 50, "number of lines to show, or 0 for all retained lines")
 	positional, err := e.parse(fs, args, 1, 1, "bots activity <name|id> [--follow] [--limit N]")
 	if err != nil {
 		return err

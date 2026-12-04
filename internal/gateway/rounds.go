@@ -114,7 +114,7 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 			case errors.Is(ctx.Err(), context.DeadlineExceeded):
 				fail(upstreamFailure(x.model, ctx.Err()))
 			case ctx.Err() != nil:
-				t.Stop, t.Error = "cancelled", "client went away"
+				t.Stop, t.Error = "cancelled", "client disconnected"
 			default:
 				fail(upstreamFailure(x.model, err))
 			}

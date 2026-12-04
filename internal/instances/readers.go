@@ -1,6 +1,7 @@
 package instances
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/nickheyer/nebu/internal/installs"
@@ -8,7 +9,6 @@ import (
 	"github.com/nickheyer/nebu/pkg/formats/relay"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/speech"
 )
 
 // How the instance's chat template offers tools, unspecified for an instance this node does not run
@@ -101,8 +101,7 @@ func (m *Manager) servedDescriptor(in *instance) *v1.Descriptor {
 	return stored.GetDescriptor_()
 }
 
-// What the instance's speech endpoint takes, nil for an instance this node does not run, a runtime that serves no
-// speech, and a model that does not speak
+// What the instance's speech endpoint takes, nil for an instance this node does not run or one that does not speak.
 func (m *Manager) Speech(id string) *runtimes.SpeechTraits {
 	in, err := m.find(id)
 	if err != nil {
@@ -116,17 +115,27 @@ func (m *Manager) Speech(id string) *runtimes.SpeechTraits {
 	if d == nil {
 		return nil
 	}
-	return s.Speech(in.snapshot().GetParams(), d)
+	rec := in.snapshot()
+	traits := s.Speech(rec.GetParams(), d)
+	if by, ok := in.rt.(runtimes.InstallSpeech); ok && traits != nil && m.Installs != nil {
+		if install, err := m.Installs.Get(context.Background(), rec.GetInstallId()); err == nil {
+			by.InstallSpeech(install, traits)
+		}
+	}
+	return traits
 }
 
-// The speech family of the model the instance serves, as its descriptor keeps it, empty for an instance this node
-// does not run and a model that does not speak
-func (m *Manager) SpeechFamily(id string) string {
+// What the instance's transcription endpoint does, nil for an instance this node does not run or one with none.
+func (m *Manager) Transcription(id string) *runtimes.TranscriptionTraits {
 	in, err := m.find(id)
 	if err != nil {
-		return ""
+		return nil
 	}
-	return speech.FamilyOf(m.servedDescriptor(in).GetMetadata())
+	s, ok := in.rt.(runtimes.TranscriptionServer)
+	if !ok {
+		return nil
+	}
+	return s.Transcription(in.snapshot().GetParams(), m.servedDescriptor(in))
 }
 
 // Reasoning effort levels

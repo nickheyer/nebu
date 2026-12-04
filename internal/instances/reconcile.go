@@ -1238,7 +1238,7 @@ func (m *Manager) Start(ctx context.Context, id string) (*v1.Instance, *v1.Task,
 		}
 		return nil, nil, fmt.Errorf("%w: %s ran in slot %s, start the slot instead", runtimes.ErrParam, rec.GetName(), slot)
 	case rec.GetRequest() == nil:
-		return nil, nil, fmt.Errorf("%w: %s holds no request to start again, run the model instead", runtimes.ErrParam, rec.GetName())
+		return nil, nil, fmt.Errorf("%w: %s has no saved launch request. Run the model again.", runtimes.ErrParam, rec.GetName())
 	case in.rt == nil:
 		return nil, nil, fmt.Errorf("%w: runtime %s of %s is no longer registered", runtimes.ErrParam, rec.GetRuntimeId(), rec.GetName())
 	case m.Slots != nil && m.Slots.Owns(rec.GetName()):

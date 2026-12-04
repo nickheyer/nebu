@@ -48,12 +48,12 @@
 	async function put(w: Webhook) {
 		w.name = w.name.trim();
 		if (webhooks.some((x) => x.name === w.name && x.id !== w.id)) throw new Error(`a webhook named ${w.name} exists`);
-		await write((list) => (w.id ? list.map((x) => (x.id === w.id ? w : x)) : [...list, w]), `Saved ${w.name}`);
+		await write((list) => (w.id ? list.map((x) => (x.id === w.id ? w : x)) : [...list, w]), `${w.id ? 'Saved' : 'Created'} ${w.name}`);
 	}
 
 	async function toggle(w: Webhook, on: boolean) {
 		try {
-			await write((list) => list.map((x) => (x.id === w.id ? { ...x, enabled: on } : x)), `${w.name} ${on ? 'enabled' : 'disabled'}`);
+			await write((list) => list.map((x) => (x.id === w.id ? { ...x, enabled: on } : x)), `${on ? 'Enabled' : 'Disabled'} ${w.name}`);
 		} catch (err) {
 			toggleFailures++;
 			toast.error(`${w.name} failed to ${on ? 'enable' : 'disable'}`, reason(err));
@@ -72,7 +72,7 @@
 	async function test(w: Webhook) {
 		try {
 			const res = await rpc.settings.testWebhook({ webhook: w });
-			if (res.status >= 200 && res.status < 300) toast.success(`${w.name} answered ${res.status}`);
+			if (res.status >= 200 && res.status < 300) toast.success(`Tested ${w.name}`);
 			else toast.error(`${w.name} answered ${res.status}`);
 		} catch (err) {
 			toast.error('Test failed', reason(err));
@@ -98,7 +98,7 @@
 		{:else if !form.ready}
 			<Skeleton rows={3} secondary="16ch" facts={2} />
 		{:else if webhooks.length === 0}
-			<Empty icon={BellIcon} text="No webhooks" hint="A webhook is sent a message when a model fails, or a task fails or succeeds" />
+			<Empty icon={BellIcon} text="No webhooks" hint="Webhooks receive notifications when a model fails or a task finishes." />
 		{:else}
 			<List head={{ primary: 'Webhook', secondary: 'Host', facts: ['Format', 'Events'], action: 'Enabled' }}>
 				{#each webhooks as w (w.id)}

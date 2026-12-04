@@ -41,7 +41,7 @@ message Device {
   uint64 memory_total_bytes = 5;
   uint64 memory_free_bytes = 6;
   map<string, string> facts = 7;
-  // The pool the device draws on, the host pool for the CPU, an accelerator's own or the unified pool
+  // Memory pool used by the device: host memory for a CPU, device memory for an accelerator, or unified memory.
   string pool_id = 8;
 }
 
@@ -54,7 +54,7 @@ message MemoryPool {
   uint64 free_bytes = 5;
 }
 
-// Device memory one process holds as the host reports it, stamped with the live instance owning the pid
+// Host-reported device memory for a process, with the live instance that owns its PID.
 message ProcessUse {
   string device_id = 1;
   int32 pid = 2;
@@ -71,7 +71,7 @@ message Storage {
   uint64 total_bytes = 3;
   uint64 free_bytes = 4;
   repeated string uses = 5;
-  // Bytes each use holds on this mount, keyed by use
+  // Disk usage on this mount, in bytes by category.
   map<string, uint64> use_bytes = 6;
 }
 
@@ -130,7 +130,7 @@ message HostServiceLogsResponse {
   repeated string lines = 1;
 }
 
-// Names a directory a file browser jumps to
+// Named directory shortcut for the file browser.
 enum DirPlaceKind {
   DIR_PLACE_KIND_UNSPECIFIED = 0;
   // The daemon's home directory
@@ -152,7 +152,7 @@ message DirEntry {
   string path = 5;
 }
 
-// One directory on the way from a volume root down to a listed directory
+// Directory in the path from the volume root to the listed directory.
 message DirStep {
   string name = 1;
   string path = 2;
@@ -164,10 +164,11 @@ message DirPlace {
   string path = 2;
 }
 
-// Lists a host directory, a file path as the directory holding it and a store reference as the directory of its group
+// Lists a host directory. File paths resolve to their parent directory. Store references resolve to the stored
+// group's directory.
 message ListDirectoryRequest {
   string path = 1 [(buf.validate.field).string.max_len = 4096];
-  // The place an empty path lists, home when unset
+  // Starting location for an empty path. Defaults to the home directory.
   DirPlaceKind start = 2 [(buf.validate.field).enum = {
     in: [
       0,
@@ -175,7 +176,7 @@ message ListDirectoryRequest {
       2
     ]
   }];
-  // Lists the nearest directory above a path that cannot be listed, the start place when none can
+  // Falls back to the nearest accessible parent directory, or the starting location if no parent can be listed.
   bool nearest = 3;
 }
 

@@ -802,7 +802,7 @@ func (f *fakeMesh) Discover(_ context.Context, req *connect.Request[v1.DiscoverR
 func TestMeshFederationCommands(t *testing.T) {
 	d := startDaemon(t, false)
 	out := d.run(t, "mesh", "export-token", "--ttl", "30m")
-	contains(t, out, "nebu-export.abc.def\n", "expires "+exportExpires.Local().Format(time.RFC3339), "nebu mesh import")
+	contains(t, out, "nebu-export.abc.def\n", "Expires "+exportExpires.Local().Format(time.RFC3339), "nebu mesh import")
 	out = d.run(t, "mesh", "import", "nebu-export.abc.def")
 	contains(t, out, "importing from omega node9-012345 of mesh far at 10.0.9.9:8485, 1 pools exported")
 	out = d.run(t, "mesh", "unimport", "omega")

@@ -52,7 +52,7 @@
 		try {
 			const res = await rpc.mesh.exportToken({ ttlSeconds: exportTtl });
 			await navigator.clipboard.writeText(res.token);
-			toast.success('Export token copied', `expires ${when(res.expiresAt)}`);
+			toast.success('Copied export token');
 			done();
 		} catch (err) {
 			toast.error('Export token failed', reason(err));
@@ -65,7 +65,7 @@
 		importing = true;
 		try {
 			const res = await rpc.mesh.importMesh({ token: importToken.trim() });
-			toast.success(`Importing from ${res.node?.federation?.meshName || res.node?.name || 'the mesh'}`);
+			toast.success(`Imported ${res.node?.federation?.meshName || res.node?.name || 'mesh'}`);
 			importOpen = false;
 		} catch (err) {
 			toast.error('Import failed', reason(err));

@@ -3,7 +3,7 @@
 	import { reason, rpc } from '#lib/api/transport.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
-	import { followTask } from '#lib/state/tasks.svelte.js';
+
 	import Tip from '#lib/ui/Tip.svelte';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 
@@ -31,7 +31,7 @@
 		try {
 			const res = await rpc.store.pull(group === undefined ? { sourceId, repo, revision, paths, nodeId } : { sourceId, repo, revision, group, nodeId });
 			taskId = res.task?.id ?? '';
-			followTask(res.task, `Pull ${name}`);
+			toast.success(`Pulling ${name}`);
 		} catch (err) {
 			toast.error('Pull failed', reason(err));
 		} finally {

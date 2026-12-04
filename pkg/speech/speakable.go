@@ -123,33 +123,49 @@ func (c *Cleaner) safe() int {
 			// A line that may yet open a block
 			return settled
 		}
-		// Tags that hide their body and display math may open and close anywhere in a line
+		// Tags that hide their body and display math may open and close anywhere in a line. Their contents are blanked
+		// in a copy of the line, so no sentence end inside one is taken for a place to cut
 		open := false
+		shown := []byte(line)
+		from := 0
+		blank := func(to int) {
+			for k := from; k < to; k++ {
+				if shown[k] != '\n' {
+					shown[k] = ' '
+				}
+			}
+		}
 		for i := 0; i < len(line); {
 			rest := line[i:]
 			switch {
 			case hidden != "":
-				j := strings.Index(strings.ToLower(rest), "</"+hidden+">")
+				j := indexFold(rest, "</"+hidden+">")
 				if j < 0 {
+					blank(len(line))
 					i, open = len(line), true
 					continue
 				}
+				i += j + len(hidden) + 3
+				blank(i)
 				hidden = ""
-				i += j + 1
 			case math:
 				j := strings.Index(rest, "$$")
 				if j < 0 {
+					blank(len(line))
 					i, open = len(line), true
 					continue
 				}
 				math = false
 				i += j + 2
+				blank(i)
 			case strings.HasPrefix(rest, "$$"):
 				math = true
+				from = i
 				i += 2
 			case rest[0] == '<':
 				if tag := hides(rest); tag != "" {
 					hidden = tag
+					from = i
 					i += len(tag) + 2
 					continue
 				}
@@ -167,12 +183,22 @@ func (c *Cleaner) safe() int {
 			continue
 		}
 		// The line being written is settled up to its last sentence end with nothing left open before it
-		if cut := sentenceEnd(line); cut > 0 {
+		if cut := sentenceEnd(string(shown)); cut > 0 {
 			settled = at + cut
 		}
 		at = end
 	}
 	return settled
+}
+
+// The index of sub in s, ignoring ASCII case, -1 when absent.
+func indexFold(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if strings.EqualFold(s[i:i+len(sub)], sub) {
+			return i
+		}
+	}
+	return -1
 }
 
 // The tag a text opens with when it is one that hides its body, empty otherwise

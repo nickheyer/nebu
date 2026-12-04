@@ -171,7 +171,7 @@
 
 	// The runtimes column names the daemon's runtimes, asked for once the column is first in view
 	$effect(() => {
-		if (shown.some((c) => c.id === 'runtimes')) catalog.loadRuntimes().catch((err) => toast.error('Runtimes failed to list', reason(err)));
+		if (shown.some((c) => c.id === 'runtimes')) catalog.loadRuntimes().catch((err) => toast.error('Could not load runtimes', reason(err)));
 	});
 
 	// An order the source cannot turn round runs the one way it has
@@ -311,11 +311,11 @@
 		<ListRow lamp="warning" primary={warning[0] ?? ''} primaryKind="message" primaryTip={warning.join('\n')} action={settingsAction} />
 	{/if}
 	{#if catalog.error && sources.length === 0}
-		<Empty icon={PlugsIcon} text="Sources failed to list" hint={catalog.error} action="Retry" onclick={() => catalog.refresh()} />
+		<Empty icon={PlugsIcon} text="Could not load sources" hint={catalog.error} action="Retry" onclick={() => catalog.refresh()} />
 	{:else if catalog.loaded && sources.length === 0}
 		<Empty icon={PlugsIcon} text="No sources" action="Add a source" href="/settings/sources" primary />
 	{:else if unsigned}
-		<Empty icon={KeyIcon} text={`No credential for ${sourceName}`} hint={`${sourceName} lists and serves its models under a credential of your own. Add a key or sign in, and its models show here.`} action="Add a credential" href="/profile" primary />
+		<Empty icon={KeyIcon} text={`No credential for ${sourceName}`} hint={`${sourceName} requires your own credentials. Add an API key or sign in to see its models.`} action="Add a credential" href="/profile" primary />
 	{:else if !list.settled}
 		<Skeleton rows={10} dot={false} primary="40ch" secondary={false} facts={shown.length || 4} action={false} menu={false} />
 	{:else if list.error}

@@ -110,7 +110,7 @@ func TestCrossDisabledThinking(t *testing.T) {
 // A template with no way to turn thinking off refuses disabled thinking, one that never thinks takes it as is
 func TestCrossDisabledWithoutSwitch(t *testing.T) {
 	_, _, err := crossedReasoning(t, `,"thinking":{"type":"disabled"}`, probedTemplate(t, alwaysTemplate))
-	if f := failure(err); f.Status != http.StatusBadRequest || !strings.Contains(f.Message, "no variable that turns thinking off") {
+	if f := failure(err); f.Status != http.StatusBadRequest || !strings.Contains(f.Message, "no option to disable reasoning") {
 		t.Fatalf("always thinking: %v", err)
 	}
 	effort, kwargs, err := crossedReasoning(t, `,"thinking":{"type":"disabled"}`, probedTemplate(t, chatmlTemplate))

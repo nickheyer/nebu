@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"os"
@@ -22,18 +23,19 @@ import (
 	"connectrpc.com/connect"
 	"github.com/nickheyer/nebu/pkg/audio"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/text"
 )
 
 func voiceCommands() command {
-	return command{name: "voices", summary: "voices to speak in: cloned from a recording, designed in words, or a model's own", run: runVoicesList, sub: []command{
+	return command{name: "voices", summary: "cloned, designed and built-in voices", run: runVoicesList, sub: []command{
 		{name: "list", summary: "list your voices and the shared ones", run: runVoicesList},
 		{name: "show", summary: "show a voice, or write its clip to a file", run: runVoicesShow},
 		{name: "add", summary: "clone a voice from a recording", run: runVoicesAdd},
-		{name: "design", summary: "make a voice from a description of it", run: runVoicesDesign},
-		{name: "preset", summary: "name one of a model's own voices", run: runVoicesPreset},
+		{name: "design", summary: "create a voice from a description", run: runVoicesDesign},
+		{name: "preset", summary: "save a built-in model voice under a custom name", run: runVoicesPreset},
 		{name: "update", summary: "change a voice's fields or its recording", run: runVoicesUpdate},
 		{name: "remove", summary: "delete a voice and its clip", run: runVoicesRemove},
-		{name: "routes", summary: "list the routes that speak and transcribe, with what each takes", run: runVoicesRoutes},
+		{name: "routes", summary: "list speech and transcription routes with supported options", run: runVoicesRoutes},
 	}}
 }
 
@@ -143,7 +145,7 @@ func startPlayer(rate int, errw io.Writer) (*player, error) {
 		}
 		return &player{cmd: cmd, in: in, name: p.name}, nil
 	}
-	return nil, fmt.Errorf("nothing here plays audio: install one of %s, or write a file with -o", strings.Join(names, ", "))
+	return nil, fmt.Errorf("no audio player is available. Install one of %s or save the audio with -o.", strings.Join(names, ", "))
 }
 
 func (p *player) Write(b []byte) (int, error) { return p.in.Write(b) }
@@ -171,14 +173,16 @@ func runSpeak(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("speak")
 	model := fs.String("model", "", "speech route, the voice's own or the default one when empty")
 	voice := fs.String("voice", "", "a voice by name or id, or a name the model speaks in")
-	instructions := fs.String("instructions", "", "how it should sound, in the words the model takes")
+	instructions := fs.String("instructions", "", "voice style instructions supported by the model")
 	language := fs.String("language", "", "the language of the text")
 	speed := fs.Float64("speed", 0, "speaking rate, the voice's own when 0")
-	seed := fs.Int64("seed", -1, "a seed, for the same audio every time on a model that takes one")
+	seed := fs.Int64("seed", -1, "seed for repeatable audio generation, if supported by the model")
+	params := &paramList{}
+	fs.Var(params, "param", "speech parameter as name=value, overriding the saved voice setting. Repeatable. Use nebu voices routes to list supported parameters.")
 	out := fs.String("o", "", "write the audio to this file, - for standard output, in place of playing it")
-	format := fs.String("format", "", "wav, mp3, flac, opus or pcm, told from the file's ending when empty")
+	format := fs.String("format", "", "wav, mp3, flac, opus or pcm. Detected from the file extension when omitted.")
 	key := fs.String("key", "", "gateway api key, the first configured or the daemon token when empty")
-	positional, err := e.parse(fs, args, 1, -1, "speak <text | -> [--voice V] [--model M] [--instructions I] [--language L] [--speed F] [-o FILE] [--format F]")
+	positional, err := e.parse(fs, args, 1, -1, "speak <text | -> [--voice V] [--model M] [--instructions I] [--language L] [--speed F] [--param NAME=VALUE] [-o FILE] [--format F]")
 	if err != nil {
 		return err
 	}
@@ -190,22 +194,21 @@ func runSpeak(ctx context.Context, e *env, args []string) error {
 		}
 		text = string(raw)
 	}
-	if strings.TrimSpace(text) == "" {
-		return errors.New("nothing to say")
-	}
 	as := strings.ToLower(*format)
 	if as == "" {
 		as = "pcm"
 		if *out != "" && *out != "-" {
-			ending, ok := speechEndings[strings.ToLower(filepath.Ext(*out))]
-			if !ok {
-				return fmt.Errorf("%s does not end in .wav, .mp3, .flac, .opus or .pcm: name the format with --format", *out)
+			// A file is asked for in the format its name ends in
+			ending := strings.ToLower(filepath.Ext(*out))
+			if known, ok := speechEndings[ending]; ok {
+				as = known
+			} else if ending != "" {
+				as = strings.TrimPrefix(ending, ".")
 			}
-			as = ending
 		}
 	}
 	if *out == "" && as != "pcm" {
-		return errors.New("audio is played as it arrives and --format is for a file: give -o FILE")
+		return errors.New("--format requires an output file. Pass -o FILE.")
 	}
 	body := map[string]any{"input": text, "response_format": as}
 	for name, value := range map[string]string{"model": *model, "voice": *voice, "instructions": *instructions, "language": *language} {
@@ -218,6 +221,17 @@ func runSpeak(ctx context.Context, e *env, args []string) error {
 	}
 	if *seed >= 0 {
 		body["seed"] = *seed
+	}
+	if len(*params) > 0 {
+		extra := map[string]any{}
+		for _, pair := range *params {
+			name, value, ok := strings.Cut(pair, "=")
+			if !ok || name == "" || value == "" {
+				return fmt.Errorf("--param %q is not name=value", pair)
+			}
+			extra[name] = settingValue(value)
+		}
+		body["extra_params"] = extra
 	}
 	raw, _ := json.Marshal(body)
 	started := time.Now()
@@ -260,6 +274,20 @@ func runSpeak(ctx context.Context, e *env, args []string) error {
 	return nil
 }
 
+// A setting as a flag gives it: a number or a switch where it reads as one, else a string.
+func settingValue(s string) any {
+	switch strings.ToLower(s) {
+	case "true":
+		return true
+	case "false":
+		return false
+	}
+	if n, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(n) && !math.IsInf(n, 0) {
+		return n
+	}
+	return s
+}
+
 // The name a recording is sent under, which a transcriber reads its format from
 func recordingName(path string, data []byte) string {
 	if ext := strings.ToLower(filepath.Ext(path)); ext != "" {
@@ -284,11 +312,13 @@ func runTranscribe(ctx context.Context, e *env, args []string) error {
 	model := fs.String("model", "", "transcription route, the default one when empty")
 	language := fs.String("language", "", "the language spoken, when known")
 	prompt := fs.String("prompt", "", "words likely to be said, such as names")
+	format := fs.String("format", "", "output format: text (default), json, verbose_json with segment timestamps, srt, vtt or another format supported by the route")
 	key := fs.String("key", "", "gateway api key, the first configured or the daemon token when empty")
-	positional, err := e.parse(fs, args, 1, 1, "transcribe <file | -> [--model M] [--language L] [--prompt P]")
+	positional, err := e.parse(fs, args, 1, 1, "transcribe <file | -> [--model M] [--language L] [--prompt P] [--format F]")
 	if err != nil {
 		return err
 	}
+	as := strings.ToLower(*format)
 	data, err := readRecording(e, positional[0])
 	if err != nil {
 		return err
@@ -300,13 +330,18 @@ func runTranscribe(ctx context.Context, e *env, args []string) error {
 			return err
 		}
 		if route = routes.Msg.GetDefaultTranscription(); route == "" {
-			return errors.New("no ready route transcribes: run a model that does, such as a Whisper or a Parakeet, or name one with --model")
+			return errors.New("no ready route transcribes: run a transcription model or a chat model that takes audio, or name one with --model")
 		}
 	}
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	mw.WriteField("model", route)
-	mw.WriteField("response_format", "json")
+	// Plain text is asked for as JSON, which every transcription route answers
+	asked := as
+	if as == "" || as == "text" {
+		asked = "json"
+	}
+	mw.WriteField("response_format", asked)
 	if *language != "" {
 		mw.WriteField("language", *language)
 	}
@@ -324,6 +359,15 @@ func runTranscribe(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	defer resp.Body.Close()
+	// Any other format is printed as the route answered it
+	if as != "" && as != "text" {
+		answer, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return fmt.Errorf("%s answered no transcript: %w", route, err)
+		}
+		fmt.Fprintln(e.out, strings.TrimRight(string(answer), "\n"))
+		return nil
+	}
 	var out struct {
 		Text string `json:"text"`
 	}
@@ -411,6 +455,17 @@ func runVoicesShow(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	v := resp.Msg.GetVoice()
+	// The settings the voice's route lists, when it is running
+	var listed []*v1.Param
+	if v.GetModel() != "" && len(v.GetParams()) > 0 {
+		if routes, err := e.cl.voices.ListSpeechRoutes(ctx, connect.NewRequest(&v1.ListSpeechRoutesRequest{})); err == nil {
+			for _, r := range routes.Msg.GetSpeech() {
+				if r.GetName() == v.GetModel() {
+					listed = r.GetParams()
+				}
+			}
+		}
+	}
 	if *sample != "" {
 		clip, err := e.cl.voices.GetVoiceSample(ctx, connect.NewRequest(&v1.GetVoiceSampleRequest{Id: v.GetId()}))
 		if err != nil {
@@ -443,7 +498,7 @@ func runVoicesShow(ctx context.Context, e *env, args []string) error {
 		}
 		slices.Sort(names)
 		for _, name := range names {
-			rows = append(rows, []string{name, v.GetParams()[name]})
+			rows = append(rows, []string{"setting " + name, settingShown(v, listed, name)})
 		}
 		shared := "no"
 		if v.GetShared() {
@@ -452,6 +507,25 @@ func runVoicesShow(ctx context.Context, e *env, args []string) error {
 		rows = append(rows, []string{"shared", shared})
 		table(w, nil, rows)
 	})
+}
+
+// One setting of a voice with the unit or the name its route gives the value.
+func settingShown(v *v1.Voice, listed []*v1.Param, name string) string {
+	value := v.GetParams()[name]
+	for _, p := range listed {
+		if p.GetName() != name {
+			continue
+		}
+		for _, n := range p.GetNames() {
+			if n.GetValue() == value {
+				return fmt.Sprintf("%s (%s)", value, strings.ToLower(n.GetLabel()))
+			}
+		}
+		if p.GetUnit() != "" {
+			return value + " " + p.GetUnit()
+		}
+	}
+	return value
 }
 
 // The flags every way of making or changing a voice takes, laid over a voice once parsed
@@ -471,12 +545,12 @@ func (p *paramList) Set(v string) error { *p = append(*p, v); return nil }
 
 func newVoiceFlags(fs *flag.FlagSet) *voiceFlags {
 	f := &voiceFlags{fs: fs, params: &paramList{}}
-	f.model = fs.String("model", "", "the speech route the voice is for, any that can speak it when empty")
-	f.language = fs.String("language", "", "the language the voice speaks unless a request names another")
+	f.model = fs.String("model", "", "speech route for this voice. Leave empty to allow any compatible route.")
+	f.language = fs.String("language", "", "default voice language, overridable per request")
 	f.description = fs.String("description", "", "a note of whose voice it is or what it is for")
 	f.share = fs.Bool("share", false, "let every account speak with it")
 	f.private = fs.Bool("private", false, "keep it to this account")
-	f.consent = fs.String("consent", "", "who agreed to their voice being copied and how, needed to share a cloned voice")
+	f.consent = fs.String("consent", "", "who agreed to their voice being copied and how")
 	f.speed = fs.Float64("speed", 0, "speaking rate, 1 when 0")
 	fs.Var(f.params, "param", "a setting the speech model takes for this voice as name=value, such as num_inference_steps=16, repeatable")
 	return f
@@ -526,14 +600,16 @@ func (f *voiceFlags) over(v *v1.Voice) error {
 	return nil
 }
 
-// The words of a recording, written out by a route that transcribes, for a voice whose maker gave none
-func (e *env) transcript(ctx context.Context, sample []byte, language string) (string, error) {
+// The words of a recording, written out by a route that transcribes, for a voice whose maker gave none. With no
+// route to write them the voice is kept without, and its model says whether it needs them
+func (e *env) transcript(ctx context.Context, sample []byte, language string) string {
 	resp, err := e.cl.voices.TranscribeSample(ctx, connect.NewRequest(&v1.TranscribeSampleRequest{Sample: sample, Language: language}))
 	if err != nil {
-		return "", fmt.Errorf("the recording has no transcript and none could be written for it (%s): give --transcript with exactly what it says", connect.CodeOf(err).String()+": "+errText(err))
+		fmt.Fprintf(e.errw, "no transcript written: %s\n", errText(err))
+		return ""
 	}
 	fmt.Fprintf(e.errw, "transcript by %s: %s\n", resp.Msg.GetModel(), resp.Msg.GetText())
-	return resp.Msg.GetText(), nil
+	return resp.Msg.GetText()
 }
 
 func errText(err error) string {
@@ -547,9 +623,9 @@ func errText(err error) string {
 func runVoicesAdd(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("voices add")
 	f := newVoiceFlags(fs)
-	f.transcript = fs.String("transcript", "", "exactly what the recording says, written out by a transcription route when empty")
-	f.instructions = fs.String("instructions", "", "a style laid over the voice, in the words the model takes")
-	positional, err := e.parse(fs, args, 2, 2, "voices add <name> <recording | -> [--transcript T] [--language L] [--model M] [--share --consent C]")
+	f.transcript = fs.String("transcript", "", "recording transcript. Generated automatically when omitted.")
+	f.instructions = fs.String("instructions", "", "voice style instructions supported by the model")
+	positional, err := e.parse(fs, args, 2, 2, "voices add <name> <recording | -> [--transcript T] [--language L] [--model M] [--share] [--consent C]")
 	if err != nil {
 		return err
 	}
@@ -562,9 +638,7 @@ func runVoicesAdd(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	if v.GetTranscript() == "" {
-		if v.Transcript, err = e.transcript(ctx, sample, v.GetLanguage()); err != nil {
-			return err
-		}
+		v.Transcript = e.transcript(ctx, sample, v.GetLanguage())
 	}
 	resp, err := e.cl.voices.CreateVoice(ctx, connect.NewRequest(&v1.CreateVoiceRequest{Voice: v, Sample: sample}))
 	if err != nil {
@@ -579,7 +653,7 @@ const designText = "Hello. This is how I sound when I read to you, a sentence or
 func runVoicesDesign(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("voices design")
 	f := newVoiceFlags(fs)
-	text := fs.String("text", designText, "the sentence the voice says in the clip made for it")
+	text := fs.String("text", designText, "text for the generated voice sample")
 	try := fs.Bool("try", false, "play each take and ask before keeping one")
 	positional, err := e.parse(fs, args, 2, -1, "voices design <name> <instructions> [--text T] [--try] [--model M] [--language L]")
 	if err != nil {
@@ -630,7 +704,7 @@ func runVoicesDesign(ctx context.Context, e *env, args []string) error {
 func runVoicesPreset(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("voices preset")
 	f := newVoiceFlags(fs)
-	f.instructions = fs.String("instructions", "", "a style laid over the voice, in the words the model takes")
+	f.instructions = fs.String("instructions", "", "voice style instructions supported by the model")
 	positional, err := e.parse(fs, args, 2, 2, "voices preset <name> <the model's name for it> [--model M]")
 	if err != nil {
 		return err
@@ -650,7 +724,7 @@ func runVoicesUpdate(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("voices update")
 	f := newVoiceFlags(fs)
 	f.transcript = fs.String("transcript", "", "exactly what the recording says")
-	f.instructions = fs.String("instructions", "", "the design, or a style laid over a cloned voice")
+	f.instructions = fs.String("instructions", "", "voice design or style instructions for a cloned voice")
 	name := fs.String("name", "", "a new name")
 	recording := fs.String("recording", "", "a new recording to speak from")
 	positional, err := e.parse(fs, args, 1, 1, "voices update <voice> [--name N] [--recording FILE] [--transcript T] [--description D] [--share | --private]")
@@ -681,9 +755,7 @@ func runVoicesUpdate(ctx context.Context, e *env, args []string) error {
 		}
 		// A new recording says something else, so the old words go unless new ones came with it
 		if v.GetTranscript() == transcribed {
-			if v.Transcript, err = e.transcript(ctx, sample, v.GetLanguage()); err != nil {
-				return err
-			}
+			v.Transcript = e.transcript(ctx, sample, v.GetLanguage())
 		}
 	}
 	resp, err := e.cl.voices.UpdateVoice(ctx, connect.NewRequest(&v1.UpdateVoiceRequest{Voice: v, Sample: sample}))
@@ -705,6 +777,21 @@ func runVoicesRemove(ctx context.Context, e *env, args []string) error {
 	return nil
 }
 
+// What a voice may be on a route.
+func voiceWays(r *v1.SpeechRoute) string {
+	var takes []string
+	if r.GetReference() {
+		takes = append(takes, "cloned")
+		if r.GetInstructions() {
+			takes = append(takes, "designed")
+		}
+	}
+	if len(r.GetVoices()) > 0 || r.GetAnyVoice() {
+		takes = append(takes, "preset")
+	}
+	return cmpOr(strings.Join(takes, ", "), "-")
+}
+
 func runVoicesRoutes(ctx context.Context, e *env, args []string) error {
 	if _, err := e.parse(e.flags("voices routes"), args, 0, 0, "voices routes"); err != nil {
 		return err
@@ -716,45 +803,60 @@ func runVoicesRoutes(ctx context.Context, e *env, args []string) error {
 	return e.print(resp.Msg, func(w io.Writer) {
 		m := resp.Msg
 		if len(m.GetSpeech()) == 0 {
-			fmt.Fprintln(w, "no ready route speaks. Pull a speech model, such as k2-fsa/OmniVoice, and run it on vllm-omni")
-		} else {
-			var rows [][]string
-			for _, r := range m.GetSpeech() {
-				var takes []string
-				f := r.GetFamily()
-				if f.GetClones() {
-					takes = append(takes, "a recording to clone")
-				}
-				if f.GetDesigns() {
-					takes = append(takes, "a design in words")
-				}
-				if f.GetPresets() || len(r.GetPresets()) > 0 {
-					takes = append(takes, "voices of its own")
-				}
-				mark := ""
-				if r.GetName() == m.GetDefaultSpeech() {
-					mark = "default"
-				}
-				rows = append(rows, []string{r.GetName(), cmpOr(f.GetName(), "-"), strings.Join(takes, ", "), strings.Join(r.GetPresets(), ", "), mark})
+			fmt.Fprintln(w, "No speech route is ready. Start a speech model or add an external speech server with nebu pools put --modality speech.")
+		}
+		for _, r := range m.GetSpeech() {
+			head := r.GetName()
+			if r.GetName() == m.GetDefaultSpeech() {
+				head += " (default)"
 			}
-			table(w, []string{"SPEAKS", "FAMILY", "A VOICE IS", "ITS OWN VOICES", ""}, rows)
-			for _, r := range m.GetSpeech() {
-				for _, a := range r.GetFamily().GetAttributes() {
-					note := ""
-					if a.GetNote() != "" {
-						note = " (" + a.GetNote() + ")"
-					}
-					fmt.Fprintf(w, "%s design, %s%s: %s\n", r.GetName(), strings.ToLower(a.GetLabel()), note, strings.Join(a.GetChoices(), ", "))
+			fmt.Fprintln(w, head)
+			rows := [][]string{{"  runtime", cmpOr(r.GetRuntime(), "-")}, {"  voices", voiceWays(r)}}
+			if d := r.GetDefaultVoice(); d != "" {
+				rows = append(rows, []string{"  default voice", d})
+			}
+			if langs := r.GetLanguages(); len(langs) > 0 {
+				rows = append(rows, []string{"  languages", strings.Join(langs, ", ")})
+			}
+			table(w, nil, rows)
+			if voices := r.GetVoices(); len(voices) > 0 {
+				var list [][]string
+				for _, v := range voices {
+					list = append(list, []string{"  " + v.GetName(), cmpOr(v.GetLanguage(), "-"), cmpOr(v.GetGender(), "-"), v.GetDescription()})
 				}
-				if sounds := r.GetFamily().GetSounds(); len(sounds) > 0 {
-					fmt.Fprintf(w, "%s sounds a text may hold: %s\n", r.GetName(), strings.Join(sounds, " "))
+				table(w, []string{"  VOICE", "LANGUAGE", "GENDER", "DESCRIPTION"}, list)
+			}
+			if params := r.GetParams(); len(params) > 0 {
+				var list [][]string
+				for _, p := range params {
+					list = append(list, []string{"  " + p.GetName(), text.Enum(p.GetType()), cmpOr(p.GetDefault(), p.GetPlaceholder()), strings.Join(p.GetChoices(), ","), p.GetDescription()})
 				}
+				table(w, []string{"  SETTING", "TYPE", "UNSET", "CHOICES", "DESCRIPTION"}, list)
 			}
 		}
-		if len(m.GetTranscription()) == 0 {
-			fmt.Fprintln(w, "no ready route transcribes")
+		if len(m.GetTranscribers()) == 0 {
+			fmt.Fprintln(w, "No transcription route is ready. Start a transcription model or an audio chat model.")
 		} else {
-			fmt.Fprintf(w, "transcribes: %s (default %s)\n", strings.Join(m.GetTranscription(), ", "), m.GetDefaultTranscription())
+			var rows [][]string
+			for _, t := range m.GetTranscribers() {
+				kind := "audio chat model"
+				if t.GetNative() {
+					kind = "transcription model"
+				}
+				var does []string
+				for word, on := range map[string]bool{"translates": t.GetTranslates(), "streams": t.GetStreams(), "timestamps": t.GetTimestamps()} {
+					if on {
+						does = append(does, word)
+					}
+				}
+				slices.Sort(does)
+				mark := ""
+				if t.GetName() == m.GetDefaultTranscription() {
+					mark = "default"
+				}
+				rows = append(rows, []string{t.GetName(), kind, cmpOr(t.GetRuntime(), "-"), cmpOr(strings.Join(t.GetLanguages(), ", "), "any"), cmpOr(strings.Join(does, ", "), "-"), mark})
+			}
+			table(w, []string{"TRANSCRIBES", "IS", "RUNTIME", "LANGUAGES", "ALSO", ""}, rows)
 		}
 		if m.GetDefaultVoice() != "" {
 			fmt.Fprintf(w, "default voice: %s\n", m.GetDefaultVoice())

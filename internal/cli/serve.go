@@ -33,9 +33,9 @@ func runRun(ctx context.Context, e *env, args []string) error {
 	slot := fs.String("slot", "", "slot to run in, its name becomes the public name")
 	span := fs.String("span", "", "mesh nodes the run may use, comma separated, which makes it a formation")
 	shape := fs.String("shape", "", "formation shape: auto, chain, lockstep, relay, replicas, draft, or stages")
-	profile := fs.String("profile", "", "what the planner weighs: chat, agent, batch, or auto")
+	profile := fs.String("profile", "", "planning profile: chat, agent, batch or auto")
 	var params multi
-	fs.Var(&params, "param", "runtime param as name=value, repeatable, over the slot's, which the slot then keeps")
+	fs.Var(&params, "param", "runtime parameter as name=value. Repeatable. Overrides and updates the saved slot setting.")
 	snapshot := fs.Bool("snapshot", false, "snapshot the process with CRIU once ready, later launches restoring it instead of starting cold")
 	readRoute := runRouteFlags(fs)
 	positional, err := e.parse(fs, args, 1, 1, "run <repo> [flags] [--snapshot] [--max-in-flight N] [--rps R] [--burst N] [--timeout D] [--upstream-timeout D] [--tool-server REF]... [--mutating-tools] [--idle-unload D]")
@@ -361,12 +361,12 @@ func runSwap(ctx context.Context, e *env, args []string) error {
 	installID := fs.String("install", "", "install id, newest for the runtime when empty")
 	drainFirst := fs.Bool("drain-first", false, "stop the old instance before starting the new one even when both fit")
 	var canaryPercent, canarySeconds, canaryStep, canaryRegression u32
-	fs.Var(&canaryPercent, "canary-percent", "`percent` of the slot's traffic, 1 to 99, the new model takes in the first canary step, no canary when 0")
-	fs.Var(&canarySeconds, "canary-seconds", "`seconds` each canary step lasts before the share grows, the swap completes, or it rolls back")
-	fs.Var(&canaryStep, "canary-step-percent", "`percent` added to the new model's share after each step it holds up through, one step when 0")
-	fs.Var(&canaryRegression, "canary-max-regression-percent", "`points` of error rate and objective attainment, and percent of mean TTFT and TPOT, the new model may trail by (default 10)")
+	fs.Var(&canaryPercent, "canary-percent", "initial canary traffic `percent`, from 1 to 99. Set 0 to disable the canary.")
+	fs.Var(&canarySeconds, "canary-seconds", "canary step duration in `seconds` before increasing traffic, completing the swap or rolling back")
+	fs.Var(&canaryStep, "canary-step-percent", "traffic `percent` added after each successful canary step. Set 0 for a single step.")
+	fs.Var(&canaryRegression, "canary-max-regression-percent", "allowed regression in error rate and objective attainment, in percentage `points`, and in mean TTFT and TPOT, in percent (default 10)")
 	var params multi
-	fs.Var(&params, "param", "runtime param as name=value, repeatable, over the slot's, which the slot then keeps")
+	fs.Var(&params, "param", "runtime parameter as name=value. Repeatable. Overrides and updates the saved slot setting.")
 	positional, err := e.parse(fs, args, 2, 2, "swap <slot> <repo> [flags] [--canary-percent N --canary-seconds N [--canary-step-percent N] [--canary-max-regression-percent N]]")
 	if err != nil {
 		return err
@@ -382,7 +382,7 @@ func runSwap(ctx context.Context, e *env, args []string) error {
 		}
 	})
 	if canaryPercent == 0 && (canarySeconds > 0 || canaryStep > 0 || bound != nil) {
-		return errors.New("--canary-seconds, --canary-step-percent and --canary-max-regression-percent shape the canary --canary-percent opens, pass --canary-percent too")
+		return errors.New("--canary-seconds, --canary-step-percent and --canary-max-regression-percent require --canary-percent")
 	}
 	sourceID, groupName, err := e.storedModel(ctx, *source, positional[1], *group)
 	if err != nil {
@@ -623,7 +623,7 @@ func runSlotsCreate(ctx context.Context, e *env, args []string) error {
 func runSlotsUpdate(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("slots update")
 	settings, read := slotFlags(fs)
-	rename := fs.String("name", "", "a new public name, the route following it")
+	rename := fs.String("name", "", "new public name. The route is renamed to match.")
 	positional, err := e.parse(fs, args, 1, 1, "slots update <name|id> [--name NEW] [--alias NAME[=SLOT]] [--pool-memory POOL=8GiB] [--position N] [flags]")
 	if err != nil {
 		return err
@@ -701,7 +701,7 @@ func runSlotsUpdate(ctx context.Context, e *env, args []string) error {
 func runRouteFlags(fs *flag.FlagSet) func(*v1.RunRequest) error {
 	policy, readPolicy := policyFlags(fs)
 	profile, readProfile := profileFlags(fs)
-	idle := fs.String("idle-unload", "", "unload the model after this long without requests, such as 30m, loading it again on the next, kept loaded when empty")
+	idle := fs.String("idle-unload", "", "unload after this idle duration, such as 30m. Reload on the next request. Leave empty to keep the model loaded.")
 	return func(req *v1.RunRequest) error {
 		if err := readPolicy(); err != nil {
 			return err
@@ -754,7 +754,7 @@ func profileFlags(fs *flag.FlagSet) (*v1.Profile, func() error) {
 	p := &v1.Profile{}
 	var servers multi
 	fs.Var(&servers, "tool-server", "tool server every request on the route gets, by name or node/name for a member's, repeatable")
-	mutating := fs.Bool("mutating-tools", false, "offer the tool servers' mutating tools too, read only tools alone otherwise")
+	mutating := fs.Bool("mutating-tools", false, "include tools that make changes. By default, only read-only tools are available.")
 	return p, func() error {
 		p.ToolServers = nil
 		for _, ref := range servers {

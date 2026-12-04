@@ -94,7 +94,7 @@
 			const source = create(SourceSchema, { id: id.trim(), kind, name: name.trim() || id.trim(), config: { ...config } });
 			if (editing) await rpc.sources.updateSource({ source });
 			else await rpc.sources.createSource({ source });
-			toast.success(`Saved ${source.id}`);
+			toast.success(editing ? `Saved ${source.id}` : `Created ${source.id}`);
 			onclose();
 		} catch (err) {
 			error = reason(err);

@@ -50,7 +50,7 @@
 		try {
 			const res = await rpc.mesh.token({ ttlSeconds: ttl });
 			await navigator.clipboard.writeText(res.token);
-			toast.success('Join token copied', `expires ${when(res.expiresAt)}`);
+			toast.success('Copied join token');
 			tokenOpen = false;
 		} catch (err) {
 			toast.error('Join token failed', reason(err));
@@ -83,14 +83,14 @@
 		try {
 			if (danger === 'rotate') {
 				const res = await rpc.mesh.rotate({});
-				if (res.missed.length) toast.warning('Authority rotated', `${res.rotated.length} reissued, missed ${res.missed.map((id) => live.nodes.get(id)?.name ?? id).join(', ')}`);
-				else toast.success('Authority rotated', `${res.rotated.length} reissued`);
+				if (res.missed.length) toast.warning('Rotated authority', `${res.rotated.length} reissued, missed ${res.missed.map((id) => live.nodes.get(id)?.name ?? id).join(', ')}`);
+				else toast.success('Rotated authority');
 			} else if (danger === 'handoff') {
 				await rpc.mesh.handOffIssuer({ nodeId: handoffTo ?? '' });
-				toast.success('Issuer handed off', live.nodes.get(handoffTo ?? '')?.name);
+				toast.success('Handed off issuer');
 			} else if (danger === 'reset') {
 				await rpc.mesh.resetMesh({});
-				toast.success('Mesh reset');
+				toast.success('Reset mesh');
 			}
 		} catch (err) {
 			toast.error(`${danger ? dangers[danger].title : 'Mesh change'} failed`, reason(err));
@@ -113,14 +113,14 @@
 	<Facts {items} />
 </Card>
 
-<Dialog bind:open={tokenOpen} title="Join token" confirm="Copy" busy={copying} needs={ttl <= 0 ? 'Say how long the token is valid' : ''} onconfirm={copyToken}>
+<Dialog bind:open={tokenOpen} title="Join token" confirm="Copy" busy={copying} needs={ttl <= 0 ? 'Set the token expiry' : ''} onconfirm={copyToken}>
 	<Duration bind:value={ttl} base="s" max={tokenTtlMax} label="Valid for" />
 </Dialog>
 
 {#if danger}
 	<NameConfirm bind:open={dangerOpen} title={dangers[danger].title} name={mesh.name} message={dangers[danger].message} confirm={dangers[danger].confirm} enabled={danger !== 'handoff' || handoffTo !== undefined} onconfirm={run}>
 		{#if danger === 'handoff'}
-			<Picker bind:value={handoffTo} fetch={fetchNodes} label="New issuer" info="Signs new members from now on" required current={handoffTo ? live.nodes.get(handoffTo)?.name : undefined} />
+			<Picker bind:value={handoffTo} fetch={fetchNodes} label="New issuer" info="Issues certificates for new members" required current={handoffTo ? live.nodes.get(handoffTo)?.name : undefined} />
 		{/if}
 	</NameConfirm>
 {/if}

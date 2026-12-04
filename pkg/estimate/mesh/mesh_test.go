@@ -582,7 +582,7 @@ func TestRatioChangesPrediction(t *testing.T) {
 	if after.GetModelDecodeSecondsPerToken() != before.GetModelDecodeSecondsPerToken() || after.GetPrefillCost()[0].GetFixedSeconds() != before.GetPrefillCost()[0].GetFixedSeconds() {
 		t.Fatal("the cost model's own numbers stay before the ratio")
 	}
-	if after.GetRatioSamples() != 1 || !strings.Contains(after.GetDetail(), "corrected by learned ratios 1.50 and 2.00 from 1 runs") {
+	if after.GetRatioSamples() != 1 || !strings.Contains(after.GetDetail(), "Adjusted using measured ratios 1.50 and 2.00 from 1 runs") {
 		t.Fatalf("the detail names the correction and its runs: %s", after.GetDetail())
 	}
 	if c := find(after, v1.Shape_SHAPE_CHAIN); c.GetTokensPerSecond() != after.GetTokensPerSecond() {
@@ -664,7 +664,7 @@ func TestChainWithLocalDraft(t *testing.T) {
 	if plain == nil || drafted == nil {
 		t.Fatalf("the table prices the chain with and without the draft: %v", plan.GetCandidates())
 	}
-	if !strings.Contains(drafted.GetReason(), "draft beside the head") || drafted.GetDraftTokens() != 3 {
+	if !strings.Contains(drafted.GetReason(), "Draft model runs alongside the head") || drafted.GetDraftTokens() != 3 {
 		t.Fatalf("the drafted chain says so: %v", drafted)
 	}
 	if drafted.GetDecodeSecondsPerToken() >= plain.GetDecodeSecondsPerToken() {
@@ -786,11 +786,11 @@ func TestSourcesNameEveryNumber(t *testing.T) {
 			t.Fatalf("sources name %q:\n%s", want, joined)
 		}
 	}
-	if !strings.Contains(plan.GetDetail(), "numbers from the profile table") || !strings.Contains(plan.GetDetail(), "desktop gpu") || strings.Contains(plan.GetDetail(), "box gpu") {
+	if !strings.Contains(plan.GetDetail(), "Using profile estimates without measured calibration") || !strings.Contains(plan.GetDetail(), "desktop gpu") || strings.Contains(plan.GetDetail(), "box gpu") {
 		t.Fatalf("the detail says which numbers came from the profile table: %s", plan.GetDetail())
 	}
 	learned := mustPlan(t, request(dense70B()), mesh.New([]*mesh.Node{unified, node(box{id: "b2", name: "second", device: 128 * gib, unified: true, stream: 256 * gbps, compute: 20e12, vendor: "apple", version: "b1"}, allShapes)}, lan("box", "b2", 180, 2.3), "box"))
-	if strings.Contains(learned.GetDetail(), "profile table") {
+	if strings.Contains(learned.GetDetail(), "profile estimates") {
 		t.Fatalf("learned numbers everywhere: %s", learned.GetDetail())
 	}
 }
@@ -812,7 +812,7 @@ func TestRejectionsAreListed(t *testing.T) {
 	for _, c := range plan.GetCandidates() {
 		reasons[c.GetReason()] = true
 	}
-	for _, want := range []string{"gone is unreachable since 2026-09-25 10:00:00", "nano holds no layer: not one fits on it with its cache at 8192 context"} {
+	for _, want := range []string{"gone is unreachable since 2026-09-25 10:00:00", "nano cannot fit a layer and its cache at a context length of 8192"} {
 		if !reasons[want] {
 			t.Fatalf("the table lists %q:\n%v", want, plan.GetCandidates())
 		}

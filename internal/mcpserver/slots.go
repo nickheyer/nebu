@@ -21,8 +21,8 @@ type slotIn struct {
 	Description   *string           `json:"description,omitempty"`
 	RuntimeID     *string           `json:"runtime_id,omitempty" jsonschema:"runtime for every launch in the slot"`
 	InstallID     *string           `json:"install_id,omitempty" jsonschema:"install for every launch in the slot"`
-	Params        map[string]string `json:"params,omitempty" jsonschema:"runtime parameters for every launch in the slot, such as n_ctx, and environment variables of the server process as env.NAME. Each one named is set and the rest stay, and one named with an empty value is removed"`
-	ResetParams   bool              `json:"reset_params,omitempty" jsonschema:"drop every param the slot holds before setting the ones named"`
+	Params        map[string]string `json:"params,omitempty" jsonschema:"Runtime parameters such as n_ctx and server environment variables as env.NAME. Supplied values update saved settings. Omitted settings are preserved. An empty value removes a setting."`
+	ResetParams   bool              `json:"reset_params,omitempty" jsonschema:"Clear saved parameters before applying the supplied values"`
 	Args          *string           `json:"args,omitempty" jsonschema:"extra arguments for the runtime's server command"`
 	Placement     string            `json:"placement,omitempty" jsonschema:"auto, device, or host"`
 	DeviceIDs     []string          `json:"device_ids,omitempty" jsonschema:"devices the slot may use"`
@@ -153,7 +153,7 @@ func (n *nebu) addSlotTools(s *mcp.Server) {
 		r, err := n.slots.GetSlot(ctx, connect.NewRequest(&v1.GetSlotRequest{Id: in.ID}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "update_slot", Description: "Changes the slot settings named and leaves the rest. Launch settings apply on the slot's next launch, or now with relaunch, which answers the task of that launch"}, func(ctx context.Context, _ *mcp.CallToolRequest, in updateSlotIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "update_slot", Description: "Updates the supplied slot settings and preserves the rest. Launch settings apply on the next launch. Set relaunch to apply them now and return the launch task."}, func(ctx context.Context, _ *mcp.CallToolRequest, in updateSlotIn) (*mcp.CallToolResult, any, error) {
 		cur, err := n.slots.GetSlot(ctx, connect.NewRequest(&v1.GetSlotRequest{Id: in.ID}))
 		if err != nil {
 			return nil, nil, unwrap(err)
@@ -176,7 +176,7 @@ func (n *nebu) addSlotTools(s *mcp.Server) {
 		}
 		return n.as(false)(launched, nil)
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "relaunch_slot", Description: "Starts a slot's model again with the slot's settings as they are now, whether it runs, failed, or stopped, and returns the slot and its task, with the new instance when none ran. A running model is restarted in place, serving until its replacement does when both fit"}, func(ctx context.Context, _ *mcp.CallToolRequest, in relaunchSlotIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "relaunch_slot", Description: "Relaunches a running, stopped or failed slot model using the current slot settings. Returns the slot and task, plus a new instance if none was running. If both models fit in memory, the running model serves requests until its replacement is ready."}, func(ctx context.Context, _ *mcp.CallToolRequest, in relaunchSlotIn) (*mcp.CallToolResult, any, error) {
 		return n.as(false)(n.relaunch(ctx, in.ID, in.DrainFirst))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "delete_slot", Description: "Deletes a slot and its routes", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true)}}, func(ctx context.Context, _ *mcp.CallToolRequest, in deleteSlotIn) (*mcp.CallToolResult, any, error) {

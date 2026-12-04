@@ -31,14 +31,14 @@
 	let { tabs, users, off }: { tabs: HeaderTab[]; users: ListQuery<User, Record<string, never>>; off: boolean } = $props();
 
 	const roles = [
-		{ value: Role.ADMIN, label: 'Admin', grants: 'Does everything, accounts and settings included' },
+		{ value: Role.ADMIN, label: 'Admin', grants: 'Full access, including accounts and settings' },
 		{ value: Role.OPERATOR, label: 'Operator', grants: 'Runs and edits models, routes and bots' },
-		{ value: Role.INFERENCE, label: 'Inference', grants: 'Only sends requests to the models being served' }
+		{ value: Role.INFERENCE, label: 'Inference', grants: 'Can only send requests to served models' }
 	];
 	const sso = $derived(session.status?.sso?.name ?? '');
 	const auth = $derived(session.status?.enabled === true);
 	const form = new SettingsForm();
-	const signIn = new SectionDraft(form, SignInSchema, (s) => s.signIn, (s, v) => (s.signIn = v), 'Sign in saved');
+	const signIn = new SectionDraft(form, SignInSchema, (s) => s.signIn, (s, v) => (s.signIn = v), 'Saved authentication settings');
 	let addOpen = $state(false);
 	let username = $state('');
 	let password = $state('');
@@ -97,7 +97,7 @@
 		passwordError = '';
 		try {
 			await rpc.auth.setPassword({ username: target.username, password: fresh, currentPassword: '' });
-			toast.success(`Password set for ${target.username}`);
+			toast.success(`Set ${target.username} password`);
 			passwordOpen = false;
 		} catch (err) {
 			passwordError = reason(err);
@@ -121,7 +121,7 @@
 		roleError = '';
 		try {
 			await rpc.auth.setRole({ username: u.username, role: nextRole });
-			toast.success(`${u.username} is now ${roleOf(nextRole)?.label.toLowerCase()}`);
+			toast.success(`Changed ${u.username} role`);
 			roleOpen = false;
 			if (own(u)) await session.load();
 			else await users.load({});
@@ -192,7 +192,7 @@
 					<Skeleton rows={2} kind="facts" />
 				{:else}
 					<Duration bind:value={signIn.draft.sessionSeconds} base="s" smallest="min" max={31_536_000} label="Session lifetime" info="How long a browser stays signed in" />
-					<Chips bind:value={signIn.draft.trustedProxies} label="Trusted proxies" info="Networks as CIDRs, such as 10.0.0.0/8, whose forwarded address, scheme and host headers are believed" unset="no proxy, forwarded headers are ignored" />
+					<Chips bind:value={signIn.draft.trustedProxies} label="Trusted proxies" info="Proxy networks in CIDR notation, such as 10.0.0.0/8. Forwarded address, scheme and host headers are trusted only from these networks." unset="No trusted proxies. Forwarded headers are ignored." />
 					<SaveBar dirty={signIn.dirty} saving={signIn.saving} error={signIn.error} onsave={() => signIn.save()} ondiscard={() => signIn.discard()} />
 				{/if}
 			</Card>

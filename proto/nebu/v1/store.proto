@@ -60,9 +60,10 @@ message PullRequest {
   bool alone = 5;
   // Pull onto another mesh member, this node when empty
   string node_id = 6;
-  // Files of the repository to download on their own, each joining the group it belongs to, else the one stored for the repository
+  // Individual repository files to download. Each is added to its matching group, or the repository's stored
+  // group if no match exists.
   repeated string paths = 7;
-  // The blueprint slot the files fill, the stored group then carrying that component's descriptor
+  // Blueprint slot filled by these files. The stored group receives the component's descriptor.
   string slot = 8;
 }
 
@@ -85,30 +86,30 @@ enum ModelSort {
   MODEL_SORT_NAME = 4;
 }
 
-// Lists stored models, the ones whose repository, group, format, or architecture holds every word of the query
+// Lists stored models matching every query word in their repository, group, format, or architecture.
 message ListModelsRequest {
   reserved 2, 3, 4;
   reserved "kind", "runtime_id", "format_id";
   string query = 1 [(buf.validate.field).string.max_len = 256];
-  // Kinds to keep, every kind when empty
+  // Kinds to include. Empty includes all kinds.
   repeated ModelKind kinds = 8 [(buf.validate.field).repeated.items.enum.defined_only = true];
-  // Runtime ids, keeping the models compatible with any of them
+  // Runtime IDs to filter by. Includes models compatible with any listed runtime.
   repeated string runtime_ids = 9;
-  // Formats to keep, every format when empty
+  // Formats to include. Empty includes all formats.
   repeated string format_ids = 10;
   ModelSort sort = 5 [(buf.validate.field).enum.defined_only = true];
-  // The cursor the previous page answered with, the first page when empty
+  // Cursor returned by the previous page. Empty starts at the first page.
   string cursor = 6;
-  // Models per page, every remaining model when zero
+  // Models per page. Zero returns all remaining models.
   uint32 limit = 7 [(buf.validate.field).uint32.lte = 1000];
-  // Keeps the models of one repository side by side, repositories in the order of their first model
+  // Groups models by repository. Repositories appear in the order of their first model.
   bool by_repo = 11;
 }
 
 // Returns stored models
 message ListModelsResponse {
   repeated StoredModel models = 1;
-  // The cursor of the page after, empty on the last
+  // Cursor for the next page. Empty on the last page.
   string next_cursor = 2;
 }
 

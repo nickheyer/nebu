@@ -39,7 +39,7 @@
 		error = undefined;
 		try {
 			await rpc.auth.setPassword({ username: session.user?.name ?? '', currentPassword: current, password: fresh });
-			toast.success('Password changed', 'Sign in again');
+			toast.success('Changed password');
 			await session.load();
 		} catch (err) {
 			error = reason(err);
@@ -66,7 +66,7 @@
 						{ label: 'name', value: session.displayName },
 						{ label: 'email', value: session.user.email },
 						{ label: 'role', value: capitalize(session.role) },
-						{ label: 'signs in with', value: session.user.provider === 'local' ? 'a password kept on this host' : session.user.provider }
+						{ label: 'signs in with', value: session.user.provider === 'local' ? 'a local password' : session.user.provider }
 					]}
 				/>
 			</Card>

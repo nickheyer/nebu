@@ -163,7 +163,7 @@ func TestLlamaCppChainHead(t *testing.T) {
 			in.Devices = []*v1.Device{{Id: "cpu", Kind: v1.DeviceKind_DEVICE_KIND_CPU}}
 			seat.Devices = []string{"a/GPU-a0", "a/GPU-a1", "b/GPU-b0", "cpu"}
 			seat.DeviceBytes = []uint64{1, 2, 3, 4}
-		}, "lists the CPU cpu"},
+		}, "CPU cpu cannot be included in the head's tensor split"},
 		{"no layers", func() { in.Descriptor = layered(0) }, "counts no layers"},
 		{"no stages", func() { seat.Peers = nil }, "no stage peers"},
 		{"stage without devices", func() { seat.Peers[1].Devices = 0 }, "exposes no device"},

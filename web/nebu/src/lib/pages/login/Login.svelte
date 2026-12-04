@@ -60,7 +60,7 @@
 						<Text bind:value={username} label="Username" min={1} autocomplete="username" />
 						<Secret bind:value={password} label="Password" autocomplete={setup ? 'new-password' : 'current-password'} />
 						{#if setup}
-							<Secret bind:value={again} label="Password again" autocomplete="new-password" error={mismatch ? 'Passwords differ' : undefined} />
+							<Secret bind:value={again} label="Confirm password" autocomplete="new-password" error={mismatch ? 'Passwords do not match' : undefined} />
 						{/if}
 						<div class="commit">
 							<p class="error-text secondary refused" aria-live="assertive">{refused}</p>

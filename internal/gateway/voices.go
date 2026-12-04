@@ -9,13 +9,12 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/internal/voices"
-	"github.com/nickheyer/nebu/pkg/datalayer"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/speech"
 )
 
 // Where voices are listed, made and removed in OpenAI's form, over the same store the daemon's API keeps
@@ -70,6 +69,8 @@ func (g *Gateway) voicesRoot(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case g.voices == nil:
 		client.Error(w, chat.Failure{Status: http.StatusNotFound, Code: chat.CodeNotFound, Message: "this gateway keeps no voices"})
+	case r.Method == http.MethodGet && r.URL.Query().Has("model"):
+		g.routeVoices(w, r, who)
 	case r.Method == http.MethodGet:
 		list, err := g.voices.List(r.Context(), who.account)
 		if err != nil {
@@ -80,7 +81,9 @@ func (g *Gateway) voicesRoot(w http.ResponseWriter, r *http.Request) {
 		for _, v := range list {
 			data = append(data, voiceObject(v))
 		}
-		chat.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+		// With the voices, the routes a request naming no model or voice is served by
+		defaults := map[string]string{"speech": g.DefaultSpeechRoute(), "transcription": g.DefaultTranscriptionRoute(), "voice": g.voiceDefaults().GetVoice()}
+		chat.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data, "defaults": defaults})
 	case r.Method == http.MethodPost:
 		v, sample, text, err := voiceRequest(r)
 		if err != nil {
@@ -94,8 +97,49 @@ func (g *Gateway) voicesRoot(w http.ResponseWriter, r *http.Request) {
 		}
 		chat.WriteJSON(w, http.StatusOK, voiceObject(made))
 	default:
-		client.Error(w, chat.Failure{Status: http.StatusMethodNotAllowed, Code: chat.CodeInvalidRequest, Message: "voices are listed with GET and made with POST"})
+		client.Error(w, chat.Failure{Status: http.StatusMethodNotAllowed, Code: chat.CodeInvalidRequest, Message: "use GET to list voices or POST to create one"})
 	}
+}
+
+// One of a model's own voices as the API answers it.
+func ownVoiceObject(route string, v *v1.ModelVoice) map[string]any {
+	out := map[string]any{"id": v.GetName(), "object": "audio.voice", "name": v.GetName(), "type": voiceTypes[v1.VoiceKind_VOICE_KIND_PRESET], "model": route, "preset": v.GetName()}
+	for name, value := range map[string]string{"label": v.GetLabel(), "language": v.GetLanguage(), "gender": v.GetGender(), "description": v.GetDescription()} {
+		if value != "" {
+			out[name] = value
+		}
+	}
+	return out
+}
+
+// Answers what one route can speak in: the caller's and shared voices it can speak, then the model's own, with the
+// route's default voice and the settings it takes.
+func (g *Gateway) routeVoices(w http.ResponseWriter, r *http.Request, who identity) {
+	client := chat.ClientOf(v1.ApiFlavor_API_FLAVOR_OPENAI)
+	name := strings.TrimSpace(r.URL.Query().Get("model"))
+	rt, ok := g.pools.Route(name)
+	if !ok || rt.GetStatus().GetState() != v1.RouteState_ROUTE_STATE_READY || !slices.Contains(g.capabilities(rt), runtimes.CapabilitySpeech) {
+		client.Error(w, chat.Failure{Status: http.StatusNotFound, Code: chat.CodeModelNotFound, Message: fmt.Sprintf("model %s is not a ready speech route", name)})
+		return
+	}
+	side := g.side(rt)
+	own := g.own(side, time.Now().Add(speechSaidWait), true)
+	list, err := g.voices.List(r.Context(), who.account)
+	if err != nil {
+		client.Error(w, voiceFailure(err))
+		return
+	}
+	data := make([]map[string]any, 0, len(list)+len(own))
+	for _, v := range list {
+		if v.GetError() == "" && side.speaksIn(own, v) {
+			data = append(data, voiceObject(v))
+		}
+	}
+	for _, v := range own {
+		data = append(data, ownVoiceObject(side.name, v))
+	}
+	chat.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data, "model": side.name,
+		"default_voice": g.defaultVoice(r.Context(), who.account, side, own), "settings": voices.SettingsOf(side.traits.Params)})
 }
 
 // Reads the voice a POST makes: a form with a recording for a cloned one, as OpenAI's and vLLM-Omni's clients send it,
@@ -147,7 +191,7 @@ func voiceRequest(r *http.Request) (*v1.Voice, []byte, string, error) {
 	case "preset":
 		v.Kind = v1.VoiceKind_VOICE_KIND_PRESET
 	default:
-		return nil, nil, "", bad("a voice of type %q is not made from JSON: prompt and preset are, and audio_sample from a form holding the recording", in.Type)
+		return nil, nil, "", bad("voice type %q cannot be created from JSON. Use JSON for prompt and preset, or a multipart form with the recording for audio_sample.", in.Type)
 	}
 	return v, nil, in.ScriptHint, nil
 }
@@ -193,69 +237,6 @@ func (g *Gateway) voiceByID(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// What the gateway reads of the families of instances that speak, which a reader may leave out
-type speechFamilies interface {
-	// The speech family of the model the instance serves, empty for an instance this node does not run or a model of no family
-	SpeechFamily(instanceID string) string
-}
-
-// The ready routes that speak, each with what its model's family lets a voice say, and the ready ones that transcribe
-func (g *Gateway) SpeechRoutes() ([]*v1.SpeechRoute, []string) {
-	if g == nil {
-		return nil, nil
-	}
-	var speaks []*v1.SpeechRoute
-	var transcribes []string
-	for _, rt := range g.pools.Routes() {
-		if rt.GetStatus().GetState() != v1.RouteState_ROUTE_STATE_READY {
-			continue
-		}
-		caps := g.capabilities(rt)
-		if slices.Contains(caps, runtimes.CapabilityTranscription) {
-			transcribes = append(transcribes, rt.GetName())
-		}
-		if !slices.Contains(caps, runtimes.CapabilitySpeech) {
-			continue
-		}
-		route := &v1.SpeechRoute{Name: rt.GetName()}
-		if pool, ok := g.routePool(rt); ok {
-			for _, ep := range g.store.Endpoints(pool.ID, nil) {
-				instance := ep.Labels()[datalayer.LabelInstance]
-				if f, ok := g.instances.(speechFamilies); ok && route.Family == nil {
-					if id := f.SpeechFamily(instance); id != "" {
-						route.Family = speech.Of(id).Proto()
-					}
-				}
-				if s, ok := g.instances.(speechInstances); ok && len(route.Presets) == 0 {
-					if t := s.Speech(instance); t != nil {
-						route.Presets = slices.Clone(t.Presets)
-					}
-				}
-			}
-		}
-		// A route whose model no instance here speaks for is its runtime's to describe, by the family its pool's
-		// model is named for: a server joined by address, or one another member runs. A provider's, and anything
-		// else that says nothing, is taken to do whatever it is asked, its refusal being the answer
-		if route.Family == nil {
-			if pool, ok := g.routePool(rt); ok {
-				if r, ok := g.runtimes.(speechRuntimes); ok {
-					if id := r.SpeechFamily(pool.Runtime, pool.Model); id != "" {
-						route.Family = speech.Of(id).Proto()
-					}
-					if t := r.Speech(pool.Runtime, pool.Model); t != nil && len(route.Presets) == 0 {
-						route.Presets = slices.Clone(t.Presets)
-					}
-				}
-			}
-		}
-		if route.Family == nil {
-			route.Family = speech.Fallback().Proto()
-		}
-		speaks = append(speaks, route)
-	}
-	return speaks, transcribes
-}
-
 // An in process client whose requests act for an account, its voices, traces, budget and provider credentials, where
 // Client's act for the daemon itself
 func (g *Gateway) ClientAs(origin string, who identity) *http.Client {
@@ -274,44 +255,11 @@ func (g *Gateway) ClientFor(origin string, h http.Header) *http.Client {
 	return g.Client(origin)
 }
 
-// The route that speaks when a request names none: the one the settings name when it is ready, the first ready one
-// otherwise, empty when nothing speaks
-func (g *Gateway) DefaultSpeechRoute() string {
-	if g == nil {
-		return ""
-	}
-	speaks, _ := g.SpeechRoutes()
-	ready := func(name string) bool {
-		return slices.ContainsFunc(speaks, func(r *v1.SpeechRoute) bool { return r.GetName() == name })
-	}
-	if d := g.voiceDefaults().GetSpeechModel(); d != "" && ready(d) {
-		return d
-	}
-	if len(speaks) > 0 {
-		return speaks[0].GetName()
-	}
-	return ""
-}
-
-// The route that transcribes when a request names none, chosen as the one that speaks is
-func (g *Gateway) DefaultTranscriptionRoute() string {
-	if g == nil {
-		return ""
-	}
-	_, transcribes := g.SpeechRoutes()
-	if d := g.voiceDefaults().GetTranscriptionModel(); d != "" && slices.Contains(transcribes, d) {
-		return d
-	}
-	if len(transcribes) > 0 {
-		return transcribes[0]
-	}
-	return ""
-}
-
 // Reads a recording a caller links to, over the client that guards what the gateway reaches outward
 func (g *Gateway) FetchClip(ctx context.Context, link string) ([]byte, error) {
 	if !strings.HasPrefix(link, "http://") && !strings.HasPrefix(link, "https://") {
 		return nil, fmt.Errorf("%s is no http or https link", link)
 	}
-	return g.fetchClip(ctx, link)
+	data, _, err := g.fetchClip(ctx, link)
+	return data, err
 }

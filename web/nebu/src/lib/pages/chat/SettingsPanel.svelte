@@ -5,7 +5,8 @@
 	import { live } from '#lib/live/events.svelte.js';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import type { Mode } from '#lib/pages/chat/chat.svelte.js';
-	import { browserVoice, defaultVoice, voice } from '#lib/pages/chat/voice.svelte.js';
+	import { browserVoice, voice } from '#lib/pages/chat/voice.svelte.js';
+	import { routeNote, transcriberOptions, unsetVoice, voiceOptions as routeVoices } from '#lib/pages/voices/voices.js';
 	import { ChatImageSettingsSchema, ChatVideoSettingsSchema, type ChatSettings } from '#lib/proto/nebu/v1/chat_pb.js';
 	import { ToolServerState, type ToolServerStatus } from '#lib/proto/nebu/v1/tools_pb.js';
 	import Checklist from '#lib/ui/fields/Checklist.svelte';
@@ -94,45 +95,34 @@
 		return options;
 	});
 
+	// What reads aloud: each speech route with its runtime, and the browser voices
 	const sourceOptions = $derived.by((): Option<string>[] => {
-		const routes = voice.routes ?? [];
-		const options = routes.map((r): Option<string> => ({ value: r, label: r, description: voice.speech.find((s) => s.name === r)?.family?.name || 'Speech route' }));
-		if (voice.source && voice.source !== browserVoice && !routes.includes(voice.source)) options.push({ value: voice.source, label: voice.source, description: 'not running' });
+		const options = voice.speech.map((r): Option<string> => ({ value: r.name, label: r.name, description: routeNote(r) }));
+		if (voice.source && voice.source !== browserVoice && !voice.routes.includes(voice.source)) options.push({ value: voice.source, label: voice.source, description: 'not running' });
 		options.push({ value: browserVoice, label: 'Browser voice', description: "This device's own voices" });
 		return options;
 	});
 
 	const voiceOptions = $derived(voice.voices.map((v): Option<string> => ({ value: v.voiceURI, label: v.name, description: v.lang })));
-
-	// The voices the chosen route can speak in: the ones kept for it or for any route, then the model's own
-	const keptOptions = $derived.by((): Option<string>[] => {
-		const route = voice.route;
-		const options = voice.kept
-			.filter((v) => !v.model || v.model === voice.chosen)
-			.map((v): Option<string> => ({ value: v.name, label: v.name, description: v.error || v.description || (v.mine ? '' : 'shared with you'), disabled: !!v.error, group: 'Voices' }));
-		for (const name of route?.presets ?? []) if (!options.some((o) => o.value === name)) options.push({ value: name, label: name, group: `${route?.family?.name || voice.chosen}'s own` });
-		if (voice.voice && !options.some((o) => o.value === voice.voice)) options.push({ value: voice.voice, label: voice.voice, description: `not a voice ${voice.chosen} speaks in`, disabled: true });
-		return options;
-	});
-
-	const unsetVoice = $derived(voice.defaults.voice ? `the default voice, ${voice.defaults.voice}` : "the model's own, kept the same for you");
-	const listenOptions = $derived(voice.transcription.map((r): Option<string> => ({ value: r, label: r })));
+	const keptOptions = $derived(routeVoices(voice.route, voice.kept, voice.voice));
+	const listenOptions = $derived(transcriberOptions(voice.transcribers, voice.listen));
+	const listenDefault = $derived(voice.defaults.transcription || voice.transcribers[0]?.name || '');
 </script>
 
 <div class="sections">
 	{#if mode === 'image'}
-		<FormSection title="Image" info="A setting left empty is not sent, and the model makes the image at its default">
+		<FormSection title="Image" info="Leave settings empty to use the model defaults.">
 			<FieldRow>
 				<NumberField bind:value={() => image('width'), (n) => setImage('width', n)} min={0} step={16} unit="px" label="Width" fallback={defaults?.images?.width} emptyZero plain />
 				<NumberField bind:value={() => image('height'), (n) => setImage('height', n)} min={0} step={16} unit="px" label="Height" fallback={defaults?.images?.height} emptyZero plain />
 			</FieldRow>
 			<FieldRow>
 				<NumberField bind:value={() => image('steps'), (n) => setImage('steps', n)} min={0} label="Steps" fallback={defaults?.images?.steps} emptyZero plain />
-				<NumberField bind:value={() => image('count'), (n) => setImage('count', n)} min={0} label="Images" info="Made for each message" fallback={defaults?.images?.n} emptyZero plain />
+				<NumberField bind:value={() => image('count'), (n) => setImage('count', n)} min={0} label="Images" info="Images per message" fallback={defaults?.images?.n} emptyZero plain />
 			</FieldRow>
 		</FormSection>
 	{:else if mode === 'video'}
-		<FormSection title="Video" info="A setting left empty is not sent, and the model makes the video at its default">
+		<FormSection title="Video" info="Leave settings empty to use the model defaults.">
 			<FieldRow>
 				<NumberField bind:value={() => video('width'), (n) => setVideo('width', n)} min={0} step={16} unit="px" label="Width" fallback={defaults?.videos?.width} emptyZero plain />
 				<NumberField bind:value={() => video('height'), (n) => setVideo('height', n)} min={0} step={16} unit="px" label="Height" fallback={defaults?.videos?.height} emptyZero plain />
@@ -148,22 +138,22 @@
 			<Textarea bind:value={settings.system} label="System prompt" info="Sent before the first message of every request" rows={3} maxRows={12} />
 		</FormSection>
 	{/if}
-	<FormSection title="Names" info="The names over the messages of this conversation, which the model never sees">
+	<FormSection title="Names" info="Display names for this conversation. These are not sent to the model.">
 		<FieldRow>
 			<Text bind:value={settings.userName} label="Yours" max={32} unset={userFallback} />
 			<Text bind:value={settings.assistantName} label="The model's" max={32} unset={assistantFallback} />
 		</FieldRow>
 	</FormSection>
 	{#if !media}
-		<FormSection title="Sampling" info="A setting left empty is not sent, and the server answers with its own">
-			<Slider bind:value={() => read('temperature'), (n) => write('temperature', n)} min={0} max={2} step={0.05} label="Temperature" resting="the server's" optional bounded={false} />
-			<Slider bind:value={() => read('topP'), (n) => write('topP', n)} min={0} max={1} step={0.01} label="Top p" resting="the server's" optional />
+		<FormSection title="Sampling" info="Leave settings empty to use the server defaults.">
+			<Slider bind:value={() => read('temperature'), (n) => write('temperature', n)} min={0} max={2} step={0.05} label="Temperature" resting="Server default" optional bounded={false} />
+			<Slider bind:value={() => read('topP'), (n) => write('topP', n)} min={0} max={1} step={0.01} label="Top p" resting="Server default" optional />
 			<FieldRow>
-				<NumberField bind:value={() => read('topK'), (n) => write('topK', n)} min={0} label="Top k" unset="the server's" optional plain />
-				<NumberField bind:value={() => read('seed'), (n) => write('seed', n)} min={0} label="Seed" unset="a new one each time" optional plain />
+				<NumberField bind:value={() => read('topK'), (n) => write('topK', n)} min={0} label="Top k" unset="Server default" optional plain />
+				<NumberField bind:value={() => read('seed'), (n) => write('seed', n)} min={0} label="Seed" unset="Random" optional plain />
 			</FieldRow>
-			<NumberField bind:value={() => read('maxTokens'), (n) => write('maxTokens', n)} min={1} max={contextLength || undefined} unit="tokens" label="Longest answer" unset="the server's" optional plain />
-			<Chips bind:value={() => (settings.stop ? settings.stop.split('\n').filter(Boolean) : []), (v) => (settings.stop = v.join('\n'))} label="Stop sequences" info="Text that ends an answer as soon as the model writes it" />
+			<NumberField bind:value={() => read('maxTokens'), (n) => write('maxTokens', n)} min={1} max={contextLength || undefined} unit="tokens" label="Max response tokens" unset="Server default" optional plain />
+			<Chips bind:value={() => (settings.stop ? settings.stop.split('\n').filter(Boolean) : []), (v) => (settings.stop = v.join('\n'))} label="Stop sequences" info="Stop generating when the model produces any of these sequences" />
 		</FormSection>
 		{#if serverOptions.length}
 			<FormSection title="Tools">
@@ -174,24 +164,22 @@
 				{/if}
 			</FormSection>
 		{/if}
-		<FormSection title="Voice" info="How answers are read aloud, kept by this browser for every conversation">
-			<Select value={voice.chosen} options={sourceOptions} label="Reads aloud with" onchange={(v) => v && (voice.source = v)} />
+		<FormSection title="Voice" info="Speech settings apply to all conversations in this browser.">
+			<Select value={voice.chosen} options={sourceOptions} label="Speech model" onchange={(v) => v && (voice.source = v)} />
 			{#if voice.chosen === browserVoice}
-				<Select bind:value={() => voice.browser || undefined, (v) => (voice.browser = v ?? '')} options={voiceOptions} label="Voice" unset="the device's default" message={voiceOptions.length ? undefined : 'This browser lists no voices'} search clearable />
-			{:else if voice.named}
-				<Text bind:value={voice.voice} label="Voice" info="The voice the speech route speaks in, by the name its provider gives it" unset={defaultVoice} max={64} />
+				<Select bind:value={() => voice.browser || undefined, (v) => (voice.browser = v ?? '')} options={voiceOptions} label="Voice" unset="Device default" message={voiceOptions.length ? undefined : 'No browser voices available'} search clearable />
 			{:else}
-				<Select bind:value={() => voice.voice || undefined, (v) => (voice.voice = v ?? '')} options={keptOptions} label="Voice" unset={unsetVoice} search={keptOptions.length > 8} clearable />
-				<span class="more"><NeoButton text href="/voices">Make or change voices</NeoButton></span>
+				<Select bind:value={() => voice.voice || undefined, (v) => (voice.voice = v ?? '')} options={keptOptions} label="Voice" unset={unsetVoice(voice.route)} message={keptOptions.length ? undefined : `${voice.chosen} has no built-in or saved voices`} search={keptOptions.length > 8} clearable />
+				<span class="more"><NeoButton text href="/voices">Manage voices</NeoButton></span>
 			{/if}
-			<Slider bind:value={() => Math.round(voice.volume * 100), (n) => (voice.volume = (n ?? 100) / 100)} min={0} max={100} step={5} unit="%" label="Volume" info="How loud answers read aloud, calls and voices being heard are played, on top of the device's own volume" />
+			<Slider bind:value={() => Math.round(voice.volume * 100), (n) => (voice.volume = (n ?? 100) / 100)} min={0} max={100} step={5} unit="%" label="Volume" info="Playback volume for responses, calls and voice previews, relative to your device volume" />
 			<Switch bind:checked={voice.auto} label="Read each answer aloud as it is written" />
-			{#if listenOptions.length > 1}
-				<Select bind:value={() => voice.listen || undefined, (v) => (voice.listen = v ?? '')} options={listenOptions} label="Hears a call with" info="The route that writes out what you say when you talk with the model" unset={`the default, ${voice.defaults.transcription || listenOptions[0]?.value}`} clearable />
+			{#if listenOptions.length}
+				<Select bind:value={() => voice.listen || undefined, (v) => (voice.listen = v ?? '')} options={listenOptions} label="Transcription model" info="Model used to transcribe your speech during a call. Supports transcription and audio chat models." unset={listenDefault ? `${listenDefault}, the default` : undefined} search={listenOptions.length > 8} clearable />
 			{/if}
 		</FormSection>
 		<FormSection title="Request">
-			<Select bind:value={settings.dialect} options={apis} label="API" info="The wire format the request is sent in. A conversation carrying audio goes over OpenAI, the only one of the three that carries it" />
+			<Select bind:value={settings.dialect} options={apis} label="API" info="API format for requests. Audio conversations require the OpenAI API." />
 			<Switch bind:checked={settings.stream} label="Stream the answer as it is written" />
 		</FormSection>
 	{/if}

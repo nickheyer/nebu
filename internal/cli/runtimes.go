@@ -27,7 +27,7 @@ func runRuntimes(ctx context.Context, e *env, args []string) error {
 		var rows [][]string
 		for _, rt := range resp.Msg.GetRuntimes() {
 			m := rt.GetRuntime()
-			rows = append(rows, []string{m.GetId(), m.GetName(), text.Enum(m.GetKind()), strings.Join(m.GetFormats(), ","), yes(rt.GetCompatible()), strings.Join(rt.GetUnmet(), ", ")})
+			rows = append(rows, []string{m.GetId(), m.GetName(), servedKinds(m), strings.Join(m.GetFormats(), ","), yes(rt.GetCompatible()), strings.Join(rt.GetUnmet(), ", ")})
 		}
 		table(w, []string{"ID", "NAME", "SERVES", "FORMATS", "COMPATIBLE", "UNMET"}, rows)
 	})
@@ -46,7 +46,7 @@ func runRuntimesShow(ctx context.Context, e *env, args []string) error {
 	rt := resp.Msg.GetRuntime()
 	return e.print(rt, func(w io.Writer) {
 		m := rt.GetRuntime()
-		table(w, nil, [][]string{{"id", m.GetId()}, {"name", m.GetName()}, {"serves", text.Enum(m.GetKind()) + " models"}, {"formats", strings.Join(m.GetFormats(), ", ")}, {"api", text.Enum(m.GetApi())}, {"compatible", yes(rt.GetCompatible())}, {"unmet", strings.Join(rt.GetUnmet(), ", ")}})
+		table(w, nil, [][]string{{"id", m.GetId()}, {"name", m.GetName()}, {"serves", servedKinds(m) + " models"}, {"formats", strings.Join(m.GetFormats(), ", ")}, {"api", text.Enum(m.GetApi())}, {"compatible", yes(rt.GetCompatible())}, {"unmet", strings.Join(rt.GetUnmet(), ", ")}})
 		for _, opt := range rt.GetInstalls() {
 			im := opt.GetMethod()
 			section(w, "install "+im.GetId())
@@ -211,15 +211,15 @@ func runBuild(ctx context.Context, e *env, args []string) error {
 	force := fs.Bool("force", false, "rebuild even when this exact build already exists")
 	detach := fs.Bool("detach", false, "start the task and return its id")
 	repo := fs.String("repo", "", "git repository to build in place of the recipe's source, a URL or a GitHub owner/name")
-	binary := fs.String("binary", "", "the server binary among the outputs, in place of the recipe's")
-	timeout := fs.Duration("timeout", 0, "longest the build may run, the recipe's limit when zero")
-	preview := fs.Bool("preview", false, "print what the build would run and build nothing")
+	binary := fs.String("binary", "", "server binary path within the build output, overriding the recipe default")
+	timeout := fs.Duration("timeout", 0, "maximum build duration. Set 0 to use the recipe timeout.")
+	preview := fs.Bool("preview", false, "preview build commands without running them")
 	var vars, skip, envs, steps, outputs, patches multi
 	fs.Var(&vars, "var", "recipe var as name=value, repeatable")
 	fs.Var(&skip, "no-patch", "recipe patch id to leave out, repeatable, see nebu runtimes recipes")
 	fs.Var(&envs, "env", "environment variable of every step as NAME=value, repeatable")
-	fs.Var(&steps, "step", "shell script run as a step in place of the recipe's steps, repeatable, see --preview for those")
-	fs.Var(&outputs, "output", "path under the source tree to keep in place of the recipe's, globs allowed, repeatable")
+	fs.Var(&steps, "step", "shell script for a custom build step. Repeatable. Replaces the recipe steps. Use --preview to see the defaults.")
+	fs.Var(&outputs, "output", "output path in the source tree. Supports globs. Repeatable. Replaces the recipe output paths.")
 	fs.Var(&patches, "patch", "unified diff applied after the recipe's patches, a URL or a file, repeatable")
 	usage := "build <runtime> [flags]"
 	positional, err := e.parse(fs, args, 0, 1, usage)
@@ -442,4 +442,17 @@ func runBuildsRemove(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	return e.print(resp.Msg, func(w io.Writer) { fmt.Fprintf(w, "removed %s\n", resp.Msg.GetBuild().GetId()) })
+}
+
+// The kinds of model a runtime serves, its own first
+func servedKinds(m *v1.Runtime) string {
+	kinds := m.GetKinds()
+	if len(kinds) == 0 {
+		kinds = []v1.ModelKind{m.GetKind()}
+	}
+	names := make([]string, len(kinds))
+	for i, k := range kinds {
+		names[i] = text.Enum(k)
+	}
+	return strings.Join(names, ", ")
 }

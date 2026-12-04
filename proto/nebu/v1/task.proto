@@ -17,7 +17,7 @@ enum TaskState {
   TASK_STATE_CANCELED = 5;
 }
 
-// What the done and total of a progress count
+// Unit counted by the done and total progress fields.
 enum ProgressUnit {
   PROGRESS_UNIT_UNSPECIFIED = 0;
   PROGRESS_UNIT_STEPS = 1;
@@ -29,11 +29,11 @@ message TaskProgress {
   uint64 done = 1;
   uint64 total = 2;
   string message = 3;
-  // Parts of the work that advance on their own, one row each, a seat's pull among them
+  // Independent progress items, one per row, including downloads for individual seats.
   repeated TaskProgress rows = 4;
-  // What a row tracks, the same across its updates
+  // Stable identifier for the work tracked by this row.
   string key = 5;
-  // When the step the message describes ends, set while the work waits on a clock
+  // Step end time, set while waiting for a timed interval.
   google.protobuf.Timestamp until = 6;
   ProgressUnit unit = 7;
 }
@@ -53,15 +53,15 @@ message Task {
 }
 
 
-// Lists tasks, the ones whose kind, title, or error holds every word of the query
+// Lists tasks matching every query word in their kind, title, or error.
 message ListTasksRequest {
   reserved 3, 4;
   reserved "kind", "state";
   bool active_only = 1;
   string query = 2 [(buf.validate.field).string.max_len = 256];
-  // Kinds of task to keep, such as pull or run, every kind when empty
+  // Task kinds to include, such as pull or run. Empty includes all kinds.
   repeated string kinds = 7;
-  // States to keep, every state when empty
+  // States to include. Empty includes all states.
   repeated TaskState states = 8 [(buf.validate.field).repeated.items.enum.defined_only = true];
   string cursor = 5;
   uint32 limit = 6 [(buf.validate.field).uint32.lte = 1000];

@@ -18,7 +18,7 @@ func (SDCpp) Rules() []Rule {
 		},
 		{
 			ID:      "missing-part",
-			Summary: "a part of the pipeline was not given",
+			Summary: "a required pipeline component is missing",
 			Hint:    "set the missing VAE or encoder path under Model files",
 			Match:   anyOf("no text encoder", "no vae", "vae is required", "text encoder is required", "missing text encoder", "missing vae", "clip_vision is required", "requires a clip vision", "t5xxl is required", "llm is required"),
 		},
@@ -31,18 +31,18 @@ func (SDCpp) Rules() []Rule {
 		{
 			ID:      "tensor-missing",
 			Summary: "sd-server found no ${component} tensor named ${tensor} in the model files",
-			Hint:    "the ${component} file names its tensors in a layout this sd-server build does not map. Rebuild the sdcpp runtime to pick up nebu's layout patches, update it to a newer release, or pull the checkpoint in the layout published for stable-diffusion.cpp",
+			Hint:    "this sd-server build does not support the tensor layout in ${component}. Rebuild sdcpp to include nebu layout patches, upgrade the runtime, or download a checkpoint published for stable-diffusion.cpp.",
 			Match:   tensorLine("' not in model metadata"),
 		},
 		{
 			ID:      "tensor-shape",
 			Summary: "the ${component} tensor ${tensor} has a different shape than sd-server expects",
-			Hint:    "the ${component} file is a different variant than this model family loads. Pull the text encoder or VAE the family's sources publish for it",
+			Hint:    "the ${component} variant does not match this model family. Download the text encoder or VAE provided by the family sources.",
 			Match:   tensorLine("' has wrong shape in model metadata"),
 		},
 		{
 			ID:      "unknown-tensor-type",
-			Summary: "the GGUF uses a tensor type this build does not know",
+			Summary: "the GGUF uses a tensor type this build does not support",
 			Hint:    "the file was quantized by a fork with its own types. Run it with the build that made it, or pull a GGUF quantized with upstream types",
 			Match:   anyOf("invalid ggml type"),
 		},

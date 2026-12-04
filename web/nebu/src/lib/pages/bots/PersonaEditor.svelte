@@ -60,8 +60,8 @@
 
 {#snippet humanizeAdvanced()}
 	<FieldRow wide>
-		<Duration bind:value={humanize.maxTypingMs} base="ms" max={600_000} label="Longest typing" />
-		<NumberField bind:value={humanize.maxChunkChars} min={0} max={2000} step={10} label="Message length" info="Characters before an answer is split" unit="chars" emptyZero fallback={2000} />
+		<Duration bind:value={humanize.maxTypingMs} base="ms" max={600_000} label="Max typing duration" />
+		<NumberField bind:value={humanize.maxChunkChars} min={0} max={2000} step={10} label="Message length" info="Maximum characters per message before splitting a reply" unit="chars" emptyZero fallback={2000} />
 	</FieldRow>
 	<FieldRow>
 		<Percent value={humanize.reactionChance * 100} label="Reaction chance" onchange={(n: number) => (humanize.reactionChance = n / 100)} />
@@ -69,7 +69,7 @@
 	</FieldRow>
 	<FieldRow>
 		<Percent value={humanize.ambientReplyChance * 100} label="Unprompted reply chance" onchange={(n: number) => (humanize.ambientReplyChance = n / 100)} />
-		<Percent value={humanize.ignoreChance * 100} label="Ignore chance" info="Share of messages to the persona left unanswered" onchange={(n: number) => (humanize.ignoreChance = n / 100)} />
+		<Percent value={humanize.ignoreChance * 100} label="Ignore chance" info="Percentage of messages the persona will ignore" onchange={(n: number) => (humanize.ignoreChance = n / 100)} />
 	</FieldRow>
 	<FieldRow>
 		<Stack gap={4}>
@@ -114,8 +114,8 @@
 	</FormSection>
 	<FormSection title="Behaviour" advanced={humanize.enabled ? humanizeAdvanced : undefined}>
 		<FieldRow>
-			<Switch bind:checked={humanize.enabled} label="Type like a person" info="Pauses, typing speed, split messages and reactions" />
-			<Chips bind:value={persona.wakeWords} label="Wake words" info="Words that call the persona" />
+			<Switch bind:checked={humanize.enabled} label="Simulate typing" info="Pauses, typing speed, split messages and reactions" />
+			<Chips bind:value={persona.wakeWords} label="Wake words" info="Words that trigger a reply from this persona" />
 		</FieldRow>
 		{#if humanize.enabled}
 			<FieldRow>
@@ -123,8 +123,8 @@
 				<Switch bind:checked={humanize.splitMessages} label="Split long answers" />
 			</FieldRow>
 			<FieldRow wide>
-				<Duration bind:value={humanize.delayMinMs} base="ms" max={600_000} label="Shortest pause" />
-				<Duration bind:value={humanize.delayMaxMs} base="ms" max={600_000} label="Longest pause" />
+				<Duration bind:value={humanize.delayMinMs} base="ms" max={600_000} label="Minimum delay" />
+				<Duration bind:value={humanize.delayMaxMs} base="ms" max={600_000} label="Maximum delay" />
 			</FieldRow>
 			<FieldRow>
 				<Switch bind:checked={humanize.casual} label="Casual" info="Lowercase, no final period" />
@@ -133,7 +133,7 @@
 		{/if}
 	</FormSection>
 	{#if guilds.length}
-		<FormSection title="Unprompted replies" info="Every channel when none is checked">
+		<FormSection title="Unprompted replies" info="All channels if none are selected">
 			<ChannelTree bind:value={persona.channelIds} {guilds} />
 		</FormSection>
 	{/if}

@@ -192,6 +192,7 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	if err != nil {
 		return nil, err
 	}
+	builder.ArchKinds = rts.ArchKinds()
 	recipeBook, err := build.New(recipes.All())
 	if err != nil {
 		return nil, err

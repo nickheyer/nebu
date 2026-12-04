@@ -151,7 +151,7 @@ func TestGrantExpiryAndNonceReuse(t *testing.T) {
 	if _, err := a.checkGrant(ctx, held(fresh), now); err != nil {
 		t.Fatalf("a fresh grant is taken: %v", err)
 	}
-	if _, err := a.checkGrant(ctx, held(fresh), now); err == nil || !strings.Contains(err.Error(), "used already") {
+	if _, err := a.checkGrant(ctx, held(fresh), now); err == nil || !strings.Contains(err.Error(), "has already been used") {
 		t.Fatalf("a grant is taken once: %v", err)
 	}
 	otherIssuer, _ := creds.mintGrant(claims("n-other", "someone-else", now.Add(time.Hour)), now)
@@ -182,7 +182,7 @@ func TestGrantExpiryAndNonceReuse(t *testing.T) {
 	if _, _, err := b.Join(ctx, token); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := c.Join(ctx, token); err == nil || !strings.Contains(err.Error(), "used already") {
+	if _, _, err := c.Join(ctx, token); err == nil || !strings.Contains(err.Error(), "has already been used") {
 		t.Fatalf("a token joins once: %v", err)
 	}
 	if c.Joined() {

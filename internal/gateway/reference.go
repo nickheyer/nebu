@@ -134,13 +134,13 @@ func (m *mediaRequest) place(refs []reference, takes map[string]bool, video bool
 			pictures = append(pictures, r)
 		case kindVideo:
 			if !video || !on("ref_videos") {
-				return bad("model %s takes no video to make its %s from", model, made)
+				return bad("model %s does not support video input for %s generation", model, made)
 			}
 			raw, _ := json.Marshal(r.encoded())
 			m.RefVideos = append(m.RefVideos, raw)
 		case kindAudio:
 			if !video || !on("ref_audios") {
-				return bad("model %s takes no audio to make its %s from", model, made)
+				return bad("model %s does not support audio input for %s generation", model, made)
 			}
 			m.RefAudios = append(m.RefAudios, r.encoded())
 		}
@@ -149,7 +149,7 @@ func (m *mediaRequest) place(refs []reference, takes map[string]bool, video bool
 		return nil
 	}
 	if !on("init_image") && !on("ref_images") {
-		return bad("model %s makes its %s from a prompt alone and takes no picture", model, made)
+		return bad("model %s supports only text prompts for %s generation. Remove the image input.", model, made)
 	}
 	if !video && takes != nil && takes["ref_images"] {
 		for _, p := range pictures {
@@ -168,7 +168,7 @@ func (m *mediaRequest) place(refs []reference, takes map[string]bool, video bool
 		if video && on("end_image") {
 			frames = "a first frame and a last one"
 		}
-		return bad("model %s takes %s and no other picture, and the request gives %d more", model, frames, len(pictures))
+		return bad("model %s accepts only %s. Remove the %d extra images.", model, frames, len(pictures))
 	}
 	for _, p := range pictures {
 		m.RefImages = append(m.RefImages, p.encoded())
@@ -207,7 +207,7 @@ func (m *mediaRequest) readClips(ctx context.Context, takes map[string]bool) err
 	// A soundtrack the request names for a video stands in place of the video's own
 	for i, s := range m.RefVideoAudios {
 		if i >= len(sounds) {
-			return bad("ref_video_audios %d is the soundtrack of no video, the request gives %d", i+1, len(sounds))
+			return bad("ref_video_audios index %d has no matching video. The request contains %d videos.", i+1, len(sounds))
 		}
 		wav, err := readSound(ctx, s)
 		if err != nil {
@@ -248,7 +248,7 @@ func clipError(field string, i int, err error) error {
 	return bad("%s %d could not be read: %v", field, i+1, err)
 }
 
-var errNoFFmpeg = errors.New("a video, or sound that is no plain WAV file, is read with ffmpeg, which this host does not have on its PATH")
+var errNoFFmpeg = errors.New("ffmpeg is required to read video and non-WAV audio. Install it on this host and add it to PATH.")
 
 // Runs ffmpeg over one file a request carried, kept to that file, answering what ffmpeg said went wrong
 func ffmpegOver(ctx context.Context, in string, args ...string) (string, error) {
@@ -291,7 +291,7 @@ func readVideo(ctx context.Context, data []byte, sound bool) ([]string, string, 
 		return nil, "", err
 	}
 	if len(names) == 0 {
-		return nil, "", errors.New("it holds no frames")
+		return nil, "", errors.New("no video frames found")
 	}
 	sort.Strings(names)
 	frames := make([]string, 0, len(names))
@@ -352,7 +352,7 @@ func readSound(ctx context.Context, s string) (string, error) {
 		return "", err
 	}
 	if wav == nil {
-		return "", errors.New("it holds no sound")
+		return "", errors.New("no audio found")
 	}
 	return base64.StdEncoding.EncodeToString(wav), nil
 }

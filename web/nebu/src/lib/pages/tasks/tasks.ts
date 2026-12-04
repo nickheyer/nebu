@@ -19,7 +19,7 @@ export function madeLink(t: Task): { label: string; href: string } | undefined {
 	if (l['build'] && l['runtime']) return { label: 'Open the build', href: `/runtimes/${encodeURIComponent(l['runtime'])}/builds` };
 	if (l['runtime']) return { label: 'Open the runtime', href: `/runtimes/${encodeURIComponent(l['runtime'])}` };
 	if (l['repo']) return { label: 'Open the model', href: `/models?query=${encodeURIComponent(l['repo'])}` };
-	if (t.kind === 'probe') return { label: 'Open what it found', href: '/' };
+	if (t.kind === 'probe') return { label: 'View host checks', href: '/' };
 	return undefined;
 }
 
@@ -29,7 +29,7 @@ export type RunPlace = { at: number; of: number; newer?: string; older?: string 
 // The percent a progress reached as a label, a dash while its total is unknown
 export function progressLabel(p: TaskProgress | undefined): string {
 	const v = percent(p?.done, p?.total);
-	return v === undefined ? '—' : pct(v);
+	return v === undefined ? 'N/A' : pct(v);
 }
 
 // Done against the total in the unit the progress counts, done alone while the total is unknown

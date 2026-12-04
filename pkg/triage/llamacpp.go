@@ -13,7 +13,7 @@ func (LlamaCpp) Rules() []Rule {
 		{
 			ID:      "cache-type-unsupported",
 			Summary: "this model cannot use a quantized ${side} cache",
-			Hint:    "set ${param} to f16, every quantized type is refused, q8_0 too",
+			Hint:    "set ${param} to f16. Quantized types, including q8_0, are not supported.",
 			Match: func(line string) (map[string]string, bool) {
 				side, ok := tailAfter(line, "does not support a quantized ")
 				if !ok || side == "" {
@@ -26,7 +26,7 @@ func (LlamaCpp) Rules() []Rule {
 		{
 			ID:      "compute-oom",
 			Summary: "the compute buffers do not fit on the device",
-			Hint:    "lower n_ubatch, and n_batch to match. The buffers grow with n_ubatch and for some models with n_ctx, and neither n_cpu_moe nor the cache settings shrink them. log_verbosity 4 logs each buffer's size",
+			Hint:    "lower n_ubatch and set n_batch to match. Buffer sizes grow with n_ubatch and, for some models, n_ctx. Changing n_cpu_moe or cache settings does not reduce them. Set log_verbosity to 4 to see buffer sizes.",
 			Match:   anyOf("failed to allocate compute"),
 			Over:    []string{"device-oom", "model-load"},
 		},
@@ -47,12 +47,12 @@ func (LlamaCpp) Rules() []Rule {
 		{
 			ID:      "device-oom",
 			Summary: "device ran out of memory",
-			Hint:    "the lines around it say what was being allocated: weights follow n_gpu_layers and n_cpu_moe, the cache follows n_ctx, cache_type_k, and cache_type_v, and compute buffers follow n_ubatch",
+			Hint:    "check nearby log lines for the failed allocation. Adjust n_gpu_layers or n_cpu_moe for weights, n_ctx or cache_type_k/cache_type_v for cache, and n_ubatch for compute buffers.",
 			Match:   anyOf("out of memory", "failed to allocate", "cudaMalloc failed", "alloc_buffer: allocating", "not enough space in the buffer"),
 		},
 		{
 			ID:      "unknown-arch",
-			Summary: "this build does not know architecture ${arch}",
+			Summary: "this build does not support architecture ${arch}",
 			Hint:    "adopt or build a newer runtime that supports ${arch}",
 			Match: func(line string) (map[string]string, bool) {
 				arch, ok := quotedAfter(line, "unknown model architecture: '", "'")
@@ -64,7 +64,7 @@ func (LlamaCpp) Rules() []Rule {
 		},
 		{
 			ID:      "unknown-projector",
-			Summary: "this build does not know projector type ${type}",
+			Summary: "this build does not support projector type ${type}",
 			Hint:    "clear mmproj to serve text only, or adopt or build a llama.cpp that supports ${type}",
 			Match: func(line string) (map[string]string, bool) {
 				kind, ok := tailAfter(line, "unknown projector type: ")
@@ -126,7 +126,7 @@ func (LlamaCpp) Rules() []Rule {
 		},
 		{
 			ID:      "unknown-tensor-type",
-			Summary: "the GGUF uses a tensor type this build does not know${detail}",
+			Summary: "the GGUF uses a tensor type this build does not support${detail}",
 			Hint:    "the file was quantized by a fork of llama.cpp with its own types. Run it with the build that made it, or pull a GGUF quantized with upstream types",
 			Match: func(line string) (map[string]string, bool) {
 				if !contains(line, "invalid ggml type") {
@@ -151,7 +151,7 @@ func (LlamaCpp) Rules() []Rule {
 		{
 			ID:      "unknown-device",
 			Summary: "this build has no device named ${device}",
-			Hint:    "compare it with the names llama-server --list-devices prints for this install, and reprobe the runtime if they differ from its recorded device fact",
+			Hint:    "run llama-server --list-devices for this installation. Reprobe the runtime if the listed devices differ from the saved device information.",
 			Match: func(line string) (map[string]string, bool) {
 				for _, phrase := range []string{"unknown device: ", "invalid device: "} {
 					if device, ok := tailAfter(line, phrase); ok && device != "" {

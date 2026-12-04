@@ -181,7 +181,7 @@ func TestSignInServedOverResponsesAloneRefusals(t *testing.T) {
 	if r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "embeddings take a key") {
 		t.Fatalf("embeddings: %d %s", r.status, r.body)
 	}
-	if r = h.do(http.MethodPost, "/v1/completions", `{"model":"chat","prompt":"a"}`); r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "completions take a key") {
+	if r = h.do(http.MethodPost, "/v1/completions", `{"model":"chat","prompt":"a"}`); r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "completions require a provider API key") {
 		t.Fatalf("a raw prompt: %d %s", r.status, r.body)
 	}
 	if _, _, n := up.last(); n != 0 {

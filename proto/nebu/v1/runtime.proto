@@ -43,13 +43,13 @@ enum InstallKind {
 message Param {
   string name = 1;
   ParamType type = 2;
-  // What holds while the parameter is unset, the runtime's own value, which no launch passes
+  // Runtime default used when this parameter is unset. The launch does not pass this value explicitly.
   string default = 3;
   string description = 4;
   repeated string choices = 5;
   string flag = 6;
   string env = 7;
-  // Unset, the plan works the value out, as the runtime will pick it or as the model calls for
+  // When unset, the planner calculates the value from runtime behavior or model requirements.
   bool solved = 8;
   // Display label.
   string label = 9;
@@ -63,7 +63,7 @@ message Param {
   string group = 14;
   // Hidden until the form is expanded
   bool advanced = 15;
-  // What an unset solved parameter comes to
+  // Calculated value for an unset parameter.
   string rule = 16;
   // Stored component architecture, such as vae or t5. Use model to accept any weights.
   string picks = 17;
@@ -71,21 +71,25 @@ message Param {
   repeated string slots = 18;
   // The parameter names a directory of stored parts rather than one file.
   bool directory = 19;
-  // How a STRING parameter of comma separated files writes each one, a single value when unset
+  // Per-file format for a STRING parameter containing comma-separated files. Unset treats the input as one
+  // value.
   ParamList list = 20;
-  // What makes a form offer the parameter, any one enough, always offered when empty or once set
+  // Conditions for showing the parameter. Any match is sufficient. Always shown when no conditions are set or
+  // the parameter already has a value.
   repeated ParamWhen when = 21;
-  // The parameter that takes the files of this list given a scale other than one, so one control fills both
+  // Parameter for files with a scale other than one. A single form control fills both parameters.
   string scaled_in = 22;
-  // Unset, a launch passes what the plan worked out, a fact of the model the runtime cannot find
+  // When unset, the launch passes the planner's calculated value for model properties the runtime cannot
+  // determine.
   bool supplied = 23;
-  // Shown in the empty control when neither a plan nor a default gives a value, what the runtime keeps unset
+  // Placeholder when neither the plan nor a default provides a value. The parameter remains unset in the
+  // runtime.
   string placeholder = 24;
   // Values of an INT or FLOAT param that stand for a state instead of a quantity, such as -1 for no limit
   repeated ParamName names = 25;
 }
 
-// A numeric value a form shows by what it means and keeps off its scale
+// Special numeric value displayed as a label and excluded from the slider range.
 message ParamName {
   string value = 1;
   string label = 2;
@@ -94,13 +98,13 @@ message ParamName {
 // A value another parameter holds
 message ParamWhen {
   string param = 1;
-  // Any of these values, an empty one standing for unset
+  // Accepted values. An empty entry represents an unset parameter.
   repeated string values = 2;
   // Any value at all
   bool set = 3;
 }
 
-// What rides with each file of a parameter listing several
+// Per-file metadata for a parameter that accepts multiple files.
 enum ParamList {
   PARAM_LIST_UNSPECIFIED = 0;
   // Files alone
@@ -152,23 +156,24 @@ message Install {
   uint64 generation = 12;
 }
 
-// What the host observes of an install
+// Observed install status.
 message InstallStatus {
   repeated Condition conditions = 1;
   uint64 observed_generation = 2;
 }
 
-// What one launch serves, as the route and the models listing show it
+// Launch capabilities shown in routes and model listings.
 message RuntimeInventory {
-  // Tokens one request holds, prompt and output together, zero for a diffusion model
+  // Context length including prompt and output tokens. Zero for diffusion models.
   uint32 context_length = 1;
   // Weight quantization, such as Q4_K_M, awq or BF16
   string quantization = 2;
   // Devices the launch runs on, such as 2x NVIDIA H100 80GB HBM3, or cpu
   string accelerator = 3;
-  // What the launch takes in and gives back, any of text, image, audio and video, or embedding or rerank alone for a launch generating no text
+  // Input and output modalities: text, image, audio, or video. Embedding and rerank launches use their
+  // respective modality without text generation.
   repeated string modalities = 4;
-  // Where the weights run, device, offload when some sit in host memory, or host
+  // Weight placement: device, offload for mixed device and host memory, or host.
   string throughput_class = 5;
 }
 
@@ -186,8 +191,10 @@ message Runtime {
   ModelKind kind = 9;
   // Bit assigned to this runtime in catalog and stored-model runtime masks.
   uint32 bit = 10;
-  // Serves a model that runs elsewhere, as a provider's does, loading nothing onto this host, so a launch has no memory to plan
+  // Serves a remotely hosted model. Loads no model weights locally and requires no memory plan.
   bool remote = 11;
+  // Every model kind the runtime serves, kind first.
+  repeated ModelKind kinds = 12;
 }
 
 // Lists formats
@@ -224,7 +231,8 @@ message GetRuntimeResponse {
   RuntimeStatus runtime = 1;
 }
 
-// Lists installs, optionally for one runtime, the ones whose version, origin, path, or runtime holds every word of the query
+// Lists installs, optionally for one runtime, matching every query word in the version, origin, path, or
+// runtime.
 message ListInstallsRequest {
   string runtime_id = 1;
   string query = 2 [(buf.validate.field).string.max_len = 256];

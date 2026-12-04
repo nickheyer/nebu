@@ -7,7 +7,7 @@ import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
 
-// What an account may do. Each role grants the scopes listed beside it
+// Account permissions. Each role grants the scopes listed below.
 enum Role {
   ROLE_UNSPECIFIED = 0;
   // inference, read, operate, and admin
@@ -18,7 +18,7 @@ enum Role {
   ROLE_INFERENCE = 3;
 }
 
-// A class of calls a credential opens. Admin opens every call and operate opens read calls as well
+// API permissions granted to a credential. Admin permits all calls. Operate also permits read calls.
 enum Scope {
   SCOPE_UNSPECIFIED = 0;
   // Gateway requests, web chat, tool calls, and the caller's own password and tokens
@@ -41,7 +41,7 @@ message User {
   Role role = 5;
 }
 
-// Asks for accounts, the ones whose username holds every word of the query
+// Lists accounts whose usernames contain every query word.
 message ListUsersRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   string cursor = 2;
@@ -74,8 +74,9 @@ message DeleteUserRequest {
 // Confirms the removal
 message DeleteUserResponse {}
 
-// Changes an account's password and ends its sessions. An account changes its own password
-// and an admin changes any. Local accounts give their own current password, the daemon token none
+// Changes an account's password and ends its sessions. Users can change their own password. Admins can change
+// any password. Local users must supply their own current password. Requests authenticated with the daemon token
+// do not require a current password.
 message SetPasswordRequest {
   string username = 1;
   string password = 2 [(buf.validate.field).string.min_len = 1];
@@ -87,7 +88,7 @@ message SetPasswordResponse {
   User user = 1;
 }
 
-// Gives an account another role, ending its sessions and moving its API tokens to the role
+// Changes an account's role, ends its sessions, and applies the new role to its API tokens.
 message SetRoleRequest {
   string username = 1 [(buf.validate.field).string.min_len = 1];
   Role role = 2 [(buf.validate.field).enum = {defined_only: true, not_in: [0]}];
@@ -104,17 +105,17 @@ message ApiToken {
   string id = 1;
   // Label the owner gave it
   string name = 2;
-  // The whole token, nebu_ then the prefix then the secret, set once in the answer that creates it
+  // Full token: nebu_ followed by the prefix and secret. Returned only when the token is created.
   string secret = 3;
   google.protobuf.Timestamp created_at = 4;
-  // Last request that sent it, unset until the first
+  // Time of the last request that used this token. Unset until first use.
   google.protobuf.Timestamp last_used_at = 5;
-  // The twelve characters after nebu_ that name the token without revealing it
+  // Twelve characters after nebu_ that identify the token without exposing its secret.
   string prefix = 6;
   repeated Scope scopes = 7;
 }
 
-// Asks for the caller's own tokens, the ones whose name or prefix holds every word of the query
+// Lists the caller's tokens matching every query word in their name or prefix.
 message ListTokensRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   string cursor = 2;
@@ -127,7 +128,7 @@ message ListTokensResponse {
   string next_cursor = 2;
 }
 
-// Makes a token for the caller's own account, holding no scope beyond the caller's own
+// Creates a token for the caller's account. Its scopes cannot exceed the caller's scopes.
 message CreateTokenRequest {
   string name = 1 [(buf.validate.field).string.min_len = 1];
   repeated Scope scopes = 2 [(buf.validate.field).repeated = {
@@ -151,12 +152,12 @@ message DeleteTokenRequest {
 // Confirms the revocation
 message DeleteTokenResponse {}
 
-// How a caller signs in to a provider serving models
+// Authentication method for a model provider.
 enum CredentialKind {
   CREDENTIAL_KIND_UNSPECIFIED = 0;
   // An API key the caller gives
   CREDENTIAL_KIND_KEY = 1;
-  // Tokens a sign-in with the provider gave, refreshed by the daemon
+  // Tokens issued by the provider during sign-in and refreshed by the daemon.
   CREDENTIAL_KIND_SIGN_IN = 2;
 }
 
@@ -168,7 +169,8 @@ enum BudgetUnit {
   BUDGET_UNIT_INPUT_TOKENS = 2;
   BUDGET_UNIT_OUTPUT_TOKENS = 3;
   BUDGET_UNIT_REQUESTS = 4;
-  // The percent of a reported window used, from what the provider says is left, spent once it reaches the limit
+  // Percentage of the reported usage window consumed, calculated from the provider's remaining allowance. The
+  // window is exhausted at the limit.
   BUDGET_UNIT_PERCENT_USED = 5;
 }
 
@@ -180,17 +182,17 @@ enum BudgetPeriod {
   BUDGET_PERIOD_DAY = 2;
   BUDGET_PERIOD_WEEK = 3;
   BUDGET_PERIOD_MONTH = 4;
-  // From one reset of a reported window to the next
+  // Period between resets of a provider's usage window.
   BUDGET_PERIOD_REPORTED = 5;
 }
 
-// A limit the owner sets on what one credential is used for
+// Usage limit set by the credential's owner.
 message CredentialBudget {
   string name = 1 [(buf.validate.field).string = {
     min_len: 1
     max_len: 64
   }];
-  // Model ids it counts, * standing for any run of characters, every model when empty
+  // Model IDs included in the budget. * matches any sequence of characters. Empty includes all models.
   repeated string models = 2 [(buf.validate.field).repeated.max_items = 64];
   BudgetUnit unit = 3 [(buf.validate.field).enum.defined_only = true];
   double limit = 4 [(buf.validate.field).double = {
@@ -198,15 +200,16 @@ message CredentialBudget {
     finite: true
   }];
   BudgetPeriod period = 5 [(buf.validate.field).enum.defined_only = true];
-  // Seconds a rolling period spans, from 300, the span usage is counted in, to 8640000, the 100 days it is kept
+  // Rolling period in seconds. Minimum: 300, the usage aggregation interval. Maximum: 8640000, the 100-day
+  // retention period.
   uint32 seconds = 6;
-  // Where a day, week or month starts: the hour, the weekday from Sunday as 0, or the day of the month
+  // Start of the daily, weekly, or monthly period: hour, weekday (0 for Sunday), or day of the month.
   uint32 start = 7 [(buf.validate.field).uint32.lte = 31];
-  // The time zone a day, week or month is counted in, UTC when empty
+  // Time zone for daily, weekly, and monthly periods. Defaults to UTC.
   string zone = 8 [(buf.validate.field).string.max_len = 64];
-  // The reported window a percent used unit or a reported period reads
+  // Provider usage window used by the percent-used unit or reported period.
   string window = 9 [(buf.validate.field).string.max_len = 64];
-  // Percent of the limit held back, the credential spent once the rest is used
+  // Percentage of the limit reserved. The credential becomes unavailable when the remaining allowance is used.
   uint32 reserve_percent = 10 [(buf.validate.field).uint32.lte = 100];
   // Whether input the provider served from its cache counts
   bool cached = 11;
@@ -215,27 +218,27 @@ message CredentialBudget {
 // What a window measures
 enum WindowKind {
   WINDOW_KIND_UNSPECIFIED = 0;
-  // A budget the owner set, measured against the usage recorded
+  // Budget set by the owner and evaluated against recorded usage.
   WINDOW_KIND_BUDGET = 1;
-  // A limit the provider reports on its answers
+  // Usage limit reported in provider responses.
   WINDOW_KIND_REPORTED = 2;
-  // The wait after the provider refused a request as over its limits
+  // Cooldown after the provider rejects a request for exceeding its limits.
   WINDOW_KIND_COOLDOWN = 3;
 }
 
-// One limit on a credential, how much of it is used and when it resets
+// Credential limit with current usage and reset time.
 message CredentialWindow {
   string name = 1;
   WindowKind kind = 2;
   double limit = 3;
   double used = 4;
   google.protobuf.Timestamp resets_at = 5;
-  // Whether requests pass the credential over until it resets
+  // Whether requests skip this credential until the limit resets.
   bool spent = 6;
 }
 
-// A credential a caller keeps for one provider source. Gateway requests to the source's
-// models carry the caller's first by position whose windows are not spent. The secret never leaves the daemon.
+// Credential for a model provider. Gateway requests use the caller's first credential by position with available
+// allowance. The secret never leaves the daemon.
 message ProviderCredential {
   string id = 1;
   string source_id = 2;
@@ -244,19 +247,19 @@ message ProviderCredential {
   CredentialKind kind = 4;
   // Whether a secret is stored
   bool secret_set = 5;
-  // When a sign-in's access lapses unless refreshed, unset for a key
+  // Access token expiration time. Unset for API keys.
   google.protobuf.Timestamp expires_at = 6;
-  // Order among the owner's credentials for the source from 1, the lowest used first
+  // Priority among the owner's credentials for this source. Starts at 1, with lower numbers used first.
   uint32 position = 7;
   google.protobuf.Timestamp created_at = 8;
   google.protobuf.Timestamp updated_at = 9;
-  // Limits the owner set, in the order written
+  // Usage limits set by the owner, in configured order.
   repeated CredentialBudget budgets = 10;
-  // Each budget, reported limit and cooldown as it stands, kept in memory since the daemon started
+  // Current budgets, provider limits, and cooldowns, tracked in memory since daemon startup.
   repeated CredentialWindow windows = 11;
 }
 
-// Asks for the caller's own credentials, the ones whose name or source holds every word of the query
+// Lists the caller's credentials matching every query word in their name or source.
 message ListCredentialsRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   string cursor = 2;
@@ -269,16 +272,17 @@ message ListCredentialsResponse {
   string next_cursor = 2;
 }
 
-// Stores a key for a provider source as the caller's, a new credential when id is empty
+// Saves a provider API key for the caller. Creates a credential when id is empty.
 message PutCredentialRequest {
   string id = 1;
   string source_id = 2;
   string name = 3;
   // The key. Empty keeps the stored one.
   string secret = 4;
-  // Order among the caller's credentials for the source from 1. Zero keeps it, or places a new one last.
+  // Credential priority for this source, starting at 1. Zero keeps the current position or places a new
+  // credential last.
   uint32 position = 5;
-  // The budgets the credential takes in place of its own when budgets_set is true
+  // Replacement budgets applied when budgets_set is true.
   repeated CredentialBudget budgets = 6 [(buf.validate.field).repeated.max_items = 32];
   bool budgets_set = 7;
 }
@@ -295,14 +299,14 @@ message DeleteCredentialRequest {
 
 // Confirms the removal
 message DeleteCredentialResponse {
-  // Whether the provider has yet to confirm revoking the removed sign-in's session. The daemon keeps asking it to, and
-  // the person can end the session at the provider meanwhile
+  // Whether session revocation is awaiting provider confirmation. The daemon retries automatically. The user can
+  // also end the session through the provider.
   bool revocation_unconfirmed = 1;
 }
 
-// Asks for what the caller's credentials were used for over a time range
+// Returns credential usage for the caller over a time range.
 message ListCredentialUsageRequest {
-  // One credential's, every one's when empty
+  // Credential to filter by. Empty includes all credentials.
   string credential_id = 1;
   // Thirty days back when unset
   google.protobuf.Timestamp from = 2;
@@ -310,7 +314,7 @@ message ListCredentialUsageRequest {
   google.protobuf.Timestamp to = 3;
 }
 
-// What one credential was used for with one model
+// Usage for one credential and model.
 message CredentialUsage {
   string credential_id = 1;
   string model = 2;
@@ -326,17 +330,17 @@ message ListCredentialUsageResponse {
   repeated CredentialUsage usage = 1;
 }
 
-// A sign-in waiting for the person to approve it at the provider
+// Provider sign-in awaiting user approval.
 message ProviderSignIn {
   string id = 1;
   string source_id = 2;
   // Where the person approves it
   string url = 3;
-  // The code the person enters there, empty when the provider asks for none
+  // Code to enter on the provider's approval page. Empty when no code is required.
   string code = 4;
   google.protobuf.Timestamp expires_at = 5;
-  // The address the provider sends the browser to once approved, on the person's own machine where nothing answers, so the
-  // page fails to load and the whole address is copied back from the address bar. Empty when the provider shows a code instead.
+  // Local redirect URL used after approval. The page will fail to load because no local server is running. Copy
+  // the full URL from the browser's address bar. Empty when the provider supplies a code instead.
   string redirect = 6;
 }
 
@@ -345,8 +349,8 @@ message StartSignInRequest {
   string source_id = 1 [(buf.validate.field).string.min_len = 1];
   // Label the credential gets
   string name = 2;
-  // One of the caller's sign-ins with the source to authorize again, under the client its provider issued it and with
-  // its tokens replaced in place once the same account approves; a new credential when empty
+  // Existing sign-in to authorize again using its original provider client. Approval by the same account
+  // replaces its tokens. Empty creates a credential.
   string credential_id = 3;
 }
 
@@ -355,7 +359,7 @@ message StartSignInResponse {
   ProviderSignIn sign_in = 1;
 }
 
-// Completes a sign-in the person approved, keeping its tokens as the caller's credential
+// Completes an approved sign-in and saves its tokens as the caller's credential.
 message FinishSignInRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
   // The address the provider sent the browser back to after approval
@@ -367,34 +371,35 @@ message FinishSignInResponse {
   ProviderCredential credential = 1;
 }
 
-// Local accounts, API tokens, and provider credentials. Account calls are unavailable when auth.oidc
-// is set or auth.disabled is true and need an admin, password changes apart. Token calls
-// need a signed-in account, local or single sign-on, and are unavailable when auth.disabled is true.
-// Credential calls act on the caller's own, the daemon token and auth.disabled sharing one set.
+// Manages local accounts, API tokens, and provider credentials. Account calls require an admin, except for
+// password changes, and are unavailable when auth.oidc is set or auth.disabled is true. Token calls require a
+// signed-in local or single sign-on account and are unavailable when auth.disabled is true. Credential calls
+// affect the caller's own credentials. Requests using the daemon token or disabled authentication share one
+// credential set.
 service AuthService {
   // Lists accounts
   rpc ListUsers(ListUsersRequest) returns (ListUsersResponse);
   // Adds an account
   rpc CreateUser(CreateUserRequest) returns (CreateUserResponse);
-  // Refuses the caller's own account and the last account
+  // Deletes an account. The caller's own account and the last remaining account cannot be deleted.
   rpc DeleteUser(DeleteUserRequest) returns (DeleteUserResponse);
   // Changes a password and ends the account's sessions
   rpc SetPassword(SetPasswordRequest) returns (SetPasswordResponse);
-  // Change an account's role. Needs an admin, and the last admin keeps the role.
+  // Changes an account's role. Requires an admin. The last admin cannot be demoted.
   rpc SetRole(SetRoleRequest) returns (SetRoleResponse);
   // Lists the caller's API tokens by prefix, never with their secrets
   rpc ListTokens(ListTokensRequest) returns (ListTokensResponse);
-  // Makes an API token for the caller
+  // Creates an API token for the caller.
   rpc CreateToken(CreateTokenRequest) returns (CreateTokenResponse);
   // Revokes one of the caller's API tokens
   rpc DeleteToken(DeleteTokenRequest) returns (DeleteTokenResponse);
   // Lists the caller's provider credentials, never with their secrets
   rpc ListCredentials(ListCredentialsRequest) returns (ListCredentialsResponse);
-  // Stores a key for a provider source as the caller's
+  // Saves a provider API key for the caller.
   rpc PutCredential(PutCredentialRequest) returns (PutCredentialResponse);
   // Removes one of the caller's provider credentials
   rpc DeleteCredential(DeleteCredentialRequest) returns (DeleteCredentialResponse);
-  // Reads what the caller's credentials were used for, by model
+  // Returns the caller's credential usage by model.
   rpc ListCredentialUsage(ListCredentialUsageRequest) returns (ListCredentialUsageResponse);
   // Starts a sign-in with a provider
   rpc StartSignIn(StartSignInRequest) returns (StartSignInResponse);

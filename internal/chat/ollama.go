@@ -198,7 +198,7 @@ func olGenerate(c *Request, req *olRequest) error {
 			system = append(system, TextOf(m.Parts))
 		case "user":
 			if prompts++; prompts > 1 {
-				return bad("the ollama protocol takes one prompt a request, so each prompt takes a call of its own")
+				return bad("the Ollama API supports one prompt per request. Send each prompt in a separate request.")
 			}
 			if hasTokens(m.Parts) {
 				return bad("the ollama protocol takes prompts as text, not token ids")

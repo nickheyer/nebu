@@ -19,7 +19,7 @@
 		return [
 			{ id: 'listener', label: 'Listener', value: addr, mono: true, wide: true, keep: port.length, note: more > 0 ? `and ${more} more` : undefined, tip: listenersTip(s) || undefined, lamp: s.listeners.length ? undefined : 'error' },
 			{ id: 'tls', label: 'Transport', value: s.tls ? 'TLS' : 'HTTP', note: s.tls ? 'encrypted' : 'not encrypted', lamp: s.tls ? 'success' : 'warning' },
-			{ id: 'auth', label: 'Sign in', value: s.auth ? 'required' : 'off', note: s.auth ? 'every request needs a token' : 'anyone who reaches it may send', lamp: s.auth ? 'success' : 'warning' },
+			{ id: 'auth', label: 'Sign in', value: s.auth ? 'required' : 'off', note: s.auth ? 'every request needs a token' : 'anyone with access can send requests', lamp: s.auth ? 'success' : 'warning' },
 			{ id: 'requests', label: 'Requests served', value: compact(s.requests), note: 'since the gateway started', tip: num(s.requests) },
 			{ id: 'inflight', label: 'Concurrency limit', value: p?.maxInFlight ? num(p.maxInFlight) : 'none', quiet: !p?.maxInFlight, note: p?.maxInFlight ? 'requests at once' : undefined },
 			{ id: 'rate', label: 'Rate limit', value: p?.requestsPerSecond ? `${p.requestsPerSecond} /s` : 'none', quiet: !p?.requestsPerSecond, note: p?.burst ? `bursts of ${num(p.burst)}` : undefined },

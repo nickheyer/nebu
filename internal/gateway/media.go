@@ -787,7 +787,7 @@ func (x *exchange) image(ctx context.Context, req *mediaRequest) {
 		} `json:"images"`
 	}
 	if err := json.Unmarshal(done.Result, &result); err != nil || len(result.Images) == 0 {
-		x.mediaError(&chat.Failure{Status: http.StatusBadGateway, Message: "the runtime answered with no images"})
+		x.mediaError(&chat.Failure{Status: http.StatusBadGateway, Message: "runtime returned no images"})
 		return
 	}
 	data := make([]map[string]any, 0, len(result.Images))
@@ -1077,7 +1077,7 @@ func (g *Gateway) videoRoot(w http.ResponseWriter, r *http.Request) {
 		}
 		chat.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 	default:
-		chat.ClientOf(v1.ApiFlavor_API_FLAVOR_OPENAI).Error(w, chat.Failure{Status: http.StatusMethodNotAllowed, Code: chat.CodeInvalidRequest, Message: "videos are listed with GET and made with POST"})
+		chat.ClientOf(v1.ApiFlavor_API_FLAVOR_OPENAI).Error(w, chat.Failure{Status: http.StatusMethodNotAllowed, Code: chat.CodeInvalidRequest, Message: "use GET to list videos or POST to create one"})
 	}
 }
 

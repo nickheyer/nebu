@@ -15,9 +15,10 @@ import (
 
 var _ nebuv1connect.VoiceServiceHandler = (*VoiceService)(nil)
 
-// What the voice service reads of the gateway: the ready routes that speak, with what each takes, and the ones that transcribe
+// The gateway's ready routes that speak and that transcribe.
 type SpeechRoutes interface {
-	SpeechRoutes() (speech []*v1.SpeechRoute, transcription []string)
+	SpeechRoutes() []*v1.SpeechRoute
+	Transcribers() []*v1.TranscriptionRoute
 	// The routes a request naming none is served by, empty when nothing is ready to
 	DefaultSpeechRoute() string
 	DefaultTranscriptionRoute() string
@@ -93,7 +94,7 @@ func (s *VoiceService) TranscribeSample(ctx context.Context, req *connect.Reques
 func (s *VoiceService) ListSpeechRoutes(context.Context, *connect.Request[v1.ListSpeechRoutesRequest]) (*connect.Response[v1.ListSpeechRoutesResponse], error) {
 	out := &v1.ListSpeechRoutesResponse{}
 	if s.routes != nil {
-		out.Speech, out.Transcription = s.routes.SpeechRoutes()
+		out.Speech, out.Transcribers = s.routes.SpeechRoutes(), s.routes.Transcribers()
 		out.DefaultSpeech, out.DefaultTranscription = s.routes.DefaultSpeechRoute(), s.routes.DefaultTranscriptionRoute()
 	}
 	if s.voices != nil && s.voices.Defaults != nil {

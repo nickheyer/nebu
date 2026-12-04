@@ -39,7 +39,7 @@
 		error = undefined;
 		try {
 			await rpc.gateway.putSchedulerConfig({ config: draft() });
-			toast.success(`Saved ${name.trim()}`);
+			toast.success(editing ? `Saved ${name.trim()}` : `Created ${name.trim()}`);
 			onclose();
 		} catch (err) {
 			error = reason(err);
@@ -60,7 +60,7 @@
 </script>
 
 <div class="top">
-	<PanelHeader title={editing ? name : 'New scheduler'} lamp={editing ? conditionsLamp(current?.status?.conditions) : undefined} state={editing ? schedulerWord(current?.status?.conditions) : undefined} subtitle={editing ? (references ? `used by ${plural(references, 'pool')}` : 'used by no pool') : undefined} {onclose} />
+	<PanelHeader title={editing ? name : 'New scheduler'} lamp={editing ? conditionsLamp(current?.status?.conditions) : undefined} state={editing ? schedulerWord(current?.status?.conditions) : undefined} subtitle={editing ? (references ? `used by ${plural(references, 'pool')}` : 'No pools use this scheduler') : undefined} {onclose} />
 </div>
 <!-- What the scheduler's checks say comes before its text, which is long -->
 <div class="body">

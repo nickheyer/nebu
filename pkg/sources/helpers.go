@@ -33,8 +33,10 @@ const (
 
 // Facet ids shared across providers so a client can treat them alike
 const (
-	FacetTask       = "task"
-	FacetLibrary    = "library"
+	FacetTask    = "task"
+	FacetLibrary = "library"
+	// Tags any one of which a model carries, set by a runtime filter.
+	FacetTagged     = "tagged"
 	FacetLicense    = "license"
 	FacetType       = "type"
 	FacetPeriod     = "period"

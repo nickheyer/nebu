@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,25 +23,27 @@ import (
 
 type speakIn struct {
 	Text         string  `json:"text" jsonschema:"what to say"`
-	Model        string  `json:"model,omitempty" jsonschema:"speech route. Empty for the voice's own, else the default one"`
-	Voice        string  `json:"voice,omitempty" jsonschema:"a voice by name or id from list_voices, or a name the model itself speaks in"`
-	Instructions string  `json:"instructions,omitempty" jsonschema:"how it should sound, in the words the model's family takes. list_speech_routes shows them"`
+	Model        string  `json:"model,omitempty" jsonschema:"Speech route. Omit to use the voice route or the default."`
+	Voice        string  `json:"voice,omitempty" jsonschema:"Voice name or ID from list_voices, or a built-in model voice name"`
+	Instructions string  `json:"instructions,omitempty" jsonschema:"Voice style instructions supported by the model. See list_speech_routes."`
 	Language     string  `json:"language,omitempty" jsonschema:"the language of the text, as a name or a code"`
 	Speed        float64 `json:"speed,omitempty" jsonschema:"speaking rate, 1 when left out"`
-	Format       string  `json:"format,omitempty" jsonschema:"mp3 (default), wav, flac or opus"`
+	// Settings ride a request as extra_params, each under the name the route's model lists it by
+	Params map[string]any `json:"params,omitempty" jsonschema:"Request settings that override the saved voice settings. Use parameter names from list_speech_routes."`
+	Format string         `json:"format,omitempty" jsonschema:"Audio format: mp3 (default), wav, flac, opus or another supported format"`
 }
 
 type transcribeIn struct {
 	Audio    string `json:"audio,omitempty" jsonschema:"the recording as base64. One of audio, url or voice"`
 	URL      string `json:"url,omitempty" jsonschema:"a link to the recording, which the daemon fetches"`
-	Voice    string `json:"voice,omitempty" jsonschema:"a voice by name or id, to write out what its clip says"`
+	Voice    string `json:"voice,omitempty" jsonschema:"Saved voice name or ID whose reference clip will be transcribed"`
 	Model    string `json:"model,omitempty" jsonschema:"transcription route, the default one when empty"`
 	Language string `json:"language,omitempty" jsonschema:"the language spoken, when known"`
 	Prompt   string `json:"prompt,omitempty" jsonschema:"words likely to be said, such as names, to spell them right"`
 }
 
 type listVoicesIn struct {
-	Query string `json:"query,omitempty" jsonschema:"keep the voices whose name, model or description holds every word"`
+	Query string `json:"query,omitempty" jsonschema:"Match every query word against voice name, model or description"`
 }
 
 type voiceRefIn struct {
@@ -47,25 +51,25 @@ type voiceRefIn struct {
 }
 
 type voiceIn struct {
-	Name         string            `json:"name,omitempty" jsonschema:"what requests will call the voice"`
-	Kind         string            `json:"kind,omitempty" jsonschema:"cloned (from a recording), designed (from instructions) or preset (a name the model speaks in). Told from what else is given when left out"`
-	Model        string            `json:"model,omitempty" jsonschema:"the speech route the voice is for, any that can speak it when empty"`
-	Language     string            `json:"language,omitempty"`
-	Transcript   string            `json:"transcript,omitempty" jsonschema:"exactly what the recording says. Written out by the transcription route when left out of a cloned voice"`
-	Instructions string            `json:"instructions,omitempty" jsonschema:"the design of a designed voice, or a style laid over a cloned one"`
-	Preset       string            `json:"preset,omitempty" jsonschema:"the model's own name for a preset voice"`
-	Speed        float64           `json:"speed,omitempty"`
-	Params       map[string]string `json:"params,omitempty" jsonschema:"settings the speech model takes for this voice, such as num_inference_steps"`
-	Description  string            `json:"description,omitempty"`
-	Shared       *bool             `json:"shared,omitempty" jsonschema:"whether every account may speak with it"`
-	Consent      string            `json:"consent,omitempty" jsonschema:"who agreed to their voice being copied and how, needed to share a cloned voice"`
-	Sample       string            `json:"sample,omitempty" jsonschema:"the recording as base64, 2 to 20 seconds of one person speaking"`
-	SampleURL    string            `json:"sample_url,omitempty" jsonschema:"a link to the recording, which the daemon fetches"`
+	Name         string         `json:"name,omitempty" jsonschema:"Voice name to use in requests"`
+	Kind         string         `json:"kind,omitempty" jsonschema:"cloned, designed or preset. Inferred from the supplied fields when omitted."`
+	Model        string         `json:"model,omitempty" jsonschema:"Speech route. Omit to allow any compatible route."`
+	Language     string         `json:"language,omitempty"`
+	Transcript   string         `json:"transcript,omitempty" jsonschema:"Recording transcript. Generated automatically for cloned voices when omitted."`
+	Instructions string         `json:"instructions,omitempty" jsonschema:"Voice design or style instructions for a cloned voice"`
+	Preset       string         `json:"preset,omitempty" jsonschema:"the model's own name for a preset voice"`
+	Speed        float64        `json:"speed,omitempty"`
+	Params       map[string]any `json:"params,omitempty" jsonschema:"Model settings as numbers, booleans or strings. See list_speech_routes for names. Values are validated against the route limits when it is ready. On update_voice, replaces all saved voice settings."`
+	Description  string         `json:"description,omitempty"`
+	Shared       *bool          `json:"shared,omitempty" jsonschema:"Share this voice with all accounts"`
+	Consent      string         `json:"consent,omitempty" jsonschema:"who agreed to their voice being copied and how"`
+	Sample       string         `json:"sample,omitempty" jsonschema:"the recording as base64, one person speaking"`
+	SampleURL    string         `json:"sample_url,omitempty" jsonschema:"a link to the recording, which the daemon fetches"`
 }
 
 type createVoiceIn struct {
 	voiceIn
-	Text string `json:"text,omitempty" jsonschema:"the sentence a designed voice says in the clip made for it"`
+	Text string `json:"text,omitempty" jsonschema:"Text for the generated voice sample"`
 }
 
 type updateVoiceIn struct {
@@ -121,7 +125,19 @@ func (in voiceIn) over(v *v1.Voice) error {
 		v.Speed = in.Speed
 	}
 	if in.Params != nil {
-		v.Params = in.Params
+		v.Params = map[string]string{}
+		for name, value := range in.Params {
+			switch value := value.(type) {
+			case string:
+				v.Params[name] = value
+			case float64:
+				v.Params[name] = strconv.FormatFloat(value, 'g', -1, 64)
+			case bool:
+				v.Params[name] = strconv.FormatBool(value)
+			default:
+				return fmt.Errorf("setting %s is neither a number, a switch nor words", name)
+			}
+		}
 	}
 	if in.Shared != nil {
 		v.Shared = *in.Shared
@@ -210,16 +226,9 @@ func (n *nebu) sendAs(ctx context.Context, extra *mcp.RequestExtra, path, conten
 }
 
 func (n *nebu) speak(ctx context.Context, req *mcp.CallToolRequest, in speakIn) (*mcp.CallToolResult, any, error) {
-	if strings.TrimSpace(in.Text) == "" {
-		return nil, nil, fmt.Errorf("text is what to say, and it is empty")
-	}
 	format := strings.ToLower(in.Format)
 	if format == "" {
 		format = "mp3"
-	}
-	mediaType, ok := speechTypes[format]
-	if !ok {
-		return nil, nil, fmt.Errorf("format %q is not mp3, wav, flac or opus", in.Format)
 	}
 	body := map[string]any{"input": in.Text, "response_format": format}
 	for key, value := range map[string]string{"model": in.Model, "voice": in.Voice, "instructions": in.Instructions, "language": in.Language} {
@@ -230,6 +239,9 @@ func (n *nebu) speak(ctx context.Context, req *mcp.CallToolRequest, in speakIn) 
 	if in.Speed != 0 {
 		body["speed"] = in.Speed
 	}
+	if len(in.Params) > 0 {
+		body["extra_params"] = in.Params
+	}
 	raw, _ := json.Marshal(body)
 	started := time.Now()
 	clip, header, err := n.sendAs(ctx, req.Extra, chat.OpenAISpeech, "application/json", raw)
@@ -238,6 +250,13 @@ func (n *nebu) speak(ctx context.Context, req *mcp.CallToolRequest, in speakIn) 
 	}
 	if len(clip) == 0 {
 		return nil, nil, fmt.Errorf("the gateway answered no audio")
+	}
+	// The answer says what it is, and a format's usual type stands where it does not
+	mediaType, _, _ := mime.ParseMediaType(header.Get("Content-Type"))
+	if !strings.HasPrefix(mediaType, "audio/") {
+		if mediaType = speechTypes[format]; mediaType == "" {
+			mediaType = "audio/" + format
+		}
 	}
 	note := map[string]any{"media_type": mediaType, "bytes": len(clip), "took_seconds": round(time.Since(started).Seconds())}
 	if length := lengthOf(format, clip); length > 0 {
@@ -274,7 +293,7 @@ func (n *nebu) transcribe(ctx context.Context, req *mcp.CallToolRequest, in tran
 	model := in.Model
 	if model == "" {
 		if model = n.d.Gateway.DefaultTranscriptionRoute(); model == "" {
-			return nil, nil, fmt.Errorf("no ready route transcribes: launch a model that does, such as a Whisper or a Parakeet")
+			return nil, nil, fmt.Errorf("no ready route transcribes: launch a transcription model, or a chat model that takes audio")
 		}
 	}
 	var buf bytes.Buffer
@@ -309,9 +328,9 @@ func (n *nebu) transcribe(ctx context.Context, req *mcp.CallToolRequest, in tran
 
 // Adds the tools that speak, write out what is said, and keep voices
 func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
-	mcp.AddTool(s, &mcp.Tool{Name: "speak", Description: "Says a text through a speech model the gateway serves and answers the clip as audio. A long text is spoken a few sentences at a time, so it is as long as it needs to be. Name a voice from list_voices to sound the same every time"}, n.speak)
-	mcp.AddTool(s, &mcp.Tool{Name: "transcribe", Description: "Writes out what a recording says through a transcription model the gateway serves. The recording is base64, a link, or a kept voice's clip", Annotations: ro}, n.transcribe)
-	mcp.AddTool(s, &mcp.Tool{Name: "list_speech_routes", Description: "Lists the ready routes that speak, each with what its model takes (a recording to clone, a design in words and which words, voices of its own), and the routes that transcribe", Annotations: ro}, func(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "speak", Description: "Generates audio from text using a served speech model. Long text is processed a few sentences at a time. Choose a saved voice from list_voices or a built-in voice from list_speech_routes for a consistent voice. Use params for request-specific model settings."}, n.speak)
+	mcp.AddTool(s, &mcp.Tool{Name: "transcribe", Description: "Transcribes audio using a served transcription model. Supply base64 audio, a URL or a saved voice sample.", Annotations: ro}, n.transcribe)
+	mcp.AddTool(s, &mcp.Tool{Name: "list_speech_routes", Description: "Lists ready speech and transcription routes. Speech routes include available voices, supported settings, and support for reference clips and instructions.", Annotations: ro}, func(ctx context.Context, req *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
 		r, err := n.voices.ListSpeechRoutes(ctx, carry(req.Extra, &v1.ListSpeechRoutesRequest{}))
 		return n.as(true)(msgOf(r, err))
 	})
@@ -323,7 +342,7 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		r, err := n.voices.GetVoice(ctx, carry(req.Extra, &v1.GetVoiceRequest{Id: in.ID}))
 		return n.as(true)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "create_voice", Description: "Makes a voice to name in later requests. Cloned: from a recording of 2 to 20 seconds, with its transcript or one written out for it. Designed: from instructions, spoken once and kept as a clip so it never drifts. Preset: a name the model speaks in"}, func(ctx context.Context, req *mcp.CallToolRequest, in createVoiceIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "create_voice", Description: "Creates a named voice for later requests. Clone a recording with a supplied transcript or automatic transcription when available. Design a voice from instructions and save the generated reference clip. For a preset, choose a built-in model voice."}, func(ctx context.Context, req *mcp.CallToolRequest, in createVoiceIn) (*mcp.CallToolResult, any, error) {
 		sample, err := n.recording(ctx, in.Sample, in.SampleURL)
 		if err != nil {
 			return nil, nil, err
@@ -338,13 +357,11 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		if v.Kind = kindFrom(v, len(sample) > 0); v.GetKind() == v1.VoiceKind_VOICE_KIND_UNSPECIFIED {
 			return nil, nil, fmt.Errorf("give a recording to clone, instructions to design a voice from, or a preset the model speaks in")
 		}
-		// A recording with no transcript is written out here, since a speech model continues from the clip and its words
+		// A recording with no transcript is written out here where a route transcribes, and kept without where none does
 		if v.GetKind() == v1.VoiceKind_VOICE_KIND_CLONED && v.GetTranscript() == "" && len(sample) > 0 {
-			r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()}))
-			if terr != nil {
-				return nil, nil, fmt.Errorf("the recording has no transcript and none could be written for it: %s. Send transcript with exactly what it says", unwrap(terr))
+			if r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()})); terr == nil {
+				v.Transcript = r.Msg.GetText()
 			}
-			v.Transcript = r.Msg.GetText()
 		}
 		msg := &v1.CreateVoiceRequest{Voice: v, Sample: sample, Text: in.Text}
 		checked, err := checked(msg)
@@ -357,7 +374,7 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		r, err := n.voices.CreateVoice(ctx, checked)
 		return n.as(true)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "update_voice", Description: "Changes a voice of the caller's: only the fields given, and its clip when a recording comes with them"}, func(ctx context.Context, req *mcp.CallToolRequest, in updateVoiceIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "update_voice", Description: "Updates the supplied fields of a caller-owned voice. Replaces its sample when a recording is supplied."}, func(ctx context.Context, req *mcp.CallToolRequest, in updateVoiceIn) (*mcp.CallToolResult, any, error) {
 		held, err := n.voices.GetVoice(ctx, carry(req.Extra, &v1.GetVoiceRequest{Id: in.ID}))
 		if err != nil {
 			return nil, nil, unwrap(err)
@@ -372,11 +389,10 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		}
 		// A new recording says something else, so the old transcript goes unless a new one came with it
 		if len(sample) > 0 && in.Transcript == "" {
-			r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()}))
-			if terr != nil {
-				return nil, nil, fmt.Errorf("the new recording has no transcript and none could be written for it: %s. Send transcript with exactly what it says", unwrap(terr))
+			v.Transcript = ""
+			if r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()})); terr == nil {
+				v.Transcript = r.Msg.GetText()
 			}
-			v.Transcript = r.Msg.GetText()
 		}
 		msg := &v1.UpdateVoiceRequest{Voice: v, Sample: sample}
 		checked, err := checked(msg)

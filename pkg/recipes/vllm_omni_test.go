@@ -75,3 +75,32 @@ func TestVLLMOmniSteps(t *testing.T) {
 		t.Fatal("the recipe ships")
 	}
 }
+
+// sglang-omni goes into an environment of its own on a Python uv fetches, from PyPI as its guide installs it, or
+// from the archive of a ref of its repository for a model no release serves yet
+func TestSGLangOmniSteps(t *testing.T) {
+	r := SGLangOmni{}
+	steps := r.Steps(&Build{Out: "/out", Vars: map[string]string{"version": "0.2.0", "python": "3.12"}})
+	want := [][]string{
+		{"python3", "-m", "venv", "/out/boot"},
+		{"/out/boot/bin/python", "-m", "pip", "install", "--upgrade", "pip", "uv"},
+		{"/out/boot/bin/uv", "venv", "--python", "3.12", "/out/venv"},
+		{"/out/boot/bin/uv", "pip", "install", "--python", "/out/venv/bin/python", "--prerelease=allow", "sglang-omni==0.2.0"},
+	}
+	for i, step := range steps {
+		if len(steps) != len(want) || !slices.Equal(step.Command, want[i]) || i >= 2 && step.Env["UV_PYTHON_INSTALL_DIR"] != "/out/python" {
+			t.Fatalf("step %s of %d runs %v with %v, want %v", step.Name, len(steps), step.Command, step.Env, want[i])
+		}
+	}
+	// A ref stands over a version, and extras ride as arguments of their own
+	main := r.Steps(&Build{Out: "/out", Vars: map[string]string{"version": "0.2.0", "ref": " main ", "python": "3.11", "extras": " soundfile  sglang-omni[fishaudio] "}})
+	if got, want := main[3].Command[6:], []string{"sglang-omni @ https://github.com/sgl-project/sglang-omni/archive/main.tar.gz", "soundfile", "sglang-omni[fishaudio]"}; !slices.Equal(got, want) || main[2].Command[3] != "3.11" {
+		t.Fatalf("install from a ref runs %v", main[3].Command)
+	}
+	if latest := r.Steps(&Build{Out: "/out", Vars: map[string]string{"python": "3.12"}})[3].Command; latest[len(latest)-1] != "sglang-omni" || slices.Contains(latest, "") {
+		t.Fatalf("unpinned install %v", latest)
+	}
+	if r.Binary() != "venv/bin/sgl-omni" || r.RuntimeID() != "sglang-omni" || r.Source().Fetched() || !r.Variants()[0].Applies(nvidiaLinux()) || !slices.ContainsFunc(All(), func(x Recipe) bool { return x.ID() == r.ID() }) {
+		t.Fatalf("recipe %s builds %s from %v", r.ID(), r.Binary(), r.Source())
+	}
+}

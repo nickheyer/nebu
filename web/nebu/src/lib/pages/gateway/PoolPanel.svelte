@@ -33,13 +33,13 @@
 				{#each endpoints as e (e.id)}
 					{@const kv = e.metrics?.kvCacheUtilization ?? 0}
 					{@const state = endpointState(e)}
-					<ListRow lamp={state.lamp} shape={state.shape} primary={e.address} primaryKind="address" primaryTip={endpointTip(live, e, clockTick.now)} facts={[{ value: state.word }, { value: e.metrics ? num(e.metrics.queuedRequests) : '\u2014' }, { value: e.metrics ? num(e.metrics.runningRequests) : '\u2014' }]}>
+					<ListRow lamp={state.lamp} shape={state.shape} primary={e.address} primaryKind="address" primaryTip={endpointTip(live, e, clockTick.now)} facts={[{ value: state.word }, { value: e.metrics ? num(e.metrics.queuedRequests) : 'N/A' }, { value: e.metrics ? num(e.metrics.runningRequests) : 'N/A' }]}>
 						{#snippet instrument()}
 							{#if e.metrics}
 								<span class="kv"><Bar segments={[{ kind: kv >= 0.9 ? 'warning' : 'used', label: 'Cache in use', bytes: kv * 100 }]} total={100} format={(n) => pct(n)} height={6} /></span>
 								<span class="secondary num">{pct(kv * 100)}</span>
 							{:else}
-								<span class="secondary">no metrics read</span>
+								<span class="secondary">No metrics available</span>
 							{/if}
 						{/snippet}
 					</ListRow>

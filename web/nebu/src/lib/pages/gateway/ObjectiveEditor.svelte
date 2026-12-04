@@ -36,7 +36,7 @@
 		error = undefined;
 		try {
 			await rpc.gateway.putObjective({ objective: create(ObjectiveSchema, { name: name.trim(), priority, ttftMs: ttft, tpotMs: tpot }) });
-			toast.success(`Saved ${name.trim()}`);
+			toast.success(editing ? `Saved ${name.trim()}` : `Created ${name.trim()}`);
 			onclose();
 		} catch (err) {
 			error = reason(err);
@@ -61,11 +61,11 @@
 	<FormSection>
 		<FieldRow>
 			<Text bind:value={name} label="Name" required readonly={editing} max={64} />
-			<NumberField bind:value={priority} min={-1000} max={1000} label="Priority" info="Higher is turned away last under load" />
+			<NumberField bind:value={priority} min={-1000} max={1000} label="Priority" info="Higher priorities are rejected last when capacity is full" />
 		</FieldRow>
 		<FieldRow wide>
-			<Duration bind:value={ttft} base="ms" largest="s" max={600_000} label="Time to first token" info="The longest a request of this objective should wait for its first token" emptyZero unset="no target" />
-			<Duration bind:value={tpot} base="ms" largest="ms" max={60_000} label="Time per output token" info="The longest each token after the first should take" emptyZero unset="no target" />
+			<Duration bind:value={ttft} base="ms" largest="s" max={600_000} label="Time to first token" info="Target maximum wait for the first token" emptyZero unset="no target" />
+			<Duration bind:value={tpot} base="ms" largest="ms" max={60_000} label="Time per output token" info="Target maximum time per token after the first" emptyZero unset="no target" />
 		</FieldRow>
 	</FormSection>
 	{#if current?.status?.conditions.length}

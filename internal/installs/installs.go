@@ -257,7 +257,7 @@ func (m *Manager) Options(ctx context.Context, rt runtimes.Runtime, profile *v1.
 			}
 			opt.Fields = []*v1.ConfigField{
 				{Name: fieldBuild, Label: "Build", Type: v1.ConfigType_CONFIG_TYPE_STRING, Required: true, Default: first(ids), Choices: ids, Description: "Published build to download"},
-				{Name: fieldRelease, Label: "Release", Type: v1.ConfigType_CONFIG_TYPE_STRING, RevisionSource: recipes.ReleaseSource, RevisionRepo: im.Releases, Description: "A release tag of " + im.Releases + ", the newest with the build when empty"},
+				{Name: fieldRelease, Label: "Release", Type: v1.ConfigType_CONFIG_TYPE_STRING, RevisionSource: recipes.ReleaseSource, RevisionRepo: im.Releases, Description: "A release tag of " + im.Releases + ". Leave empty for the newest release containing this build."},
 			}
 			if len(ids) == 0 {
 				opt.Unmet = []string{"no build of " + im.Releases + " is published for " + profile.GetOs() + "/" + profile.GetArch()}
@@ -379,7 +379,7 @@ func (m *Manager) plan(ctx context.Context, rt runtimes.Runtime, profile *v1.Hos
 	}
 	for k := range settings {
 		if !known[k] && !strings.HasPrefix(k, varPrefix) && !strings.HasPrefix(k, patchPrefix) {
-			return nil, fmt.Errorf("%w: install method %s takes no setting %q", runtimes.ErrParam, method, k)
+			return nil, fmt.Errorf("%w: install method %s does not support setting %q", runtimes.ErrParam, method, k)
 		}
 	}
 	p := &installPlan{method: im}

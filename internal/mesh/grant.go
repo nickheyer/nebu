@@ -100,7 +100,7 @@ func (c *credentials) mintGrant(g grant, now time.Time) (string, error) {
 func decodeGrant(s string) (*heldGrant, error) {
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, tokenPrefix) {
-		return nil, fmt.Errorf("%w: a join token starts with %s; the issuer's Mesh page makes one", ErrMesh, tokenPrefix)
+		return nil, fmt.Errorf("%w: a join token must start with %s. Create one on the issuer Mesh page.", ErrMesh, tokenPrefix)
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(s, tokenPrefix))
 	if err != nil {
@@ -163,7 +163,7 @@ func (m *Manager) checkGrant(ctx context.Context, cert *x509.Certificate, now ti
 		return grant{}, err
 	}
 	if !fresh {
-		return grant{}, fmt.Errorf("%w: the join token was used already; ask the issuer for another", ErrMesh)
+		return grant{}, fmt.Errorf("%w: this join token has already been used. Ask the issuer for a new token.", ErrMesh)
 	}
 	return g, nil
 }

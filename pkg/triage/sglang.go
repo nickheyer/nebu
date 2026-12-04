@@ -45,7 +45,7 @@ func (SGLang) Rules() []Rule {
 		{
 			ID:      "missing-module",
 			Summary: "the install is missing a Python package",
-			Hint:    "rebuild the sglang recipe, the virtual environment is incomplete",
+			Hint:    "rebuild the sglang recipe to restore the incomplete virtual environment",
 			Match:   anyOf("ModuleNotFoundError", "No module named"),
 		},
 		{

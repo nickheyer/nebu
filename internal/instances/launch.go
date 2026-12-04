@@ -158,8 +158,10 @@ func (m *Manager) launchSolo(ctx context.Context, h *tasks.Handle, in *instance,
 	in.setHealth(runtimes.RoleHealth{Kind: runtimes.HealthHTTP, Path: rt.Health().Path, Interval: rt.Health().Interval, SlowAfter: rt.Health().SlowAfter})
 	ranks := rt.Ranks(stringParams(p.params))
 	span := rt.PortSpan(input)
-	// One process binding one port asks the kernel for it and nebu reads the port back, so no reservation can be raced
-	ephemeral := ranks == 1 && span == 1
+	// One process binding one port asks the kernel for it and nebu reads the port back, so no reservation can be
+	// raced. A server that cannot bind port zero is given a reserved one
+	named, _ := rt.(runtimes.PortNamer)
+	ephemeral := ranks == 1 && span == 1 && (named == nil || !named.NamesPort())
 	image := m.snapshotKey(p)
 	if p.snapshot != nil {
 		handle, restored, err := m.restoreSnapshot(ctx, h, in, p, image)

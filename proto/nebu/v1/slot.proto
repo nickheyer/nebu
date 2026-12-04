@@ -21,9 +21,9 @@ enum SlotState {
   SLOT_STATE_SWAPPING = 4;
   SLOT_STATE_DRAINING = 5;
   SLOT_STATE_FAILED = 6;
-  // The occupant unloaded after its idle window and loads again on the next request
+  // Model unloaded after the idle timeout. Reloads on the next request.
   SLOT_STATE_IDLE = 7;
-  // Stopped by request, the saved request kept for the next start and nothing running or wanted
+  // Stopped by request. Keeps launch settings for the next start and does not restart automatically.
   SLOT_STATE_STOPPED = 8;
 }
 
@@ -32,11 +32,11 @@ message SlotAlias {
   reserved 2, 3;
   reserved "policy", "profile";
   string name = 1;
-  // The slot whose limits and tools the alias takes, by id, the alias's own slot when empty
+  // Slot ID supplying the alias's limits and tools. Empty uses the alias's own slot.
   string inherit_slot_id = 4;
 }
 
-// Named device and memory reservation with the runtime, install, params and args its launches use, taken from each run into it
+// Named device and memory reservation. Stores the runtime, install, parameters, and arguments from each launch.
 message Slot {
   string id = 1;
   string name = 2;
@@ -44,12 +44,13 @@ message Slot {
   repeated string device_ids = 4;
   uint64 memory_bytes = 5;
   string runtime_id = 6;
-  // Runtime parameters every launch in the slot starts from, env.NAME setting an environment variable of the server process
+  // Default parameters for launches in this slot. env.NAME sets the server's NAME environment variable.
   map<string, string> params = 7;
   string instance_id = 8;
   SlotState state = 9;
   string error = 10;
-  // The model and route the slot runs, set by run and swap, kept through a stop, cleared by eviction, relaunched with the daemon
+  // Saved model and route, updated by run and swap. Retained when stopped, cleared by eviction, and relaunched
+  // with the daemon.
   RunRequest request = 11;
   string task_id = 12;
   google.protobuf.Timestamp created_at = 13;
@@ -66,16 +67,16 @@ message Slot {
   repeated SlotAlias aliases = 19;
   // The formation a mesh slot runs, empty for a slot on this node alone
   string formation_id = 20;
-  // Extra words for the runtime's server command, split by shell quoting, each a template over the launch
+  // Additional server command arguments. Parsed with shell quoting and rendered as launch templates.
   string args = 21;
   repeated Condition conditions = 22;
   ObjectMeta meta = 23;
   uint64 observed_generation = 24;
-  // Whether the slot is asked to be serving, restarting its request after a crash
+  // Whether the slot should be running. Restarts its saved launch after a crash when enabled.
   bool desired_running = 25;
-  // Bytes the slot may take from each memory pool by id, node/pool for another mesh node
+  // Memory limit in bytes per pool ID. Use node/pool for pools on another mesh node.
   map<string, uint64> pool_bytes = 26;
-  // The install a launch on this node runs, the runtime's newest when empty
+  // Runtime install for local launches. Empty uses the runtime's newest install.
   string install_id = 27;
 }
 
@@ -94,11 +95,11 @@ message CreateSlotRequest {
   Placement placement = 10;
   // Extra public names for the slot.
   repeated SlotAlias aliases = 11;
-  // Extra words for the runtime's server command, templates over the launch
+  // Additional server command arguments, rendered as launch templates.
   string args = 12;
-  // Bytes the slot may take from a memory pool, by pool id, a pool on another mesh node as node/pool
+  // Memory limit in bytes per pool ID. Use node/pool for pools on another mesh node.
   map<string, uint64> pool_bytes = 13;
-  // The install a launch on this node runs, the runtime's newest when empty
+  // Runtime install for local launches. Empty uses the runtime's newest install.
   string install_id = 14;
 }
 
@@ -107,7 +108,7 @@ message CreateSlotResponse {
   Slot slot = 1;
 }
 
-// Lists slots, the ones whose name, description, runtime, or error holds every word of the query
+// Lists slots matching every query word in their name, description, runtime, or error.
 message ListSlotsRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   SlotState state = 2 [(buf.validate.field).enum.defined_only = true];
@@ -149,11 +150,11 @@ message UpdateSlotRequest {
   Placement placement = 11;
   // Extra public names, replacing the current list. Names dropped stop answering.
   repeated SlotAlias aliases = 12;
-  // Extra words for the runtime's server command, templates over the launch
+  // Additional server command arguments, rendered as launch templates.
   string args = 13;
-  // Bytes the slot may take from a memory pool, by pool id, replacing the current caps
+  // Replacement memory limits in bytes per pool ID.
   map<string, uint64> pool_bytes = 14;
-  // The install a launch on this node runs, the runtime's newest when empty
+  // Runtime install for local launches. Empty uses the runtime's newest install.
   string install_id = 15;
 }
 
@@ -178,13 +179,16 @@ message SwapRequest {
   string slot_id = 1 [(buf.validate.field).string.min_len = 1];
   RunRequest run = 2 [(buf.validate.field).required = true];
   bool drain_first = 3;
-  // Percent of the slot's traffic the new occupant takes in the first canary step, zero skipping the canary
+  // Percentage of slot traffic sent to the replacement in the first canary step. Zero skips the canary.
   uint32 canary_percent = 4 [(buf.validate.field).uint32.lte = 99];
-  // Seconds each canary step lasts before its share grows, the swap completes, or it rolls back, at most a day
+  // Duration of each canary step before increasing traffic, completing the swap, or rolling back. Maximum: one
+  // day.
   uint32 canary_seconds = 5 [(buf.validate.field).uint32.lte = 86400];
-  // Percent added to the new occupant's share after each step it passes, zero completing after the first step
+  // Percentage points added to the replacement's traffic share after each successful step. Zero completes the
+  // swap after the first step.
   uint32 canary_step_percent = 6 [(buf.validate.field).uint32.lte = 99];
-  // Points the new occupant's error rate and objective attainment, and percent its mean TTFT and TPOT, may trail the old, 10 when unset
+  // Allowed regression: percentage points for error rate and objective attainment, and percent for mean TTFT and
+  // TPOT. Defaults to 10.
   optional uint32 canary_max_regression_percent = 7 [(buf.validate.field).uint32.lte = 100];
 }
 
@@ -220,14 +224,14 @@ message RelaunchSlotRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
 }
 
-// Returns the slot, the new or woken instance, and the startup task of a new one
+// Returns the slot and the new or resumed instance. Includes a startup task for a new instance.
 message RelaunchSlotResponse {
   Slot slot = 1;
   Instance instance = 2;
   Task task = 3;
 }
 
-// Restarts the occupant of a slot on the slot's saved request, starting the slot when nothing runs in it
+// Restarts the slot's model using its saved launch settings. Starts the slot if it is empty.
 message RestartSlotRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
   // Stop the occupant before its replacement starts even when both fit

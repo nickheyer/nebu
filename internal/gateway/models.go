@@ -45,19 +45,12 @@ func (g *Gateway) capabilities(rt *v1.Route) []string {
 		if only := poolingOnly(rt.GetStatus().GetInventory()); only != "" {
 			return []string{only}
 		}
-		var audio []string
-		chats := true
-		if ok {
-			audio, chats = g.audio(pool)
+		audio, chats := g.ownAudio(rt)
+		// The gateway transcribes through an audio chat model, so to a client it transcribes
+		if chats && !slices.Contains(audio, runtimes.CapabilityTranscription) && slices.Contains(rt.GetStatus().GetInventory().GetModalities(), "audio") {
+			audio = append(audio, runtimes.CapabilityTranscription)
+			slices.Sort(audio)
 		}
-		// A pool's own word that it speaks or transcribes stands for a server joined by address, which no instance
-		// speaks for
-		for modality, capability := range map[string]string{runtimes.ModalitySpeech: runtimes.CapabilitySpeech, runtimes.ModalityTranscription: runtimes.CapabilityTranscription} {
-			if slices.Contains(rt.GetStatus().GetInventory().GetModalities(), modality) && !slices.Contains(audio, capability) {
-				audio = append(audio, capability)
-			}
-		}
-		slices.Sort(audio)
 		if chats {
 			return append([]string{"completion", "tools"}, audio...)
 		}
@@ -187,6 +180,23 @@ func (g *Gateway) mediaDefaults(rt *v1.Route) map[string]map[string]any {
 		return nil
 	}
 	return out
+}
+
+// The audio paths a route's servers answer and whether they chat: what its instances say, else the pool's own
+// modality for a server joined by address.
+func (g *Gateway) ownAudio(rt *v1.Route) ([]string, bool) {
+	var audio []string
+	chats := true
+	if pool, ok := g.routePool(rt); ok {
+		audio, chats = g.audio(pool)
+	}
+	for modality, capability := range map[string]string{runtimes.ModalitySpeech: runtimes.CapabilitySpeech, runtimes.ModalityTranscription: runtimes.CapabilityTranscription} {
+		if slices.Contains(rt.GetStatus().GetInventory().GetModalities(), modality) && !slices.Contains(audio, capability) {
+			audio = append(audio, capability)
+		}
+	}
+	slices.Sort(audio)
+	return audio, chats
 }
 
 func (g *Gateway) audio(pool datalayer.Pool) ([]string, bool) {

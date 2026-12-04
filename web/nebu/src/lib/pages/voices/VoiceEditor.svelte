@@ -5,12 +5,15 @@
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { isCode, reason, rpc } from '#lib/api/transport.js';
 	import { canRecord, clock, Recorder, toWav } from '#lib/pages/chat/voice.svelte.js';
-	import { VoiceKind, VoiceSchema, type SpeechRoute } from '#lib/proto/nebu/v1/voice_pb.js';
+	import ParamsForm from '#lib/pages/serve/ParamsForm.svelte';
+	import { keepSettings, languageOptions, ownOptions, routeOptions, speedSetting } from '#lib/pages/voices/voices.js';
+	import { VoiceKind, VoiceSchema, type SpeechRoute, type Voice } from '#lib/proto/nebu/v1/voice_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
 	import Segmented from '#lib/ui/fields/Segmented.svelte';
 	import Select from '#lib/ui/fields/Select.svelte';
+	import Slider from '#lib/ui/fields/Slider.svelte';
 	import Switch from '#lib/ui/fields/Switch.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 	import Textarea from '#lib/ui/fields/Textarea.svelte';
@@ -22,27 +25,31 @@
 	import UploadSimpleIcon from 'phosphor-svelte/lib/UploadSimpleIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 
-	// Makes a voice one of three ways, each heard before it is kept
+	// Makes a voice one of three ways, or changes one already kept, drawn from what the chosen route takes
 	let {
 		open = $bindable(false),
+		voice,
 		routes,
 		transcribes,
 		canShare,
 		onsaved
-	}: { open?: boolean; routes: SpeechRoute[]; transcribes: boolean; canShare: boolean; onsaved: () => void } = $props();
+	}: { open?: boolean; voice?: Voice; routes: SpeechRoute[]; transcribes: boolean; canShare: boolean; onsaved: () => void } = $props();
 
 	type Way = 'clone' | 'design' | 'preset';
 
-	// The rate a voice's clip is kept at
-	const rate = 24_000;
+	// The rate a recording that is no WAV file is decoded at, the one browsers record at
+	const rate = 48_000;
 	const firstLine = 'Hello. This is how I sound when I read to you, a sentence or two at a time, for as long as you like.';
 
 	const ways: Option<Way>[] = [
 		{ value: 'clone', label: 'From a recording' },
 		{ value: 'design', label: 'From a description' },
-		{ value: 'preset', label: "One of a model's own" }
+		{ value: 'preset', label: "Built-in voice" }
 	];
+	const waysOf: Partial<Record<VoiceKind, Way>> = { [VoiceKind.CLONED]: 'clone', [VoiceKind.DESIGNED]: 'design', [VoiceKind.PRESET]: 'preset' };
 
+	// The voice being changed, as it was when the form opened
+	let editing = $state<Voice>();
 	let way = $state<Way>('clone');
 	let name = $state('');
 	let description = $state('');
@@ -52,6 +59,10 @@
 	let consent = $state('');
 	let line = $state(firstLine);
 	let saving = $state(false);
+	// What the voice keeps for its model: settings by name, a style, and a speaking rate where the model lists none
+	let params = $state<Record<string, string>>({});
+	let style = $state('');
+	let speed = $state<number>();
 
 	// The recording a voice is cloned from, as the daemon will keep it, and what it says
 	const recorder = new Recorder();
@@ -63,8 +74,7 @@
 	let unheard = $state('');
 	let picker = $state<HTMLInputElement>();
 
-	// The design of a voice, by the family's own words where it has them, and the take made of it
-	let picks = $state<Record<string, string | undefined>>({});
+	// The design of a voice and the take made of it
 	let words = $state('');
 	let take = $state<Uint8Array>();
 	let takeUrl = $state('');
@@ -73,29 +83,48 @@
 	let preset = $state<string>();
 	let presetName = $state('');
 
-	// What was heard last, the take or the trial of a clone or preset
+	// What was heard last of the voice as it stands
 	let trial = $state('');
 	let trying = $state(false);
 
-	const fits = $derived(routes.filter((r) => (way === 'clone' ? r.family?.clones : way === 'design' ? r.family?.designs : r.family?.presets || r.presets.length > 0)));
-	const routeOptions = $derived(fits.map((r): Option<string> => ({ value: r.name, label: r.name, description: r.family?.name })));
-	const chosen = $derived(fits.find((r) => r.name === route) ?? (way === 'clone' ? undefined : fits[0]));
-	const family = $derived(chosen?.family);
-	const attributes = $derived(family?.attributes ?? []);
-	const design = $derived(attributes.length ? attributes.map((a) => picks[a.id]).filter(Boolean).join(', ') : words.trim());
-	const presetOptions = $derived((chosen?.presets ?? []).map((p): Option<string> => ({ value: p, label: p })));
+	const kind = $derived(editing ? (waysOf[editing.kind] ?? 'clone') : way);
+	// Whether a route says it speaks a voice of this kind
+	const says = (r: SpeechRoute) => (kind === 'clone' ? r.reference : kind === 'design' ? r.reference && r.instructions : r.voices.length > 0 || r.anyVoice);
+	// Every route, the ones that say they speak a voice of this kind first
+	const fits = $derived([...routes].sort((a, b) => Number(says(b)) - Number(says(a))));
+	const choices = $derived(routeOptions(fits, editing ? route : undefined));
+	// A designed or preset voice is for one route, a clone or a voice being changed for any
+	const chosen = $derived(fits.find((r) => r.name === route) ?? (editing || kind === 'clone' ? undefined : fits[0]));
+	const gone = $derived(!!route && !routes.some((r) => r.name === route));
+	const settings = $derived(chosen?.params ?? []);
+	const ownSpeed = $derived(settings.some((p) => p.name === speedSetting));
+	// Settings the voice keeps that its route does not list
+	const strays = $derived(chosen ? Object.keys(params).filter((n) => !settings.some((p) => p.name === n)) : []);
+	const design = $derived(words.trim());
+	const presetOptions = $derived.by(() => {
+		const own = ownOptions(chosen);
+		if (own.length && preset && !own.some((o) => o.value === preset)) own.push({ value: preset, label: preset, description: `not a voice ${chosen?.name} lists` });
+		return own;
+	});
 	const picked = $derived(presetOptions.length ? (preset ?? '') : presetName.trim());
-	const span = $derived(family?.clipMinSeconds && family.clipMaxSeconds ? `${family.clipMinSeconds} to ${family.clipMaxSeconds} seconds` : 'three to ten seconds');
+	const unpicked = $derived(presetOptions.length ? "Pick one of the model's voices" : "Name the model's voice");
+	const languages = $derived(chosen?.languages ?? []);
+	// A style is offered where the route reads instructions, and shown wherever the voice holds one
+	const styled = $derived(kind !== 'design' && (!!chosen?.instructions || style !== ''));
+	const hearable = $derived(editing ? kind !== 'preset' || !!picked : kind === 'preset' ? !!picked : kind === 'clone' && !!clip);
+	// A design is spoken by a model and a preset is one of a model's, so each needs one running
+	const modelless = $derived(!editing && kind !== 'clone' && fits.length === 0);
 
 	const needs = $derived.by(() => {
-		if (fits.length === 0) return way === 'clone' ? 'No running model clones a voice' : way === 'design' ? 'No running model takes a description of a voice' : 'No running model has voices of its own';
-		if (way === 'clone' && !clip) return 'Record or choose a recording';
-		if (way === 'clone' && !transcript.trim()) return 'Write exactly what the recording says';
-		if (way === 'design' && !design) return 'Describe the voice';
-		if (way === 'design' && !take) return 'Generate a take to hear it first';
-		if (way === 'preset' && !picked) return "Name the model's voice";
+		if (editing) {
+			if (!name.trim()) return 'Name the voice';
+			if (kind === 'preset' && !picked) return unpicked;
+			return '';
+		}
+		if (modelless) return 'No speech model is running';
+		if (kind === 'clone' && !clip) return 'Record or choose a recording';
+		if (kind === 'preset' && !picked) return unpicked;
 		if (!name.trim()) return 'Name the voice';
-		if (way === 'clone' && shared && !consent.trim()) return 'Say who agreed to their voice being shared';
 		return '';
 	});
 
@@ -108,24 +137,64 @@
 		free(clipUrl);
 		free(takeUrl);
 		free(trial);
+		const v = voice;
+		editing = v;
 		way = 'clone';
-		name = description = language = consent = transcript = unheard = words = presetName = '';
-		route = preset = undefined;
-		shared = false;
+		name = v?.name ?? '';
+		description = v?.description ?? '';
+		language = v?.language ?? '';
+		consent = v?.consent ?? '';
+		transcript = v?.transcript ?? '';
+		style = v?.instructions ?? '';
+		route = v?.model || undefined;
+		preset = v?.preset || undefined;
+		presetName = v?.preset ?? '';
+		shared = v?.shared ?? false;
+		params = { ...(v?.params ?? {}) };
+		speed = v?.speed || undefined;
+		unheard = words = '';
 		line = firstLine;
 		clip = take = undefined;
 		clipUrl = takeUrl = trial = '';
 		kept = 0;
-		picks = {};
 	}
 
-	// The form starts over each time it opens, and at no other time: what it reads while clearing itself is not what
-	// it waits on
+	// The form starts over each time it opens
 	$effect(() => {
 		if (open) untrack(reset);
 	});
 
-	// A design changed since its take was made is no longer the voice the take is of
+	// Fits the form to a route: settings it lists stay, and the rate goes among them where it lists one
+	function fit(to: SpeechRoute | undefined) {
+		const list = to?.params ?? [];
+		const rated = params[speedSetting];
+		params = keepSettings(params, list);
+		if (list.some((p) => p.name === speedSetting)) {
+			if (speed && !params[speedSetting]) params[speedSetting] = String(speed);
+			speed = undefined;
+		} else if (rated && Number(rated) > 0) {
+			speed = Number(rated);
+		}
+		// A voice the new route does not list stays as a typed name
+		if (preset && !ownOptions(to).some((o) => o.value === preset)) {
+			presetName = preset;
+			preset = undefined;
+		}
+	}
+
+	function pick(next: string | undefined) {
+		route = next;
+		fit(next ? routes.find((r) => r.name === next) : undefined);
+	}
+
+	$effect(() => {
+		void way;
+		untrack(() => {
+			if (!editing) fit(chosen);
+		});
+	});
+
+	// A changed design drops its take
 	$effect(() => {
 		void design;
 		void chosen?.name;
@@ -140,12 +209,14 @@
 		return URL.createObjectURL(new Blob([new Uint8Array(wav)], { type: 'audio/wav' }));
 	}
 
-	// Takes a recording: decoded here, then written out and measured by the daemon as it would keep it
+	// Takes a recording: a WAV file as it is and anything else decoded here, then transcribed and measured by the daemon
 	async function use(recording: Blob) {
 		reading = true;
 		unheard = '';
 		try {
-			const wav = new Uint8Array(await (await toWav(recording, rate)).arrayBuffer());
+			const raw = new Uint8Array(await recording.arrayBuffer());
+			const riff = String.fromCharCode(...raw.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...raw.subarray(8, 12)) === 'WAVE';
+			const wav = riff ? raw : new Uint8Array(await (await toWav(recording, rate)).arrayBuffer());
 			free(clipUrl);
 			clip = wav;
 			clipUrl = urlOf(wav);
@@ -155,7 +226,7 @@
 				kept = res.sample?.seconds ?? 0;
 				if (!transcript.trim()) transcript = res.text;
 			} catch (err) {
-				// With nothing running that transcribes, the words are the person's to type. Anything else is the recording's fault
+				// With nothing running that transcribes, the words are typed
 				if (!isCode(err, Code.Unavailable)) throw err;
 				unheard = reason(err);
 			}
@@ -163,17 +234,17 @@
 			free(clipUrl);
 			clip = undefined;
 			clipUrl = '';
-			toast.error('That recording cannot be a voice', reason(err));
+			toast.error('Cannot use this recording as a voice sample', reason(err));
 		} finally {
 			reading = false;
 		}
 	}
 
 	async function record() {
-		if (!canRecord) return void toast.error('Microphone unavailable', 'The browser lends the microphone only to a page served over https or from localhost');
+		if (!canRecord) return void toast.error('Microphone unavailable', 'Microphone access requires HTTPS or localhost');
 		if (recorder.on) return recorder.stop();
 		try {
-			const recording = await recorder.record(30);
+			const recording = await recorder.record();
 			if (recording) await use(recording);
 		} catch (err) {
 			toast.error('Recording failed', reason(err));
@@ -187,37 +258,39 @@
 	}
 
 	// The voice as it would be saved
-	function voice() {
-		const base = { name: name.trim(), description: description.trim(), language: language.trim(), shared, consent: consent.trim() };
-		if (way === 'clone') return create(VoiceSchema, { ...base, kind: VoiceKind.CLONED, model: chosen?.name ?? '', transcript: transcript.trim() });
-		if (way === 'design') return create(VoiceSchema, { ...base, kind: VoiceKind.DESIGNED, model: chosen?.name ?? '', instructions: design });
-		return create(VoiceSchema, { ...base, kind: VoiceKind.PRESET, model: chosen?.name ?? '', preset: picked });
+	function draft(): Voice {
+		const base = { name: name.trim(), description: description.trim(), language: language.trim(), shared, consent: consent.trim(), params: { ...params }, speed: ownSpeed ? 0 : (speed ?? 0) };
+		if (editing) return create(VoiceSchema, { ...editing, ...base, model: route ?? '', transcript: transcript.trim(), instructions: style.trim(), preset: kind === 'preset' ? picked : editing.preset });
+		const model = chosen?.name ?? '';
+		if (kind === 'clone') return create(VoiceSchema, { ...base, kind: VoiceKind.CLONED, model, transcript: transcript.trim(), instructions: style.trim() });
+		if (kind === 'design') return create(VoiceSchema, { ...base, kind: VoiceKind.DESIGNED, model, instructions: design });
+		return create(VoiceSchema, { ...base, kind: VoiceKind.PRESET, model, preset: picked, instructions: style.trim() });
 	}
 
-	// Speaks the design once. Every take is another voice that fits it, and the one kept is the one heard
+	// Speaks the design once. Every take is another voice, and the one kept is the one heard
 	async function generate() {
 		taking = true;
 		try {
-			const res = await rpc.voices.previewVoice({ voice: voice(), text: line.trim() || firstLine });
+			const res = await rpc.voices.previewVoice({ voice: draft(), text: line.trim() || firstLine });
 			free(takeUrl);
 			take = res.audio;
 			takeUrl = urlOf(res.audio);
 		} catch (err) {
-			toast.error('The voice could not be made', reason(err));
+			toast.error('Could not create voice', reason(err));
 		} finally {
 			taking = false;
 		}
 	}
 
-	// Speaks the sentence in the clone or the preset as it stands
+	// Speaks the sentence in the voice as the form holds it
 	async function hear() {
 		trying = true;
 		try {
-			const res = await rpc.voices.previewVoice({ voice: voice(), sample: way === 'clone' ? clip : undefined, text: line.trim() || firstLine });
+			const res = await rpc.voices.previewVoice({ voice: draft(), sample: !editing && kind === 'clone' ? clip : undefined, text: line.trim() || firstLine });
 			free(trial);
 			trial = urlOf(res.audio);
 		} catch (err) {
-			toast.error('The voice could not be heard', reason(err));
+			toast.error('Could not preview voice', reason(err));
 		} finally {
 			trying = false;
 		}
@@ -226,8 +299,9 @@
 	async function save() {
 		saving = true;
 		try {
-			await rpc.voices.createVoice({ voice: voice(), sample: way === 'clone' ? clip : way === 'design' ? take : undefined, text: way === 'design' ? line.trim() || firstLine : '' });
-			toast.success(`Made ${name.trim()}`);
+			if (editing) await rpc.voices.updateVoice({ voice: draft() });
+			else await rpc.voices.createVoice({ voice: draft(), sample: kind === 'clone' ? clip : kind === 'design' ? take : undefined, text: kind === 'design' ? line.trim() || firstLine : '' });
+			toast.success(`Saved ${name.trim()}`);
 			open = false;
 			onsaved();
 		} catch (err) {
@@ -236,14 +310,55 @@
 			saving = false;
 		}
 	}
+
+	function dropStrays() {
+		params = keepSettings(params, settings);
+	}
 </script>
 
-<Dialog bind:open title="New voice" confirm="Save" width="wide" busy={saving} {needs} onconfirm={save} onclose={() => recorder.cancel()}>
-	<Segmented bind:value={way} options={ways} aria="How the voice is made" />
-	{#if fits.length === 0}
-		<p class="secondary">{needs}. Run a speech model, such as OmniVoice, and come back.</p>
-	{:else if way === 'clone'}
-		<p class="secondary">A voice is copied from {span} of one person speaking, with no music and no one else talking. Clone only a voice whose owner agreed to it.</p>
+{#snippet routeField(label: string, unset: string | undefined)}
+	<Select
+		value={editing || kind === 'clone' ? route : chosen?.name}
+		options={choices}
+		{label}
+		{unset}
+		message={gone ? `${route} is not running. Available settings cannot be loaded.` : undefined}
+		clearable={unset !== undefined}
+		onchange={pick}
+	/>
+{/snippet}
+
+{#snippet presetField()}
+	{#if presetOptions.length}
+		<Select bind:value={preset} options={presetOptions} label="Built-in voice" info="Choose a built-in model voice" search={presetOptions.length > 8} required />
+	{:else}
+		<Text bind:value={presetName} label="Built-in voice" info="The model does not list its voices. Enter a voice name." max={128} required />
+	{/if}
+{/snippet}
+
+<Dialog bind:open title={editing ? `Edit ${editing.name}` : 'New voice'} confirm="Save" width={settings.length ? 'full' : 'wide'} busy={saving} {needs} onconfirm={save} onclose={() => recorder.cancel()}>
+	{#if !editing}
+		<Segmented bind:value={way} options={ways} aria="How the voice is made" />
+	{/if}
+	{#if modelless}
+		<p class="secondary">{needs}. Start a speech model to continue.</p>
+	{:else if editing}
+		{#if kind === 'preset'}
+			<FieldRow>
+				{@render routeField('For', 'any running model that can speak it')}
+				{@render presetField()}
+			</FieldRow>
+		{:else}
+			{@render routeField('For', 'any running model that can speak it')}
+		{/if}
+		{#if editing.sample}
+			<Textarea bind:value={transcript} label="Transcript" info="Sent with the reference clip to models that use transcripts" rows={2} maxRows={6} max={4000} />
+		{/if}
+		{#if kind === 'design'}
+			<Textarea bind:value={style} label="Design" info="Original voice description. The saved clip is used as the reference voice, and this description accompanies each request." rows={1} maxRows={4} max={4000} />
+		{/if}
+	{:else if kind === 'clone'}
+		<p class="secondary">Clone a voice from a recording of one speaker.</p>
 		<Row gap={8}>
 			<NeoButton elevation={2} color={recorder.on ? 'error' : undefined} loading={reading} onclick={record}>
 				{#snippet icon()}{#if recorder.on}<StopIcon size={16} weight="fill" />{:else}<MicrophoneIcon size={16} />{/if}{/snippet}{recorder.on ? `Stop at ${clock(recorder.seconds)}` : clip ? 'Record again' : 'Record'}
@@ -257,61 +372,63 @@
 		</Row>
 		{#if clip}
 			<audio controls src={clipUrl}></audio>
-			{#if kept > 0}<p class="secondary">Kept as {kept.toFixed(1)} seconds, its quiet ends cut{kept >= 19.9 ? ' and its length held to twenty' : ''}.</p>{/if}
-			<Textarea bind:value={transcript} label="What it says" info="A speech model carries on from the clip and its words, so a wrong word here spoils the voice" message={unheard ? `Type exactly what is said: ${unheard}` : transcribes ? 'Written out for you. Correct anything it got wrong' : undefined} rows={2} maxRows={6} max={4000} />
+			{#if kept > 0}<p class="secondary">{kept.toFixed(1)} seconds.</p>{/if}
+			<Textarea bind:value={transcript} label="Transcript" info="Sent with the reference clip to models that use transcripts" message={unheard ? unheard : transcribes ? 'Automatically transcribed' : undefined} rows={2} maxRows={6} max={4000} />
 		{/if}
-		{#if routeOptions.length > 1}
-			<Select bind:value={route} options={routeOptions} label="For" unset="any running model that clones" clearable />
-		{/if}
-	{:else if way === 'design'}
-		<p class="secondary">The model speaks a sentence as the voice you describe, another voice each time you ask. The take you keep becomes the voice, so it sounds the same from then on.</p>
-		{#if routeOptions.length > 1}
-			<Select value={chosen?.name} options={routeOptions} label="Model" onchange={(v) => (route = v)} />
-		{/if}
-		{#if attributes.length}
-			<div class="grid">
-				{#each attributes as a (a.id)}
-					<Select bind:value={picks[a.id]} options={a.choices.map((c) => ({ value: c, label: c }))} label={a.label} info={a.note || undefined} unset="any" clearable />
-				{/each}
-			</div>
-		{:else}
-			<Textarea bind:value={words} label="Description" placeholder="A warm, low voice, unhurried, with a slight rasp" rows={2} maxRows={5} max={4000} />
-		{/if}
-		<Text bind:value={line} label="Says" info="The sentence the voice is heard and kept saying" max={1000} />
-		<Row gap={8}>
-			<NeoButton elevation={2} loading={taking} disabled={!design} onclick={generate}>{#snippet icon()}<PlayIcon size={16} weight="fill" />{/snippet}{take ? 'Another take' : 'Generate'}</NeoButton>
-			{#if take}<audio controls autoplay src={takeUrl}></audio>{/if}
-		</Row>
+		{@render routeField('For', 'any running model')}
+	{:else if kind === 'design'}
+		<p class="secondary">Describe a voice and generate samples. Each take varies. Save the take you want to use.</p>
+		{@render routeField('Model', undefined)}
+		<Textarea bind:value={words} label="Voice description" placeholder="A warm, low voice, unhurried, with a slight rasp" rows={2} maxRows={5} max={4000} />
 	{:else}
-		<p class="secondary">A name the model speaks in by itself, kept under a name of your own.</p>
+		<p class="secondary">Save a built-in model voice with a custom name and settings.</p>
 		<FieldRow>
-			{#if routeOptions.length > 1}
-				<Select value={chosen?.name} options={routeOptions} label="Model" onchange={(v) => ((route = v), (preset = undefined))} />
-			{/if}
-			{#if presetOptions.length}
-				<Select bind:value={preset} options={presetOptions} label="Its voice" search={presetOptions.length > 8} required />
-			{:else}
-				<Text bind:value={presetName} label="Its voice" info="The model's own name for the voice" max={128} required />
-			{/if}
+			{@render routeField('Model', undefined)}
+			{@render presetField()}
 		</FieldRow>
 	{/if}
-	{#if fits.length > 0}
-		{#if way !== 'design' && (way === 'preset' ? picked : clip && transcript.trim())}
+	{#if !modelless}
+		<FieldRow>
+			<Text bind:value={name} label="Name" info="Name to use in the voice field of a request" max={64} required />
+			{#if languages.length}
+				<Select bind:value={() => language || undefined, (v) => (language = v ?? '')} options={languageOptions(languages, language)} label="Language" info="Default language when a request does not specify one" unset="Detect from text" search clearable />
+			{:else}
+				<Text bind:value={language} label="Language" info="Default language when a request does not specify one" unset="Detect from text" />
+			{/if}
+		</FieldRow>
+		<Text bind:value={description} label="Description" max={1000} />
+		{#if styled}
+			<Textarea bind:value={style} label="Style" info="Emotion, pace and tone instructions sent with each request. Use wording supported by the model." rows={1} maxRows={4} max={4000} />
+		{/if}
+		{#if settings.length}
+			<ParamsForm params={settings} bind:values={params} restingWord="Model default" title="Settings" />
+		{/if}
+		{#if strays.length}
+			<Row gap={8} align="center">
+				<p class="secondary">These settings are saved and sent unchanged, but {chosen?.name} does not list them: {strays.map((n) => `${n} ${params[n]}`).join(', ')}.</p>
+				<NeoButton text onclick={dropStrays}>Remove</NeoButton>
+			</Row>
+		{/if}
+		{#if !ownSpeed}
+			<Slider bind:value={speed} min={0.5} max={2} step={0.05} label="Speed" resting={1} optional bounded={false} />
+		{/if}
+		{#if kind === 'design' && !editing}
+			<Text bind:value={line} label="Sample text" info="Text used to generate the saved voice sample" max={1000} />
+			<Row gap={8}>
+				<NeoButton elevation={2} loading={taking} onclick={generate}>{#snippet icon()}<PlayIcon size={16} weight="fill" />{/snippet}{take ? 'Another take' : 'Generate'}</NeoButton>
+				{#if take}<audio controls autoplay src={takeUrl}></audio>{/if}
+			</Row>
+		{:else if hearable}
 			<Row gap={8} align="flex-end" wrap={false}>
-				<span class="grow"><Text bind:value={line} label="Hear it say" max={1000} /></span>
-				<span class="trail"><NeoButton elevation={2} loading={trying} onclick={hear}>{#snippet icon()}<PlayIcon size={16} weight="fill" />{/snippet}Hear it</NeoButton></span>
+				<span class="grow"><Text bind:value={line} label="Preview text" max={1000} /></span>
+				<span class="trail"><NeoButton elevation={2} loading={trying} onclick={hear}>{#snippet icon()}<PlayIcon size={16} weight="fill" />{/snippet}Preview</NeoButton></span>
 			</Row>
 			{#if trial}<audio controls autoplay src={trial}></audio>{/if}
 		{/if}
-		<FieldRow>
-			<Text bind:value={name} label="Name" info="What a request's voice field says" max={64} required />
-			<Text bind:value={language} label="Language" info="What it speaks unless a request names another" unset="whatever the text is in" max={64} />
-		</FieldRow>
-		<Text bind:value={description} label="Description" max={1000} />
-		{#if canShare}
+		{#if canShare || editing?.shared}
 			<Switch bind:checked={shared} label="Share with every account" />
-			{#if shared && way === 'clone'}
-				<Text bind:value={consent} label="Consent" info="Who agreed to their voice being copied, and how" max={1000} required />
+			{#if shared && kind === 'clone'}
+				<Text bind:value={consent} label="Consent" info="Who agreed to their voice being copied, and how" max={1000} />
 			{/if}
 		{/if}
 	{/if}
@@ -321,11 +438,6 @@
 	audio {
 		width: 100%;
 		height: 36px;
-	}
-	.grid {
-		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
-		gap: var(--nebu-space-3);
 	}
 	.grow {
 		flex: 1 1 auto;

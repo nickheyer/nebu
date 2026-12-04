@@ -30,7 +30,6 @@ import (
 	"github.com/nickheyer/nebu/pkg/metrics"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/speech"
 	blobstore "github.com/nickheyer/nebu/pkg/store"
 	"github.com/nickheyer/nebu/pkg/stub"
 	"github.com/nickheyer/nebu/pkg/telemetry"
@@ -49,13 +48,6 @@ type fakeRuntimes struct {
 }
 
 func (r fakeRuntimes) Speech(id, model string) *runtimes.SpeechTraits { return r.speech[id] }
-
-func (r fakeRuntimes) SpeechFamily(id, model string) string {
-	if r.speech[id] == nil {
-		return ""
-	}
-	return speech.Named(model)
-}
 
 func (r fakeRuntimes) API(id string) v1.ApiFlavor {
 	if a, ok := r.api[id]; ok {

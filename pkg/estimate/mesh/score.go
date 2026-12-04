@@ -122,7 +122,7 @@ func rank(v v1.FitVerdict) int {
 // Plans the request across the mesh
 func Plan(req Request, m *Mesh) (*v1.FormationPlan, error) {
 	if req.Runtime == nil || req.Runtime.Policy() == nil {
-		return nil, fmt.Errorf("%w: the runtime loads nothing onto a host, as the relay of a provider's model, so there is nothing to place across a mesh", ErrPlan)
+		return nil, fmt.Errorf("%w: provider-hosted models have no local weights to distribute across a mesh", ErrPlan)
 	}
 	if req.Descriptor == nil {
 		return nil, fmt.Errorf("%w: no descriptor", ErrPlan)
@@ -317,17 +317,17 @@ func (pl *planner) result(list []*candidate, context int64) *v1.FormationPlan {
 	}
 	switch chosen.verdict {
 	case v1.FitVerdict_FIT_VERDICT_FITS:
-		plan.Detail = fmt.Sprintf("%s: %s; %s to first token at %d prompt tokens, %.1f tokens per second", shapeName(chosen.shape), chosen.reason, seconds(chosen.prefill), plan.ReferencePrompt, plan.TokensPerSecond)
+		plan.Detail = fmt.Sprintf("%s: %s. Time to first token: %s with %d prompt tokens. Throughput: %.1f tokens per second", shapeName(chosen.shape), chosen.reason, seconds(chosen.prefill), plan.ReferencePrompt, plan.TokensPerSecond)
 	case v1.FitVerdict_FIT_VERDICT_PARTIAL:
 		plan.Detail = fmt.Sprintf("%s fits only partially: %s", shapeName(chosen.shape), chosen.reason)
 	default:
 		plan.Detail = fmt.Sprintf("nothing fits: %s", chosen.reason)
 	}
 	if plan.RatioSamples > 0 {
-		plan.Detail += fmt.Sprintf("; corrected by learned ratios %.2f and %.2f from %d runs", plan.TtftRatio, plan.TptRatio, plan.RatioSamples)
+		plan.Detail += fmt.Sprintf(". Adjusted using measured ratios %.2f and %.2f from %d runs", plan.TtftRatio, plan.TptRatio, plan.RatioSamples)
 	}
 	if len(pl.profiled) > 0 {
-		plan.Detail += fmt.Sprintf("; numbers from the profile table, no run has taught them yet: %s", strings.Join(pl.profiled, ", "))
+		plan.Detail += fmt.Sprintf(". Using profile estimates without measured calibration: %s", strings.Join(pl.profiled, ", "))
 	}
 	return plan
 }

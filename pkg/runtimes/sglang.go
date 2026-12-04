@@ -1,7 +1,6 @@
 package runtimes
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -78,47 +77,47 @@ func (SGLang) Params() []*v1.Param {
 		placeholder("by cache size", intParam("max_running_requests", "Max running requests", groupContext, "--max-running-requests", "", "requests", "read back from its log as the route's capacity", 1, 0, 1, false)),
 		placeholder("no limit", intParam("max_queued_requests", "Max queued requests", groupContext, "--max-queued-requests", "", "requests", "", 1, 0, 1, true)),
 		placeholder("by memory fraction", intParam("max_total_tokens", "Cache pool tokens", groupContext, "--max-total-tokens", "", "tokens", "tokens the cache pool holds", 256, 0, 256, true)),
-		placeholder("runtime's own", intParam("max_prefill_tokens", "Max prefill tokens", groupContext, "--max-prefill-tokens", "", "tokens", "tokens one prefill batch holds, at least the context length", 256, 0, 256, true)),
-		placeholder("runtime's own", strParam("schedule_policy", "Schedule policy", groupContext, "--schedule-policy", "", "order requests are served in", []string{"", "lpm", "random", "fcfs", "dfs-weight", "lof", "priority", "routing-key", "hrrn"}, true)),
+		placeholder("Runtime default", intParam("max_prefill_tokens", "Max prefill tokens", groupContext, "--max-prefill-tokens", "", "tokens", "tokens one prefill batch holds, at least the context length", 256, 0, 256, true)),
+		placeholder("Runtime default", strParam("schedule_policy", "Schedule policy", groupContext, "--schedule-policy", "", "order requests are served in", []string{"", "lpm", "random", "fcfs", "dfs-weight", "lof", "priority", "routing-key", "hrrn"}, true)),
 		boolParam("enable_mixed_chunk", "Mixed chunks", groupContext, "--enable-mixed-chunk", "batch decoding with prefill chunks"),
 		boolParam("disable_radix_cache", "Disable prefix cache", groupContext, "--disable-radix-cache", "serve without the radix prefix cache that prefix aware routing counts on"),
 		placeholder("1", intParam("num_continuous_decode_steps", "Decode steps per schedule", groupContext, "--num-continuous-decode-steps", "", "steps", "decode steps run between scheduler passes", 1, 0, 1, true)),
 		{Name: "mem_fraction_static", Label: "Static memory fraction", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0.05, Max: 1, Step: 0.01, Group: groupMemory, Flag: "--mem-fraction-static",
 			Placeholder: "by model and device", Description: "share of device memory for weights and the cache pool"},
 		{Name: "kv_cache_dtype", Label: "KV cache type", Type: v1.ParamType_PARAM_TYPE_STRING, Default: "auto", Choices: sglangCacheDTypes, Group: groupMemory, Flag: "--kv-cache-dtype",
-			Description: "auto keeps the model's type, the fp8 types need CUDA 11.8, mxfp8 the FA4 backend, the fp4 types CUDA 12.8"},
+			Description: "auto uses the model type. FP8 types require CUDA 11.8, mxfp8 requires the FA4 backend, and FP4 types require CUDA 12.8."},
 		placeholder("by backend", intParam("page_size", "Page size", groupMemory, "--page-size", "", "tokens", "tokens in one cache page", 1, 0, 1, true)),
 		{Name: "tp_size", Label: "Tensor parallel", Type: v1.ParamType_PARAM_TYPE_INT, Default: "1", Unit: "devices", Min: 1, Step: 1, Group: groupParallel, Flag: "--tp-size"},
 		placeholder("1", intParam("pp_size", "Pipeline parallel", groupParallel, "--pp-size", "", "stages", "a chain formation sets it per rank", 1, 0, 1, true)),
-		placeholder("1", intParam("dp_size", "Data parallel", groupParallel, "--dp-size", "", "ranks", "ranks each serving its own port as a server of its own on tensor parallel devices of its own", 1, 0, 1, true)),
+		placeholder("1", intParam("dp_size", "Data parallel", groupParallel, "--dp-size", "", "ranks", "Independent server ranks, each with its own port and tensor parallel devices", 1, 0, 1, true)),
 		placeholder("1", intParam("ep_size", "Expert parallel", groupParallel, "--ep-size", "", "devices", "", 1, 0, 1, true)),
 		boolParam("enable_p2p_check", "Check peer access", groupParallel, "--enable-p2p-check", "verify device to device access before enabling it"),
 		placeholder("auto", strParam("dtype", "Weight type", groupModel, "--dtype", "", "type weights and activations run in, auto takes bfloat16 for bfloat16 models and float16 otherwise", []string{"", "auto", "half", "float16", "bfloat16", "float", "float32"}, false)),
-		placeholder("the checkpoint's", strParam("quantization", "Quantization", groupModel, "--quantization", "", "quantization method of the weights, such as awq, gptq, fp8", nil, true)),
+		placeholder("Model default", strParam("quantization", "Quantization", groupModel, "--quantization", "", "quantization method of the weights, such as awq, gptq, fp8", nil, true)),
 		placeholder("auto", strParam("load_format", "Load format", groupModel, "--load-format", "", "weight file format to load", nil, true)),
-		placeholder("runtime's choice", strParam("attention_backend", "Attention backend", groupModel, "--attention-backend", "", "kernel for attention, such as flashinfer, fa3, fa4, triton, trtllm_mha", nil, true)),
-		boolParam("trust_remote_code", "Trust remote code", groupModel, "--trust-remote-code", "run the modeling code a checkpoint ships"),
+		placeholder("Runtime default", strParam("attention_backend", "Attention backend", groupModel, "--attention-backend", "", "kernel for attention, such as flashinfer, fa3, fa4, triton, trtllm_mha", nil, true)),
+		boolParam("trust_remote_code", "Trust remote code", groupModel, "--trust-remote-code", "Run model code included with the checkpoint"),
 		boolParam("is_embedding", "Embedding model", groupModel, "--is-embedding", "serve a causal model as an embedding model"),
 		placeholder("random", intParam("random_seed", "Seed", groupModel, "--random-seed", "", "", "sampling seed", 0, 0, 1, true)),
-		placeholder("runtime's choice", intParam("cuda_graph_max_bs", "CUDA graph batch", groupModel, "--cuda-graph-max-bs", "", "requests", "largest batch captured as a CUDA graph", 1, 0, 1, true)),
+		placeholder("Runtime default", intParam("cuda_graph_max_bs", "CUDA graph batch", groupModel, "--cuda-graph-max-bs", "", "requests", "largest batch captured as a CUDA graph", 1, 0, 1, true)),
 		boolParam("enable_torch_compile", "torch.compile", groupModel, "--enable-torch-compile", "compile the model with torch, slower starts and faster steps"),
 		placeholder("32", intParam("torch_compile_max_bs", "Compiled batch", groupModel, "--torch-compile-max-bs", "", "requests", "largest batch torch compiles", 1, 0, 1, true)),
 		boolParam("enable_lora", "LoRA adapters", groupAdapters, "--enable-lora", "accept LoRA adapters named by requests and loaded at runtime"),
-		fileList(strParam("lora_paths", "Adapters at launch", groupAdapters, "", "", "name=path pairs, comma separated, served from the start and turning LoRA on", nil, true), v1.ParamList_PARAM_LIST_NAMED),
+		fileList(strParam("lora_paths", "Adapters at launch", groupAdapters, "", "", "Comma-separated name=path pairs. Loads adapters at startup and enables LoRA.", nil, true), v1.ParamList_PARAM_LIST_NAMED),
 		placeholder("8", intParam("max_loras_per_batch", "Adapters per batch", groupAdapters, "--max-loras-per-batch", "", "adapters", "distinct adapters one batch runs, base requests counting as one", 1, 0, 1, true)),
 		placeholder("no limit", intParam("max_loaded_loras", "Adapters in host memory", groupAdapters, "--max-loaded-loras", "", "adapters", "adapters held in host memory at once, at least the per batch count", 1, 0, 1, true)),
 		placeholder("from launch adapters", intParam("max_lora_rank", "Max adapter rank", groupAdapters, "--max-lora-rank", "", "", "largest rank an adapter loaded at runtime may have", 1, 0, 8, true)),
 		placeholder("from launch adapters", strParam("lora_target_modules", "Adapter target modules", groupAdapters, "", "", "modules adapters loaded at runtime may target, comma separated or all", nil, true)),
 		boolParam("sleep_on_idle", "Sleep when idle", groupModel, "--sleep-on-idle", "lower CPU use while no request runs"),
-		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--served-model-name", Placeholder: "the launch's name"},
-		placeholder("the model's", strParam("chat_template", "Chat template", groupChat, "--chat-template", "", "a built in template name or a template file", nil, true)),
+		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--served-model-name", Placeholder: "Launch name"},
+		placeholder("Model default", strParam("chat_template", "Chat template", groupChat, "--chat-template", "", "a built in template name or a template file", nil, true)),
 		strParam("default_chat_template_kwargs", "Template arguments", groupChat, "--default-chat-template-kwargs", "", "a JSON object of values the template reads on every request", nil, true),
 		placeholder("reasoning in content", strParam("reasoning_parser", "Reasoning parser", groupChat, "--reasoning-parser", "", "parser that splits reasoning from the answer, auto detects it from the template", nil, true)),
 		placeholder("by model family", strParam("tool_call_parser", "Tool call parser", groupChat, "", "", "parser for tool calls", nil, true)),
 		placeholder("model", strParam("sampling_defaults", "Sampling defaults", groupChat, "--sampling-defaults", "", "where unset sampling values come from", []string{"", "openai", "model"}, true)),
 		placeholder("1", intParam("stream_interval", "Stream interval", groupChat, "--stream-interval", "", "tokens", "tokens between streamed chunks", 1, 0, 1, true)),
 		{Name: "speculative_algorithm", Label: "Draft method", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: sglangSpecAlgorithms, Group: groupSpeculative, Advanced: true, Flag: "--speculative-algorithm",
-			Description: "EAGLE and EAGLE3 take a draft model, NEXTN the model's own MTP heads, STANDALONE a plain draft model, NGRAM needs none"},
+			Description: "EAGLE and EAGLE3 require a draft model. NEXTN uses model MTP heads. STANDALONE uses a standard draft model. NGRAM requires no draft model."},
 		{Name: "speculative_draft_model_path", Label: "Draft model", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupSpeculative, Advanced: true, Flag: "--speculative-draft-model-path", Picks: "checkpoint"},
 		{Name: "speculative_num_steps", Label: "Draft steps", Type: v1.ParamType_PARAM_TYPE_INT, Min: 1, Step: 1, Group: groupSpeculative, Advanced: true, Flag: "--speculative-num-steps", Placeholder: "by algorithm"},
 		{Name: "speculative_eagle_topk", Label: "Draft branches", Type: v1.ParamType_PARAM_TYPE_INT, Min: 1, Step: 1, Group: groupSpeculative, Advanced: true, Flag: "--speculative-eagle-topk", Placeholder: "by algorithm"},
@@ -127,7 +126,7 @@ func (SGLang) Params() []*v1.Param {
 		{Name: "enable_metrics", Label: "Prometheus metrics", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "true", Group: groupDiagnostics, Flag: "--enable-metrics", Advanced: true,
 			Description: "serve the metrics endpoint the router reads queue depth and cache use from"},
 		{Name: "watchdog_timeout", Label: "Watchdog timeout", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 1, Step: 30, Unit: "seconds", Group: groupDiagnostics, Advanced: true, Flag: "--watchdog-timeout",
-			Placeholder: "300", Description: "a forward batch past this long crashes the server, a formation sets its stop grace"},
+			Placeholder: "300", Description: "The server crashes if a forward batch exceeds this timeout. In a formation, the timeout is set to its stop grace period."},
 		boolParam("enable_dynamic_chunking", "Dynamic chunking", groupDiagnostics, "--enable-dynamic-chunking", "size pipeline chunks as they run, a chain formation turns it on"),
 		boolParam("disable_overlap_schedule", "Disable overlap schedule", groupDiagnostics, "--disable-overlap-schedule", "run the scheduler and the workers in turn, a chain formation turns it on"),
 		boolParam("grpc", "gRPC server", groupServing, "", "serve the native SglangService on the port after the HTTP port, beside HTTP"),
@@ -137,7 +136,7 @@ func (SGLang) Params() []*v1.Param {
 func (r SGLang) Launch(in Launch) (*Command, error) {
 	dir := in.Artifacts["weights_dir"]
 	if dir == "" {
-		return nil, fmt.Errorf("%w: the stored group has no directory", ErrParam)
+		dir = in.Model.GetPath()
 	}
 	p := in.Params.Clone()
 	if p.Str("served_model_name") == "" {
@@ -152,10 +151,7 @@ func (r SGLang) Launch(in Launch) (*Command, error) {
 	if p["enable_metrics"] == nil {
 		p["enable_metrics"] = true
 	}
-	paths, err := loraPairs("lora_paths", p.Str("lora_paths"))
-	if err != nil {
-		return nil, err
-	}
+	paths := loraPairs(p.Str("lora_paths"))
 	if len(paths) > 0 {
 		p["enable_lora"] = true
 	}
@@ -183,7 +179,7 @@ func (r SGLang) Launch(in Launch) (*Command, error) {
 	if p.Bool("grpc") {
 		flag := in.InstallRecord.GetFacts()[factGRPCPort]
 		if flag == "" {
-			return nil, fmt.Errorf("%w: grpc serves through the native --grpc-port, which this SGLang install's launch_server help does not list, so upgrade SGLang or turn grpc off", ErrParam)
+			flag = "--grpc-port"
 		}
 		grpc := strconv.Itoa(port + 1)
 		flags = append(flags, flag, grpc)

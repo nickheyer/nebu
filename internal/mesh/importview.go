@@ -136,7 +136,7 @@ func (m *Manager) unpublishedCondition(id string) *v1.Condition {
 	defer m.viewing.Unlock()
 	c, ok := m.unpublished[id]
 	if !ok {
-		c = &v1.Condition{Type: pools.ConditionReady, Status: v1.ConditionStatus_CONDITION_STATUS_FALSE, Reason: ReasonPoolNotPublished, Message: "the pool view holds no pool of this id", LastTransitionTime: timestamppb.Now()}
+		c = &v1.Condition{Type: pools.ConditionReady, Status: v1.ConditionStatus_CONDITION_STATUS_FALSE, Reason: ReasonPoolNotPublished, Message: "pool ID not found in the current view", LastTransitionTime: timestamppb.Now()}
 		m.unpublished[id] = c
 	}
 	return proto.Clone(c).(*v1.Condition)

@@ -1,6 +1,7 @@
-import type { NeoNotification, NeoNotificationQueued, NeoNotificationStackService } from '#lib/neo/floating/notification/index.js';
+import type { NeoNotificationQueued, NeoNotificationStackService } from '#lib/neo/floating/notification/index.js';
 
 let service: NeoNotificationStackService | undefined;
+const active = new Map<string, NeoNotificationQueued>();
 
 export function bindNotifications(s: NeoNotificationStackService): void {
 	service = s;
@@ -8,12 +9,23 @@ export function bindNotifications(s: NeoNotificationStackService): void {
 
 function add(type: 'info' | 'success' | 'warning' | 'error', title: string, content?: string): NeoNotificationQueued {
 	if (!service) throw new Error('notifications are not mounted');
-	return service.add({ type, title, content, duration: type === 'error' ? 10_000 : 5_000, close: true });
-}
-
-export function notify(item: NeoNotification): NeoNotificationQueued {
-	if (!service) throw new Error('notifications are not mounted');
-	return service.add(item);
+	const key = JSON.stringify([type, title, content]);
+	const existing = active.get(key);
+	if (existing) return existing;
+	// Keep repeated failures from building an unbounded notification queue.
+	if (active.size >= 3) {
+		const first = active.entries().next().value;
+		if (first) {
+			active.delete(first[0]);
+			first[1].cancel();
+		}
+	}
+	const item = service.add({ type, title, content, duration: type === 'error' ? 8_000 : 4_000, close: true });
+	active.set(key, item);
+	void item.promise.finally(() => {
+		if (active.get(key) === item) active.delete(key);
+	});
+	return item;
 }
 
 export const toast = {

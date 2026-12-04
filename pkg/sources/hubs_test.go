@@ -195,13 +195,12 @@ func TestHubSendsEveryFilterAndOrder(t *testing.T) {
 		"sort":               "num_parameters",
 		"direction":          "1",
 		"pipeline_tag":       "text-generation",
-		"library":            "gguf",
 		"gated":              "false",
 		"inference":          "warm",
 		"apps":               "ollama,lmstudio",
 		"inference_provider": "groq,cerebras",
 		"num_parameters":     "min:1000000000,max:8000000000",
-		"filter":             "license:mit fr merge deploy:azure region:eu base_model:org/base dataset:squad conversational moe",
+		"filter":             "gguf license:mit fr merge deploy:azure region:eu base_model:org/base dataset:squad conversational moe",
 	} {
 		if v := strings.Join(got[param], " "); v != want {
 			t.Fatalf("%s\nwant %s\n got %s", param, want, v)

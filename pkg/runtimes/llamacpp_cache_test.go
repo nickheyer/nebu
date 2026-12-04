@@ -1,7 +1,6 @@
 package runtimes
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -82,15 +81,11 @@ func TestLlamaCppSequencesSplitTheContext(t *testing.T) {
 	}
 }
 
-// Zero parallel sequences is refused before llama.cpp can exit on it, -1 and counts pass
-func TestLlamaParallelRefusesZero(t *testing.T) {
-	for raw, ok := range map[string]bool{"0": false, "-1": true, "1": true, "8": true} {
-		_, err := Resolve(LlamaCpp{}, map[string]string{"n_parallel": raw})
-		if ok && err != nil {
+// Any count of parallel sequences resolves, zero among them, which is llama.cpp's to answer
+func TestLlamaParallelResolvesAnyCount(t *testing.T) {
+	for _, raw := range []string{"0", "-1", "1", "8"} {
+		if _, err := Resolve(LlamaCpp{}, map[string]string{"n_parallel": raw}); err != nil {
 			t.Errorf("n_parallel %s: %v", raw, err)
-		}
-		if !ok && !errors.Is(err, ErrParam) {
-			t.Errorf("n_parallel %s: err = %v, want ErrParam", raw, err)
 		}
 	}
 }

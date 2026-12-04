@@ -128,23 +128,23 @@ export function windowFacts(traces: Trace[], from: number, end: number, extra: F
 			id: 'ttft',
 			label: 'Time to first token',
 			note: 'median',
-			value: ttfts.length ? ms(median(ttfts)) : '—',
+			value: ttfts.length ? ms(median(ttfts)) : 'N/A',
 			spark: split((l) => median(l.map(ttft).filter(defined))),
 			facts: [
-				{ label: 'p50', value: ttfts.length ? ms(median(ttfts)) : '—' },
-				{ label: 'p95', value: ttfts.length ? ms(percentile(ttfts, 0.95)) : '—' },
-				{ label: 'queue wait p95', value: waits.length ? ms(percentile(waits, 0.95)) : '—' }
+				{ label: 'p50', value: ttfts.length ? ms(median(ttfts)) : 'N/A' },
+				{ label: 'p95', value: ttfts.length ? ms(percentile(ttfts, 0.95)) : 'N/A' },
+				{ label: 'queue wait p95', value: waits.length ? ms(percentile(waits, 0.95)) : 'N/A' }
 			]
 		},
 		{
 			id: 'tpot',
 			label: 'Time per output token',
 			note: 'median',
-			value: tpots.length ? ms(median(tpots)) : '—',
+			value: tpots.length ? ms(median(tpots)) : 'N/A',
 			spark: split((l) => median(l.map(tpot).filter(defined))),
 			facts: [
-				{ label: 'p50', value: tpots.length ? ms(median(tpots)) : '—' },
-				{ label: 'p95', value: tpots.length ? ms(percentile(tpots, 0.95)) : '—' }
+				{ label: 'p50', value: tpots.length ? ms(median(tpots)) : 'N/A' },
+				{ label: 'p95', value: tpots.length ? ms(percentile(tpots, 0.95)) : 'N/A' }
 			]
 		}
 	];

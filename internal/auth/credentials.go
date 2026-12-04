@@ -303,7 +303,7 @@ func (c *Credentials) newRow(ctx context.Context, owner, sourceID, name string, 
 		return db.CredentialRow{}, err
 	}
 	if len(all) >= maxCredentials {
-		return db.CredentialRow{}, fmt.Errorf("%w: %d credentials are kept already, remove one first", ErrProviderCredential, len(all))
+		return db.CredentialRow{}, fmt.Errorf("%w: the limit of %d saved credentials has been reached. Remove one first.", ErrProviderCredential, len(all))
 	}
 	var position uint32
 	for _, r := range all {
@@ -495,7 +495,7 @@ func (c *Credentials) StartSignIn(ctx context.Context, owner, sourceID, name, ag
 		return nil, err
 	}
 	if cat == nil || cat.SignIn.OAuth == nil {
-		return nil, fmt.Errorf("%w: source %s takes no sign-in", ErrProviderCredential, sourceID)
+		return nil, fmt.Errorf("%w: source %s does not support sign-in", ErrProviderCredential, sourceID)
 	}
 	o := cat.SignIn.OAuth
 	p := &pendingSignIn{owner: owner, sourceID: sourceID, name: cmp.Or(strings.TrimSpace(name), sourceName(src, cat)), again: again}
@@ -561,7 +561,7 @@ func (c *Credentials) FinishSignIn(ctx context.Context, owner, id, callback stri
 	}
 	_, cat, err := c.provider(p.sourceID)
 	if err != nil || cat == nil || cat.SignIn.OAuth == nil {
-		return nil, fmt.Errorf("%w: source %s takes no sign-in", ErrProviderCredential, p.sourceID)
+		return nil, fmt.Errorf("%w: source %s does not support sign-in", ErrProviderCredential, p.sourceID)
 	}
 	o := cat.SignIn.OAuth
 	kind := v1.CredentialKind_CREDENTIAL_KIND_SIGN_IN
@@ -580,11 +580,11 @@ func (c *Credentials) FinishSignIn(ctx context.Context, owner, id, callback stri
 		case err != nil:
 			return nil, err
 		case state == "" && o.Config.RedirectURL != "":
-			return nil, fmt.Errorf("%w: that is not the whole address, after approving the browser lands on one beginning %s that fails to load, copy all of it from the address bar", ErrProviderCredential, o.Config.RedirectURL)
+			return nil, fmt.Errorf("%w: incomplete redirect URL. After approval, the browser opens a URL beginning with %s. The page will fail to load. Copy the full URL from the address bar.", ErrProviderCredential, o.Config.RedirectURL)
 		case state != "" && state != p.state:
 			return nil, fmt.Errorf("%w: the address belongs to another sign-in", ErrProviderCredential)
 		case o.Issues && issued == "" && p.client == "":
-			return nil, fmt.Errorf("%w: the address names no client, copy the whole of the address beginning %s from the address bar", ErrProviderCredential, o.Config.RedirectURL)
+			return nil, fmt.Errorf("%w: the redirect URL is missing the client. Copy the full URL beginning with %s from the address bar.", ErrProviderCredential, o.Config.RedirectURL)
 		case p.client != "" && issued != "" && issued != p.client:
 			return nil, fmt.Errorf("%w: the address names another client than the one this sign-in was issued, start the sign-in again", ErrProviderCredential)
 		}
@@ -659,7 +659,7 @@ func (c *Credentials) signedAgain(ctx context.Context, o *sources.OAuth, owner, 
 	idToken, _ := tok.Extra("id_token").(string)
 	if was, is := subjectOf(old.IDToken), subjectOf(idToken); was != "" && is != "" && was != is {
 		c.unwanted(ctx, o, tok, clientID)
-		return nil, fmt.Errorf("%w: that is another account than the one %s is signed in to, approve with the same account or add a new sign-in", ErrProviderCredential, row.Credential.GetName())
+		return nil, fmt.Errorf("%w: account does not match the saved sign-in for %s. Use the same account or add a new credential.", ErrProviderCredential, row.Credential.GetName())
 	}
 	if err := c.keep(&row, tok, row.Secret, clientID); err != nil {
 		return nil, err
@@ -1113,7 +1113,7 @@ func (c *Credentials) refresh(ctx context.Context, o *sources.OAuth, row db.Cred
 		return s, nil
 	}
 	if s.RefreshToken == "" {
-		return s, fmt.Errorf("the sign-in lapsed and holds no refresh token, sign in again")
+		return s, fmt.Errorf("sign-in expired without a refresh token. Sign in again.")
 	}
 	params := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {s.RefreshToken}}
 	for k, v := range o.Token {

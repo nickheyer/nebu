@@ -134,7 +134,7 @@ func runUsersPasswd(ctx context.Context, e *env, args []string) error {
 func tokenCommands() command {
 	return command{name: "tokens", summary: "API tokens of a signed-in account", run: runTokensList, local: true, sub: []command{
 		{name: "list", summary: "list the account's tokens with their scopes", run: runTokensList, local: true},
-		{name: "create", summary: "make a token holding the scopes given", run: runTokensCreate, local: true},
+		{name: "create", summary: "create a token with the specified scopes", run: runTokensCreate, local: true},
 		{name: "remove", summary: "revoke a token", run: runTokensRemove, local: true},
 	}}
 }
@@ -253,9 +253,9 @@ func runTokensRemove(ctx context.Context, e *env, args []string) error {
 }
 
 func credentialCommands() command {
-	return command{name: "credentials", summary: "credentials kept for providers serving models", run: runCredentialsList, local: true, sub: []command{
+	return command{name: "credentials", summary: "saved model provider credentials", run: runCredentialsList, local: true, sub: []command{
 		{name: "list", summary: "list the credentials kept, never their secrets", run: runCredentialsList, local: true},
-		{name: "add", summary: "keep a key for a provider source", run: runCredentialsAdd, local: true},
+		{name: "add", summary: "save an API key for a provider source", run: runCredentialsAdd, local: true},
 		{name: "update", summary: "rename, reorder, or replace the key of a credential", run: runCredentialsUpdate, local: true},
 		{name: "signin", summary: "sign in with a provider and keep its tokens", run: runCredentialsSignIn, local: true},
 		{name: "budgets", summary: "show or set a credential's budgets with its windows", run: runCredentialsBudgets, local: true},
@@ -295,7 +295,7 @@ func runCredentialsList(ctx context.Context, e *env, args []string) error {
 func runCredentialsBudgets(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("credentials budgets")
 	var set, drop multi
-	fs.Var(&set, "budget", "a budget as name=N,unit=U,limit=L,period=P and any of seconds, start, zone, window, reserve, cached, model, repeatable, replacing one of the same name; a rolling period spans 300 to 8640000 seconds, and unit percent-used counts the percent of window used in place of a period")
+	fs.Var(&set, "budget", "budget as name=N,unit=U,limit=L,period=P, with optional seconds, start, zone, window, reserve, cached and model. Repeatable. Replaces a budget with the same name. Rolling periods range from 300 to 8640000 seconds. The percent-used unit uses the reported window usage instead of a period.")
 	fs.Var(&drop, "drop", "the name of a budget to remove, repeatable")
 	signIn := accountFlags(e, fs)
 	positional, err := e.parse(fs, args, 1, 1, "credentials budgets <id> [--budget SPEC]... [--drop NAME]... "+tokenSignIn)
@@ -576,7 +576,7 @@ func runCredentialsRemove(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	if resp.Msg.GetRevocationUnconfirmed() {
-		fmt.Fprintln(e.errw, "the provider has yet to confirm ending the sign-in's session, the daemon keeps asking; disconnect nebu at the provider to end it now")
+		fmt.Fprintln(e.errw, "The provider has not confirmed session revocation. The daemon will retry. Disconnect nebu in your provider account to revoke access now.")
 	}
 	e.text("removed %s\n", positional[0])
 	return nil

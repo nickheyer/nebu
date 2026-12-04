@@ -15,7 +15,6 @@ import (
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/store"
 	"google.golang.org/protobuf/proto"
 )
@@ -39,9 +38,8 @@ func (r runtimeReader) Handoff(runtimeID string) string {
 	return ""
 }
 
-// What a runtime's speech endpoint takes when it serves a model nebu knows only by name: a server joined by its
-// address, or one another member runs. The family is the one the name holds, any when it holds none
-func (r runtimeReader) Speech(runtimeID, model string) *runtimes.SpeechTraits {
+// What a runtime's speech endpoint takes for a model known by name alone, as for a server joined by address.
+func (r runtimeReader) Speech(runtimeID, _ string) *runtimes.SpeechTraits {
 	rt, err := r.reg.Get(runtimeID)
 	if err != nil {
 		return nil
@@ -50,23 +48,20 @@ func (r runtimeReader) Speech(runtimeID, model string) *runtimes.SpeechTraits {
 	if !ok {
 		return nil
 	}
-	family := speech.Named(model)
-	if family == "" {
-		family = speech.Unknown
-	}
-	return server.Speech(nil, &v1.Descriptor{Metadata: map[string]string{speech.KeyFamily: family}})
+	return server.Speech(nil, &v1.Descriptor{Kind: v1.ModelKind_MODEL_KIND_SPEECH})
 }
 
-// The speech family of a model a runtime serves that nebu knows only by name, empty for a runtime that speaks none
-func (r runtimeReader) SpeechFamily(runtimeID, model string) string {
+// What a runtime's transcription endpoint does for a model known by name alone.
+func (r runtimeReader) Transcription(runtimeID, _ string) *runtimes.TranscriptionTraits {
 	rt, err := r.reg.Get(runtimeID)
 	if err != nil {
-		return ""
+		return nil
 	}
-	if _, ok := rt.(runtimes.SpeechServer); !ok {
-		return ""
+	server, ok := rt.(runtimes.TranscriptionServer)
+	if !ok {
+		return nil
 	}
-	return speech.Named(model)
+	return server.Transcription(nil, &v1.Descriptor{})
 }
 
 // Whether a stored model is one a running instance, a slot's relaunch target or a formation still needs

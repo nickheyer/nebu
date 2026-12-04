@@ -18,7 +18,7 @@
 	import { ModelSort, type StoredModel } from '#lib/proto/nebu/v1/store_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 	import { catalog } from '#lib/state/catalog.svelte.js';
-	import { followTask } from '#lib/state/tasks.svelte.js';
+
 	import Collapse from '#lib/ui/Collapse.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Dot from '#lib/ui/Dot.svelte';
@@ -131,20 +131,33 @@
 
 	const title = $derived(swap ? `Swap ${slot?.name ?? ''}`.trim() : planOnly ? 'Plan a formation' : 'Launch');
 	const inMesh = $derived(live.inMesh);
+	// Every kind the model is: speech, transcription, both, or any other one
+	const kinds = $derived<ModelKind[]>((model?.descriptor?.kinds.length ? model.descriptor.kinds : [model?.descriptor?.kind ?? ModelKind.UNSPECIFIED]).filter((k) => k !== ModelKind.UNSPECIFIED));
+	// Whether a runtime serves a kind the model is, or lists itself for the model. A model of no known kind is any runtime's
+	function offered(r: RuntimeStatus): boolean {
+		const rt = r.runtime;
+		if (!rt || !model) return true;
+		return kinds.length === 0 || (model.runtimes & rt.bit) !== 0 || rt.kinds.some((k) => kinds.includes(k));
+	}
+	// Whether a runtime lists itself for the model, by its format and kind
+	function serves(r: RuntimeStatus): boolean {
+		const rt = r.runtime;
+		if (!rt || !model) return true;
+		if (model.formatId && !rt.formats.includes(model.formatId)) return false;
+		if (model.runtimes !== 0) return (model.runtimes & rt.bit) !== 0;
+		return offered(r);
+	}
+	// Every runtime that serves the model's kind is a choice, the ones that list themselves for it first: whether a
+	// runtime loads the model is the runtime's own to say once it is launched. A relay loads nothing here, so it is
+	// a choice for its provider's models alone
 	const compatible = $derived(
-		(runtimes ?? []).filter((r) => {
-			const rt = r.runtime;
-			if (!rt || !r.compatible) return false;
-			if (!model) return true;
-			if (model.formatId && !rt.formats.includes(model.formatId)) return false;
-			const kind = model.descriptor?.kind ?? ModelKind.UNSPECIFIED;
-			if (kind !== ModelKind.UNSPECIFIED && rt.kind !== ModelKind.UNSPECIFIED && rt.kind !== kind) return false;
-			return model.runtimes === 0 || (model.runtimes & rt.bit) !== 0;
-		})
+		(runtimes ?? [])
+			.filter((r) => r.runtime && r.compatible && offered(r) && (!r.runtime.remote || serves(r)))
+			.sort((a, b) => Number(serves(b)) - Number(serves(a)))
 	);
-	// Every install of a runtime that loads the model
+	// Every install of those runtimes
 	const installs = $derived(compatible.flatMap((r) => [...live.installs.values()].filter((i) => i.runtimeId === r.runtime?.id)));
-	// The runtimes that load the model and have an install to run
+	// The runtimes that have an install to run
 	const usable = $derived(compatible.filter((r) => installs.some((i) => i.runtimeId === r.runtime?.id)));
 	const runtime = $derived(usable.find((r) => r.runtime?.id === runtimeId));
 	const runtimeParams = $derived(runtime?.runtime?.params ?? []);
@@ -185,7 +198,7 @@
 		if (runtimes === undefined) return 'Listing runtimes';
 		if (!runtime) return 'No installed runtime runs this model';
 		if (!swap && !planOnly && name.trim() === '') return 'Name the launch';
-		return 'Give the canary a step length';
+		return 'Set the canary step duration';
 	});
 
 	function shapeLine(s: Shape): string {
@@ -197,13 +210,13 @@
 			case Shape.LOCKSTEP:
 				return 'Every layer on every seat';
 			case Shape.RELAY:
-				return 'Prefill and decode apart';
+				return 'Separate prefill and decode';
 			case Shape.REPLICAS:
 				return 'Full copy per seat';
 			case Shape.DRAFT:
 				return 'Draft model on another node';
 			default:
-				return 'Denoiser apart from encoders';
+				return 'Separate denoiser and encoders';
 		}
 	}
 
@@ -291,7 +304,7 @@
 		try {
 			runtimes = (await rpc.runtimes.listRuntimes({})).runtimes;
 		} catch (err) {
-			toast.error('Runtimes failed to list', reason(err));
+			toast.error('Could not load runtimes', reason(err));
 		}
 	});
 
@@ -383,8 +396,8 @@
 
 	async function pullPart(p: Part) {
 		try {
-			const res = await rpc.store.pull({ sourceId: p.sourceId, repo: p.repo, revision: p.revision, group: p.group, alone: true, paths: p.paths, slot: p.paths.length ? p.slot : '' });
-			followTask(res.task, `Pull ${p.name || p.label || p.slot}`);
+			await rpc.store.pull({ sourceId: p.sourceId, repo: p.repo, revision: p.revision, group: p.group, alone: true, paths: p.paths, slot: p.paths.length ? p.slot : '' });
+			toast.success(`Pulling ${p.name || p.label || p.slot}`);
 		} catch (err) {
 			toast.error('Pull failed', reason(err));
 		}
@@ -498,15 +511,15 @@
 					canaryStepPercent: canary ? canaryStep : 0,
 					canaryMaxRegressionPercent: canary ? maxRegression : undefined
 				});
-				followTask(res.task);
+				toast.success(`Swapping ${slot.name}`);
 				leave(res.instance ? `/serve/${encodeURIComponent(res.instance.id)}` : '/serve');
 			} else if (inMesh && span.length && !remote) {
 				const res = await rpc.mesh.runFormation({ run: req });
-				followTask(res.task);
+				toast.success(`Launching ${req.name}`);
 				leave(res.formation ? `/mesh/formations/${encodeURIComponent(res.formation.id)}` : '/mesh/formations');
 			} else {
 				const res = await rpc.instances.run(req);
-				followTask(res.task);
+				toast.success(`Launching ${req.name}`);
 				leave(res.instance ? `/serve/${encodeURIComponent(res.instance.id)}` : '/serve');
 			}
 		} catch (err) {
@@ -556,9 +569,9 @@
 			<span class="secondary">Nothing loads on this host</span>
 		</div>
 		{#if credentialed === false}
-			<p class="warning-text secondary">You keep no credential for {providerName}, so your own requests to this model are refused until you add one in <a href="/profile">Profile</a>.</p>
+			<p class="warning-text secondary">You have no credential for {providerName}. Add one to send requests to this model. Open <a href="/profile">Profile</a>.</p>
 		{:else}
-			<p class="secondary">Each request goes to {providerName} under the credential of whoever sent it.</p>
+			<p class="secondary">Each request goes to {providerName} using the credentials of the user who sent it.</p>
 		{/if}
 	</div>
 {/snippet}
@@ -588,7 +601,7 @@
 
 <Dialog bind:open {title} width={none ? 'narrow' : 'broad'} persistent={!none} confirm={none ? 'Find a model' : planOnly ? undefined : swap ? 'Swap' : 'Launch'} busy={running} needs={none ? '' : missing} footer={failure} onconfirm={none ? () => leave('/discover') : run} onclose={() => leave()}>
 	{#if none}
-		<Empty icon={CubeIcon} text="No models stored" hint="A launch runs a model from the store. Discover finds one and pulls it in." />
+		<Empty icon={CubeIcon} text="No models stored" hint="Download a model from Discover before launching it." />
 	{:else}
 		<Picker bind:value={modelPick} fetch={fetchModels} label="Model" current={model ? modelPhrase(model) : undefined} required />
 		{#if parts.length}
@@ -603,12 +616,12 @@
 			</div>
 		{/if}
 		{#if model && runtimes !== undefined && usable.length === 0}
-			<Empty icon={EngineIcon} text="No runtime installed for this model" action="Install a runtime" href="/runtimes" />
+			<Empty icon={EngineIcon} text="No runtime installed" action="Install a runtime" href="/runtimes" />
 		{:else if model && runtime}
 			<FieldRow>
 				{#if !swap && !planOnly}
 					<FieldRow>
-						{#if slotOptions.length}<Select bind:value={slotId} options={slotOptions} label="Slot" info="The launch fills the slot and the slot keeps its runtime, parameters and arguments" clearable />{/if}
+						{#if slotOptions.length}<Select bind:value={slotId} options={slotOptions} label="Slot" info="This launch assigns the model to the slot and saves its runtime, parameters and arguments." clearable />{/if}
 						{#if !slot}<Text bind:value={name} label="Name" max={64} required />{/if}
 					</FieldRow>
 				{/if}
@@ -623,7 +636,7 @@
 							<ParamsForm params={runtimeParams} bind:values={params} supplied={plan?.params} states={paramStates} />
 							<Text bind:value={args} label="Extra arguments" max={512} mono />
 							{#key paramsTaken}
-								<KeyValues bind:value={() => paramsEnv(params), (env) => setEnv(env)} label="Environment" info="Variables the server runs with" keyLabel="Name" addLabel="Variable" />
+								<KeyValues bind:value={() => paramsEnv(params), (env) => setEnv(env)} label="Environment" info="Server environment variables" keyLabel="Name" addLabel="Variable" />
 							{/key}
 						</Stack>
 					</Collapse>

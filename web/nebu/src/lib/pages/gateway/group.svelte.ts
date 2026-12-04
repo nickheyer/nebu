@@ -32,15 +32,16 @@ export class GatewayGroup {
 		try {
 			this.status = (await rpc.gateway.getGatewayStatus({})).status;
 		} catch (err) {
-			toast.error('Gateway status failed to load', reason(err));
+			toast.error('Could not load gateway status', reason(err));
 		}
 	}
 
-	async #loadImports() {
+	// Quiet while the follower is already reconnecting, which has said so once
+	async #loadImports(quiet = false) {
 		try {
 			this.imports = (await rpc.imports.listPoolImports({})).imports.sort((a, b) => a.id.localeCompare(b.id));
 		} catch (err) {
-			toast.error('Imported pools failed to load', reason(err));
+			if (!quiet) toast.error('Could not update imported pools', reason(err));
 		} finally {
 			this.importsLoaded = true;
 		}
@@ -62,12 +63,12 @@ export class GatewayGroup {
 				}
 			} catch (err) {
 				if (isCancel(err) || signal.aborted) return;
-				if (!warned) toast.error('Imported pools stopped updating', reason(err));
+				if (!warned) toast.error('Could not update imported pools', reason(err));
 				warned = true;
 			}
 			await new Promise((resolve) => setTimeout(resolve, delay));
 			delay = Math.min(delay * 2, 30_000);
-			if (!signal.aborted) await this.#loadImports();
+			if (!signal.aborted) await this.#loadImports(true);
 		}
 	}
 }

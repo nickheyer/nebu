@@ -67,7 +67,7 @@ func (s *searchServer) Name() string            { return s.name }
 func (s *searchServer) Kind() v1.ToolServerKind { return v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH }
 
 func (s *searchServer) Tools() []Tool {
-	return []Tool{{Name: SearchTool, Inner: SearchTool, ReadOnly: true, Schema: searchSchema, Description: "Searches the web and answers with numbered results carrying title, URL, snippet, and date. Search again with another query to find more"}}
+	return []Tool{{Name: SearchTool, Inner: SearchTool, ReadOnly: true, Schema: searchSchema, Description: "Searches the web and returns numbered results with titles, URLs, snippets and dates. Use another query to find more results."}}
 }
 
 // Runs one search under the call's limits, a code naming why it did not happen

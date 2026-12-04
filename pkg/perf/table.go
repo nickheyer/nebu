@@ -271,7 +271,7 @@ func (t *Table) DeleteProfile(ctx context.Context, pattern string) error {
 	}
 	t.mu.Unlock()
 	if at < 0 {
-		return fmt.Errorf("no numbers were set for %q; shipped profiles are not removed, set numbers over them instead", pattern)
+		return fmt.Errorf("no custom performance data exists for %q. Built-in profiles cannot be deleted. Set custom values to override them", pattern)
 	}
 	if _, err := t.store.DeleteDeviceProfile(ctx, stored); err != nil {
 		return err

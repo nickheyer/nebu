@@ -11,7 +11,7 @@
 	import { InstallKind, type Install, type InstallOption, type RuntimeStatus } from '#lib/proto/nebu/v1/runtime_pb.js';
 	import { RuntimeDefaultsSchema, SettingsSchema } from '#lib/proto/nebu/v1/settings_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
-	import { followTask } from '#lib/state/tasks.svelte.js';
+
 	import Conditions from '#lib/ui/Conditions.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
 	import Dot from '#lib/ui/Dot.svelte';
@@ -107,7 +107,7 @@
 	let repo = $state('');
 	// Addresses of unified diffs applied after the recipe's patches
 	let extraPatches = $state<string[]>([]);
-	// Variables every step runs with
+	// Environment variables for every build step
 	let env = $state<Record<string, string>>({});
 	// Runs the steps of the editor in place of the recipe's while switched on
 	let ownSteps = $state(false);
@@ -159,7 +159,7 @@
 		void rpc.build
 			.listRecipes({ runtimeId: id })
 			.then((r) => (recipes = r.recipes))
-			.catch((err) => toast.error('Recipes failed to list', reason(err)));
+			.catch((err) => toast.error('Could not load recipes', reason(err)));
 	});
 
 	$effect(() => {
@@ -261,12 +261,12 @@
 	// What the form still needs before it can run
 	const blocked = $derived.by(() => {
 		const kind = option?.method?.kind;
-		if (kind === InstallKind.ADOPTED && needsPath && adoptPath.trim() === '') return 'Give the path of the binary';
+		if (kind === InstallKind.ADOPTED && needsPath && adoptPath.trim() === '') return 'Enter the binary path';
 		if (kind === InstallKind.BUILT && !variant) return 'Pick a variant';
 		if (kind === InstallKind.BUILT && missing.length > 0) return missingText(missing);
-		if (kind === InstallKind.BUILT && previewing) return "Reading the recipe's steps";
+		if (kind === InstallKind.BUILT && previewing) return "Loading build steps";
 		if (kind === InstallKind.BUILT && ownSteps && steps.length === 0) return 'Add a step';
-		if (kind === InstallKind.BUILT && ownSteps && steps.some((s) => s.line.trim() === '')) return 'Give every step a command';
+		if (kind === InstallKind.BUILT && ownSteps && steps.some((s) => s.line.trim() === '')) return 'Enter a command for every step';
 		return '';
 	});
 
@@ -296,7 +296,7 @@
 		try {
 			const res = await rpc.runtimes.install({ runtimeId: id, method, settings });
 			if (!res.task) throw new Error('the daemon answered without a task');
-			followTask(res.task, `Install ${rt?.name}`);
+			toast.success(`Installing ${rt?.name ?? id}`);
 			ontab('installs');
 		} catch (err) {
 			toast.error('Install failed', reason(err));
@@ -310,7 +310,7 @@
 		try {
 			const res = await rpc.build.build(request());
 			if (!res.task) throw new Error('the daemon answered without a task');
-			followTask(res.task, `Build ${rt?.name}`);
+			toast.success(`Building ${rt?.name ?? id}`);
 			ontab('installs');
 		} catch (err) {
 			toast.error('Build failed', reason(err));
@@ -330,7 +330,7 @@
 			await rpc.runtimes.removeInstall({ id: i.id });
 			toast.success(`Removed ${installLabel(i)}`);
 		} catch (err) {
-			toast.error('Remove refused', reason(err));
+			toast.error('Could not remove', reason(err));
 		}
 	}
 
@@ -339,7 +339,7 @@
 			await rpc.build.removeBuild({ id: b.id });
 			toast.success(`Removed ${b.variant || b.recipeId}`);
 		} catch (err) {
-			toast.error('Remove refused', reason(err));
+			toast.error('Could not remove', reason(err));
 		}
 	}
 
@@ -394,7 +394,7 @@
 					{ label: 'build', value: i.facts.build ?? '', mono: true, href: i.facts.build ? `/runtimes/${encodeURIComponent(id)}/builds` : undefined }
 				]
 			},
-			{ title: 'Beside the binary', rows: facts.filter(file).map(([k, v]) => ({ label: factLabel(k), value: v, mono: true, copy: true })) },
+			{ title: 'Companion files', rows: facts.filter(file).map(([k, v]) => ({ label: factLabel(k), value: v, mono: true, copy: true })) },
 			{ title: 'Detected', rows: rest.map(([k, v]) => ({ label: factLabel(k), value: v, mono: true })) }
 		].filter((g) => g.rows.some((r) => r.value !== ''));
 	}
@@ -424,7 +424,7 @@
 				]
 			},
 			{
-				title: "In place of the recipe's",
+				title: "Recipe overrides",
 				rows: [
 					{ label: 'repository', value: own?.repo ?? '', mono: true, copy: true },
 					{ label: 'outputs', value: (own?.outputs ?? []).join(', '), mono: true },
@@ -462,7 +462,7 @@
 		defaultsError = undefined;
 		try {
 			const base = live.settings ?? (await rpc.settings.getSettings({})).settings;
-			if (!base) throw new Error('the daemon answered without settings');
+			if (!base) throw new Error('The server returned no settings');
 			const settings = clone(SettingsSchema, base);
 			const params = Object.fromEntries(Object.entries(draft).filter(([, v]) => v.trim() !== ''));
 			if (Object.keys(params).length) settings.runtimeDefaults[id] = create(RuntimeDefaultsSchema, { params });
@@ -489,7 +489,7 @@
 	{:else if f.kind === 'repo'}
 		<Text bind:value={repo} label="Repository" placeholder="owner/name or a git URL" unset={recipe?.recipe?.source || undefined} max={256} mono />
 	{:else if f.kind === 'force'}
-		<Switch bind:checked={force} label="Rebuild when already built" />
+		<Switch bind:checked={force} label="Rebuild existing version" />
 	{:else if f.kind === 'var'}
 		{@const v = f.v}
 		{#if v.choices.length}
@@ -551,7 +551,7 @@
 			</FormSection>
 			{#if option?.method?.kind === InstallKind.ADOPTED}
 				<FormSection>
-					<Path bind:value={adoptPath} label="Binary" filter="executables" required={needsPath} unset={needsPath ? undefined : 'the one found on PATH'} />
+					<Path bind:value={adoptPath} label="Binary" filter="executables" required={needsPath} unset={needsPath ? undefined : 'Detected on PATH'} />
 				</FormSection>
 			{:else if option?.method?.kind === InstallKind.PREBUILT}
 				{#if option.fields.length}
@@ -567,18 +567,18 @@
 						</FieldRow>
 					{/each}
 					{#snippet advanced()}
-						<Chips bind:value={extraPatches} label="Extra patches" info="Patches fetched from these addresses and applied after the recipe's own" placeholder="https://" />
-						<KeyValues bind:value={env} label="Environment" info="Variables every step runs with" keyLabel="Name" addLabel="Variable" />
-						<Switch bind:checked={ownSteps} label="Replace the recipe's steps" info="Starts from the steps the recipe runs for these choices" disabled={previewing} onchange={switchSteps} />
+						<Chips bind:value={extraPatches} label="Extra patches" info="Download patches from these URLs and apply them after the recipe patches" placeholder="https://" />
+						<KeyValues bind:value={env} label="Environment" info="Environment variables for every build step" keyLabel="Name" addLabel="Variable" />
+						<Switch bind:checked={ownSteps} label="Customize build steps" info="Start with the recipe steps for the selected options" disabled={previewing} onchange={switchSteps} />
 						{#if previewing}
 							<Skeleton rows={2} kind="bars" />
 						{:else if ownSteps}
 							{@render stepEditor()}
 						{/if}
-						<Chips bind:value={outputs} label="Outputs" info="Paths in the source tree copied out after the steps, such as build/bin/*" unset={preview?.outputs.join(', ') || "the recipe's own"} />
+						<Chips bind:value={outputs} label="Outputs" info="Source paths to copy after the build, such as build/bin/*" unset={preview?.outputs.join(', ') || "Recipe default"} />
 						<FieldRow wide>
-							<Text bind:value={binary} label="Binary" info="The file the install runs, relative to what was copied out" unset={preview?.binary || "the recipe's own"} mono />
-							<Duration bind:value={timeout} smallest="min" max={86_400_000} label="Timeout" emptyZero fallback={recipe?.recipe?.timeoutMs || undefined} unset="the recipe's limit" />
+							<Text bind:value={binary} label="Binary" info="Executable path relative to the copied build output" unset={preview?.binary || "Recipe default"} mono />
+							<Duration bind:value={timeout} smallest="min" max={86_400_000} label="Timeout" emptyZero fallback={recipe?.recipe?.timeoutMs || undefined} unset="Recipe timeout" />
 						</FieldRow>
 					{/snippet}
 				</FormSection>
@@ -624,7 +624,7 @@
 		{:else if !installList.settled}
 			<Skeleton rows={2} primary="12ch" secondary="24ch" facts={0} menu={false} />
 		{:else if installList.error}
-			<Empty text="Installs failed to list" hint={installList.error} action="Retry" onclick={() => installList.refresh()} />
+			<Empty text="Could not load installations" hint={installList.error} action="Retry" onclick={() => installList.refresh()} />
 		{:else if installs.length === 0}
 			{#if !installing}
 				{#if status.installs.length}
@@ -646,8 +646,8 @@
 							{@const flags = installFlags(i)}
 							{@render groups(installGroups(i))}
 							{#if flags.length}
-								<section class="group" aria-label="Flags it takes">
-									<h3 class="label">Flags it takes</h3>
+								<section class="group" aria-label="Supported flags">
+									<h3 class="label">Supported flags</h3>
 									<div class="flags">{#each flags as f (f)}<span class="flag">{f}</span>{/each}</div>
 								</section>
 							{/if}
@@ -670,7 +670,7 @@
 		{#if !buildList.settled}
 			<Skeleton rows={2} primary="16ch" secondary="12ch" facts={1} />
 		{:else if buildList.error}
-			<Empty text="Builds failed to list" hint={buildList.error} action="Retry" onclick={() => buildList.refresh()} />
+			<Empty text="Could not load builds" hint={buildList.error} action="Retry" onclick={() => buildList.refresh()} />
 		{:else if builds.length === 0}
 			{#if buildMethod}
 				<Empty icon={HammerIcon} text="No builds" hint="A build compiles the runtime from source for this host" />

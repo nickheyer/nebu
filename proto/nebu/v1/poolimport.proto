@@ -17,14 +17,14 @@ message ExportingSource {
 
 // One controller's bookkeeping on an import
 message ImportController {
-  // Domain slash path naming the controller
+  // Controller identifier, as domain/path.
   string name = 1;
   repeated ExportingSource exporting_sources = 2;
   repeated nebu.v1.ParentStatus parents = 3;
   repeated nebu.v1.Condition conditions = 4;
 }
 
-// What an import observes, there is no user authored spec
+// Observed import status. Imports have no user-defined spec.
 message PoolImportStatus {
   repeated ImportController controllers = 1;
   // The endpoints the import currently routes to, each the remote gateway or a remote endpoint
@@ -33,9 +33,10 @@ message PoolImportStatus {
   string routing_mode = 3;
 }
 
-// What the importing node configured for the import
+// Import configuration set by the importing node.
 message PoolImportSpec {
-  // endpoint, routing straight to exported endpoints the exporter's scheduler picks, or parent, through the exporter's gateway
+  // Routing mode: endpoint connects directly to endpoints selected by the exporter's scheduler. parent routes
+  // through the exporter's gateway.
   string routing_mode = 1 [(buf.validate.field).string = {in: ["endpoint", "parent"]}];
 }
 

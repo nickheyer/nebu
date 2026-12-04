@@ -457,7 +457,7 @@ func TestRefusals(t *testing.T) {
 		{"reasoning effort", chat(`,"reasoning_effort":"low"`), true, false, Call{}, "reasoning_effort"},
 		{"hide reasoning", chat(`,"include_reasoning":false`), true, false, Call{}, "include_reasoning"},
 		{"documents", chat(`,"documents":[{"text":"d"}]`), true, false, Call{}, "documents"},
-		{"chat template", chat(`,"chat_template":"{{x}}"`), true, false, Call{}, "chat_template is refused"},
+		{"chat template", chat(`,"chat_template":"{{x}}"`), true, false, Call{}, "chat_template cannot be overridden"},
 		{"chat echo", chat(`,"echo":true`), true, false, Call{}, "echo is refused"},
 		{"negative logprobs", `{"prompt":"p","logprobs":-1}`, false, false, Call{}, "logprobs must be"},
 		{"unknown tool type", chat(`,"tools":[{"type":"retrieval","function":{"name":"x"}}]`), true, false, Call{}, "tool type"},

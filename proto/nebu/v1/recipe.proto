@@ -46,30 +46,31 @@ message Var {
   string label = 5;
 }
 
-// One source patch, a recipe's applied before its steps or a build's own applied after the recipe's
+// Source patch. Recipe patches run before build steps. Custom build patches run after recipe patches.
 message Patch {
   string id = 1;
   string description = 2;
   // Where the unified diff is fetched from
   string url = 3;
-  // The unified diff itself, in place of a URL, which a recipe's own patch leaves out of its description
+  // Inline unified diff, used instead of a URL. Recipe patch descriptions omit the diff content.
   string content = 4;
-  // Leading path components stripped from the diff's paths, one when zero
+  // Path components to strip from diff paths. Zero defaults to one.
   uint32 strip = 5;
 }
 
-// One command a build runs in its sandbox. Every word, the script and every environment value is a template over the
-// build: {{.Src}}, {{.Out}} and {{.Root}} are the source tree, the output directory and the build's own directory,
-// {{.Jobs}} the parallel jobs, {{.Ref}}, {{.Commit}} and {{.Variant}} what is built, and {{.Vars.name}} a variable
+// Build command executed in its sandbox. Command arguments, scripts, and environment values support templates.
+// {{.Src}} is the source directory, {{.Out}} is the output directory, and {{.Root}} is the build directory.
+// {{.Jobs}} is the parallel job count. {{.Ref}}, {{.Commit}}, and {{.Variant}} identify the build target.
+// {{.Vars.name}} reads a recipe variable.
 message BuildStep {
   string name = 1;
-  // The words of the command, run without a shell, a word whose template renders empty left out
+  // Command and arguments, executed without a shell. Arguments whose templates render empty are omitted.
   repeated string command = 2;
   // A script sh runs, in place of a command
   string script = 3;
-  // Environment variables the step sets over the build's
+  // Step environment variables, overriding build-level values.
   map<string, string> env = 4;
-  // Working directory relative to the source tree, the tree itself when empty
+  // Working directory relative to the source tree. Empty uses the source tree root.
   string dir = 5;
 }
 
@@ -113,7 +114,7 @@ message Build {
   repeated string patches = 17;
   google.protobuf.Timestamp created_at = 18;
   google.protobuf.Timestamp finished_at = 19;
-  // The request the build was made from, with everything it set in place of the recipe's
+  // Original build request, including recipe overrides.
   BuildRequest request = 20;
 }
 
@@ -158,32 +159,34 @@ message BuildRequest {
   string ref = 8;
   // Recipe patches the build leaves out, by id
   repeated string skip_patches = 9;
-  // A git repository cloned at the ref in place of the recipe's source, a URL or a GitHub owner/name
+  // Repository to clone at ref, overriding the recipe's source. Accepts a URL or GitHub owner/name.
   string repo = 10;
   // Steps run in order in place of the recipe's
   repeated BuildStep steps = 11;
-  // Environment variables every step runs with, each value a template as a step's are
+  // Environment variables for all steps. Values support the same templates as step settings.
   map<string, string> env = 12;
-  // Paths under the source tree copied into the output directory after the steps, globs allowed, in place of the recipe's
+  // Source paths to copy into the output directory after the build. Supports globs and overrides the recipe's
+  // output paths.
   repeated string outputs = 13;
   // The installed binary relative to the output directory, in place of the recipe's
   string binary = 14;
   // Unified diffs applied to the source after the recipe's patches, each by its URL or its content
   repeated Patch patches = 15;
-  // Longest the build may run, the recipe's own limit when zero
+  // Maximum build duration. Zero uses the recipe's limit.
   uint32 timeout_ms = 16;
 }
 
-// Asks what a build request would run, building nothing
+// Previews build commands without running them.
 message PreviewBuildRequest {
   BuildRequest build = 1 [(buf.validate.field).required = true];
 }
 
 // What a build request resolves to
 message PreviewBuildResponse {
-  // The build as it would be recorded, or the one already made when this exact build exists
+  // Planned build record, or the existing record if this exact build already exists.
   Build build = 1;
-  // The steps in order, the recipe's for the chosen variant and variables unless the request gave its own, in the form a request sends back
+  // Ordered build steps, formatted for reuse in a request. Uses the recipe's steps for the selected variant and
+  // variables unless the request supplies replacements.
   repeated BuildStep steps = 2;
   // Paths under the source tree copied into the output directory after the steps
   repeated string outputs = 3;
@@ -200,7 +203,8 @@ message BuildResponse {
   Task task = 2;
 }
 
-// Lists builds, optionally for one runtime, the ones whose recipe, variant, ref, commit, or error holds every word of the query
+// Lists builds, optionally for one runtime, matching every query word in the recipe, variant, ref, commit, or
+// error.
 message ListBuildsRequest {
   string runtime_id = 1;
   string query = 2 [(buf.validate.field).string.max_len = 256];

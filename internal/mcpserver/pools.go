@@ -13,14 +13,14 @@ import (
 )
 
 type routeTargetIn struct {
-	PoolID string `json:"pool_id" jsonschema:"the pool the share of requests goes to"`
+	PoolID string `json:"pool_id" jsonschema:"Destination pool ID"`
 	Model  string `json:"model,omitempty" jsonschema:"the model name written into each request, the pool's model when empty"`
 	Weight uint32 `json:"weight" jsonschema:"the target's share of the rule's traffic relative to the others, at least 1"`
-	When   string `json:"when,omitempty" jsonschema:"a CEL condition over now, ready and free that must hold for the target to be drawn, always when empty"`
+	When   string `json:"when,omitempty" jsonschema:"CEL condition using now, ready and free. The target is eligible when true. Omit for no condition."`
 }
 
 type routeRuleIn struct {
-	Match   string          `json:"match,omitempty" jsonschema:"the exact client model name the rule takes, every request when empty"`
+	Match   string          `json:"match,omitempty" jsonschema:"Exact requested model name to match. Omit to match all requests."`
 	Targets []routeTargetIn `json:"targets" jsonschema:"weighted pools the rule splits its requests over"`
 }
 
@@ -53,20 +53,20 @@ type putPoolIn struct {
 	ID              string             `json:"id" jsonschema:"the pool id routes target"`
 	Model           string             `json:"model" jsonschema:"the base model every endpoint serves"`
 	RuntimeID       string             `json:"runtime_id,omitempty"`
-	Selector        map[string]string  `json:"selector,omitempty" jsonschema:"labels an endpoint carries to join"`
+	Selector        map[string]string  `json:"selector,omitempty" jsonschema:"Required labels for endpoints to join the pool"`
 	TargetPorts     []uint32           `json:"target_ports" jsonschema:"ports of each process requests go to, one endpoint per port"`
 	AppProtocol     string             `json:"app_protocol,omitempty" jsonschema:"http, h2c, or grpc, http when empty"`
 	FailureMode     string             `json:"failure_mode,omitempty" jsonschema:"fail-close or fail-open when the scheduler errors, fail-close when empty"`
 	SchedulerConfig string             `json:"scheduler_config,omitempty" jsonschema:"the scheduler configuration by name, the default when empty"`
 	StaticEndpoints []staticEndpointIn `json:"static_endpoints,omitempty"`
 	Export          *bool              `json:"export,omitempty" jsonschema:"whether every mesh member imports the pool, unset keeping the default"`
-	Concurrency     uint32             `json:"concurrency,omitempty" jsonschema:"requests one endpoint runs at once when its runtime reports no capacity"`
-	Modalities      []string           `json:"modalities,omitempty" jsonschema:"what servers nebu does not launch take in and give back: text, image, audio, video, embedding, rerank, speech, or transcription. A server that only speaks is speech alone"`
+	Concurrency     uint32             `json:"concurrency,omitempty" jsonschema:"Concurrent request limit per endpoint when the runtime does not report capacity"`
+	Modalities      []string           `json:"modalities,omitempty" jsonschema:"Input and output modalities for external servers: text, image, audio, video, embedding, rerank, speech or transcription. Use only speech for a server that generates speech without other capabilities."`
 }
 
 type putObjectiveIn struct {
 	Name     string `json:"name"`
-	Priority int32  `json:"priority,omitempty" jsonschema:"band from -1000 to 1000, higher shed later, zero the default band"`
+	Priority int32  `json:"priority,omitempty" jsonschema:"Priority from -1000 to 1000. Higher priorities are rejected last under load. Default: 0."`
 	TtftMs   uint32 `json:"ttft_ms,omitempty" jsonschema:"time to first token the request is routed to meet"`
 	TpotMs   uint32 `json:"tpot_ms,omitempty" jsonschema:"time per output token the request is routed to meet"`
 }
@@ -74,7 +74,7 @@ type putObjectiveIn struct {
 type putSchedulerConfigIn struct {
 	Name         string `json:"name"`
 	YAML         string `json:"yaml" jsonschema:"the plugins, profiles and profile handler in YAML"`
-	ValidateOnly bool   `json:"validate_only,omitempty" jsonschema:"whether to load the YAML and answer its outcome without storing it"`
+	ValidateOnly bool   `json:"validate_only,omitempty" jsonschema:"Validate the YAML without saving it"`
 }
 
 // A Connect request for an in process call carrying the MCP caller's headers, so trace scoping sees who asks
@@ -202,7 +202,7 @@ func poolSpec(in putPoolIn) (*v1.PoolSpec, error) {
 // Adds the tools reading and changing pools, objectives, scheduler configurations and pool imports
 func (n *nebu) addPoolTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 	destructive := &mcp.ToolAnnotations{DestructiveHint: ptr(true)}
-	mcp.AddTool(s, &mcp.Tool{Name: "list_pools", Description: "Lists pools, the groups of endpoints routes send to, with their endpoints, scraped load, readiness and conditions", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_pools", Description: "Lists endpoint pools with their endpoints, measured load, readiness and conditions", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.gateway.ListPools(ctx, connect.NewRequest(&v1.ListPoolsRequest{}))
 		return n.as(false)(msgOf(r, err))
 	})
@@ -210,7 +210,7 @@ func (n *nebu) addPoolTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		r, err := n.gateway.GetPool(ctx, connect.NewRequest(&v1.GetPoolRequest{Id: in.ID}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "put_pool", Description: "Creates or replaces a pool of servers nebu does not manage, or overrides the spec of a pool its instances publish"}, func(ctx context.Context, _ *mcp.CallToolRequest, in putPoolIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "put_pool", Description: "Creates or replaces a pool of external servers, or overrides the configuration of a pool published by nebu instances"}, func(ctx context.Context, _ *mcp.CallToolRequest, in putPoolIn) (*mcp.CallToolResult, any, error) {
 		spec, err := poolSpec(in)
 		if err != nil {
 			return nil, nil, err
@@ -222,7 +222,7 @@ func (n *nebu) addPoolTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		r, err := n.gateway.PutPool(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "delete_pool", Description: "Removes a pool a user authored", Annotations: destructive}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "delete_pool", Description: "Removes a user-created pool", Annotations: destructive}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.gateway.DeletePool(ctx, connect.NewRequest(&v1.DeletePoolRequest{Id: in.ID}))
 		return n.as(false)(msgOf(r, err))
 	})
@@ -242,7 +242,7 @@ func (n *nebu) addPoolTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		r, err := n.gateway.PutObjective(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "delete_objective", Description: "Removes an objective no route names", Annotations: destructive}, func(ctx context.Context, _ *mcp.CallToolRequest, in nameIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "delete_objective", Description: "Removes an objective that no route uses", Annotations: destructive}, func(ctx context.Context, _ *mcp.CallToolRequest, in nameIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.gateway.DeleteObjective(ctx, connect.NewRequest(&v1.DeleteObjectiveRequest{Name: in.Name}))
 		return n.as(false)(msgOf(r, err))
 	})
@@ -250,7 +250,7 @@ func (n *nebu) addPoolTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		r, err := n.gateway.ListSchedulerConfigs(ctx, connect.NewRequest(&v1.ListSchedulerConfigsRequest{}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "put_scheduler_config", Description: "Creates or replaces a scheduler configuration pools reference by name, or with validate_only loads it and answers whether it is accepted"}, func(ctx context.Context, _ *mcp.CallToolRequest, in putSchedulerConfigIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "put_scheduler_config", Description: "Creates or replaces a named scheduler configuration for pools. Set validate_only to check the configuration without saving it."}, func(ctx context.Context, _ *mcp.CallToolRequest, in putSchedulerConfigIn) (*mcp.CallToolResult, any, error) {
 		req, err := checked(&v1.PutSchedulerConfigRequest{Config: &v1.SchedulerConfig{Name: in.Name, Spec: &v1.SchedulerConfigSpec{Yaml: in.YAML}}, ValidateOnly: in.ValidateOnly})
 		if err != nil {
 			return nil, nil, err
@@ -258,7 +258,7 @@ func (n *nebu) addPoolTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		r, err := n.gateway.PutSchedulerConfig(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "delete_scheduler_config", Description: "Removes a scheduler configuration that is not built in and no pool runs", Annotations: destructive}, func(ctx context.Context, _ *mcp.CallToolRequest, in nameIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "delete_scheduler_config", Description: "Removes a custom scheduler configuration that no pool uses", Annotations: destructive}, func(ctx context.Context, _ *mcp.CallToolRequest, in nameIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.gateway.DeleteSchedulerConfig(ctx, connect.NewRequest(&v1.DeleteSchedulerConfigRequest{Name: in.Name}))
 		return n.as(false)(msgOf(r, err))
 	})

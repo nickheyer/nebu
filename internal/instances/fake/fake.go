@@ -320,11 +320,7 @@ func (Runtime) Sleeper(endpoint string, params map[string]string) runtimes.Sleep
 // The context the params name on the host, with the modalities vLLM's runner, conversion and tasks give
 func (Runtime) Inventory(in runtimes.Launch, params map[string]string) (*v1.RuntimeInventory, error) {
 	n, _ := strconv.ParseUint(params["n_ctx"], 10, 32)
-	modalities, err := runtimes.VLLMModalities(in.Descriptor, params)
-	if err != nil {
-		return nil, err
-	}
-	return &v1.RuntimeInventory{ContextLength: uint32(n), Quantization: in.Descriptor.GetPrecision().GetLabel(), Accelerator: "cpu", Modalities: modalities, ThroughputClass: runtimes.ThroughputHost}, nil
+	return &v1.RuntimeInventory{ContextLength: uint32(n), Quantization: in.Descriptor.GetPrecision().GetLabel(), Accelerator: "cpu", Modalities: runtimes.VLLMModalities(in.Descriptor, params), ThroughputClass: runtimes.ThroughputHost}, nil
 }
 
 // Architecture kinds the fake model resolves to as vLLM resolves a registry pooling model and a sequence classifier
@@ -746,8 +742,13 @@ func (l *Launcher) Launch(ctx context.Context, spec launch.Spec) (launch.Handle,
 	if err != nil {
 		return nil, err
 	}
-	shellArgs := append([]string{"-c", "sleep 100000; exit 0", spec.Command}, spec.Args...)
+	// The shell waits on a pipe this process holds: it has no child to be left behind by a kill, and it ends when this process does
+	shellArgs := append([]string{"-c", "read hold; exit 0", spec.Command}, spec.Args...)
 	cmd := exec.Command("sh", shellArgs...)
+	if _, err := cmd.StdinPipe(); err != nil {
+		file.Close()
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
 		file.Close()
 		return nil, err

@@ -30,26 +30,26 @@ const (
 
 type listInstancesIn struct {
 	RunningOnly bool `json:"running_only,omitempty" jsonschema:"leave out instances that have ended"`
-	All         bool `json:"all,omitempty" jsonschema:"answer every ended instance as a whole record, in place of the newest few by how they ended"`
+	All         bool `json:"all,omitempty" jsonschema:"Return full records for all ended instances instead of summaries of recent outcomes"`
 	fullIn
 }
 
 type getInstanceIn struct {
 	ID   string `json:"id" jsonschema:"instance id or name"`
-	Logs uint32 `json:"logs,omitempty" jsonschema:"lines from the end of its log to answer with it"`
+	Logs uint32 `json:"logs,omitempty" jsonschema:"Number of log tail lines to include"`
 	fullIn
 }
 
 type instanceLogsIn struct {
 	ID    string `json:"id" jsonschema:"instance id or name"`
 	Tail  uint32 `json:"tail,omitempty" jsonschema:"lines from the end of the log (default 200)"`
-	Match string `json:"match,omitempty" jsonschema:"keep the lines holding this text, whatever its case, read from the whole log"`
+	Match string `json:"match,omitempty" jsonschema:"Filter the entire log for this text, ignoring case"`
 }
 
 type instanceGetIn struct {
 	ID       string `json:"id" jsonschema:"instance id or name"`
 	Path     string `json:"path" jsonschema:"path and query on the instance's own server, such as /props, /slots, /metrics, or /v1/models"`
-	MaxBytes uint32 `json:"max_bytes,omitempty" jsonschema:"most of the answer kept, the middle left out of anything longer (default 16000)"`
+	MaxBytes uint32 `json:"max_bytes,omitempty" jsonschema:"Maximum response bytes. Longer responses have their middle section omitted (default 16000)."`
 }
 
 type instanceRequestIn struct {
@@ -62,8 +62,8 @@ type instanceRequestIn struct {
 
 type listParamsIn struct {
 	RuntimeID string   `json:"runtime_id" jsonschema:"runtime, such as llamacpp"`
-	Search    string   `json:"search,omitempty" jsonschema:"keep the params whose name, flag, or description holds this text"`
-	Names     []string `json:"names,omitempty" jsonschema:"answer these params whole, each with its choices, bounds, and rule"`
+	Search    string   `json:"search,omitempty" jsonschema:"Filter parameters by name, flag or description"`
+	Names     []string `json:"names,omitempty" jsonschema:"Return full details for these parameters, including choices, bounds and rules"`
 }
 
 type chatIn struct {
@@ -73,12 +73,12 @@ type chatIn struct {
 	MaxTokens int            `json:"max_tokens,omitempty"`
 	Messages  []any          `json:"messages,omitempty" jsonschema:"the whole messages array of an OpenAI chat request, in place of prompt and system"`
 	Body      map[string]any `json:"body,omitempty" jsonschema:"any other field of the chat completions request, such as temperature, tools, or response_format, sent as given"`
-	PadTokens int            `json:"pad_tokens,omitempty" jsonschema:"about this many tokens of filler put before the prompt, different every call so no cache answers for it, to time how fast a long prompt is read"`
+	PadTokens int            `json:"pad_tokens,omitempty" jsonschema:"Approximate filler tokens to prepend for measuring long-prompt throughput. Filler changes per call to prevent cache reuse."`
 }
 
 // Adds the tools reading one instance, its log, its launch params, and its own server
 func (n *nebu) addInstanceTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
-	mcp.AddTool(s, &mcp.Tool{Name: "list_instances", Description: "Lists model instances: every one still wanted with its command, params, state, error, plan, and measured memory, then the newest ended ones by what they ran and how they ended", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in listInstancesIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_instances", Description: "Lists instances still marked as wanted, with commands, parameters, states, errors, plans and measured memory. Also summarizes recent ended instances by model and outcome.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in listInstancesIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.instance.ListInstances(ctx, connect.NewRequest(&v1.ListInstancesRequest{RunningOnly: in.RunningOnly}))
 		if err != nil {
 			return nil, nil, unwrap(err)
@@ -96,7 +96,7 @@ func (n *nebu) addInstanceTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		}
 		return parts("instances", list, "ended_left_out", left), nil, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "get_instance", Description: "Reads one instance by id or name: its command, params, state, error, what triage read of a failure, its plan, and the memory it measured, with the end of its log when logs is set", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in getInstanceIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "get_instance", Description: "Returns an instance by ID or name, including its command, parameters, state, error, failure diagnosis, plan and measured memory. Set logs to include the log tail.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in getInstanceIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.instance.GetInstance(ctx, connect.NewRequest(&v1.GetInstanceRequest{Id: in.ID}))
 		if err != nil {
 			return nil, nil, unwrap(err)
@@ -114,18 +114,18 @@ func (n *nebu) addInstanceTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		}
 		return parts("instance", rec, "logs", lines), nil, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "instance_logs", Description: "Gets the end of an instance's log, or the lines of it holding a text. A launch that failed and was tried again keeps the end of each failed try before the latest", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceLogsIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "instance_logs", Description: "Returns the end of an instance log or lines matching text. After launch retries, includes the tail of each failed attempt before the latest log.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceLogsIn) (*mcp.CallToolResult, any, error) {
 		lines, err := n.logLines(ctx, in.ID, cmp.Or(int(in.Tail), tailDefault), in.Match)
 		if err != nil {
 			return nil, nil, err
 		}
 		return text(&v1.LogsResponse{Lines: lines}), nil, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_params", Description: "Lists a runtime's launch params: each name, the flag it sets, its default, and what it does. These are the names params takes. A flag the list lacks still goes in args as the server takes it", Annotations: ro}, n.listParams)
-	mcp.AddTool(s, &mcp.Tool{Name: "instance_get", Description: "Reads a path of a running instance's own server, past the gateway, such as llama.cpp's /props for the settings in effect, /slots for each sequence's state, and /metrics", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceGetIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_params", Description: "Lists runtime launch parameters with names, flags, defaults and descriptions. Use these names in params. Pass unlisted server flags through args.", Annotations: ro}, n.listParams)
+	mcp.AddTool(s, &mcp.Tool{Name: "instance_get", Description: "Reads directly from a running instance, bypassing the gateway. For llama.cpp, use /props for active settings, /slots for sequence states or /metrics.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceGetIn) (*mcp.CallToolResult, any, error) {
 		return n.instanceRequest(ctx, instanceRequestIn{instanceGetIn: in, Method: http.MethodGet})
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "instance_request", Description: "Sends any request to a running instance's own server, past the gateway, and answers its status and body"}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceRequestIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "instance_request", Description: "Sends an HTTP request directly to a running instance, bypassing the gateway. Returns the response status and body."}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceRequestIn) (*mcp.CallToolResult, any, error) {
 		return n.instanceRequest(ctx, in)
 	})
 }

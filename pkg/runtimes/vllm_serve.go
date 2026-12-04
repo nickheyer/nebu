@@ -2,7 +2,6 @@ package runtimes
 
 import (
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"slices"
 	"strconv"
@@ -123,9 +122,7 @@ func (VLLM) Inventory(in Launch, params map[string]string) (*v1.RuntimeInventory
 	if gb, err := strconv.ParseFloat(strings.TrimSpace(params["cpu_offload_gb"]), 64); err == nil && gb > 0 && inv.ThroughputClass == ThroughputDevice {
 		inv.ThroughputClass = ThroughputOffload
 	}
-	if inv.Modalities, err = VLLMModalities(in.Descriptor, params); err != nil {
-		return nil, err
-	}
+	inv.Modalities = VLLMModalities(in.Descriptor, params)
 	return inv, nil
 }
 
@@ -141,7 +138,7 @@ const (
 var (
 	vllmResolvedRunner  = regexp.MustCompile("Resolved `--runner auto` to `--runner (\\w+)`")
 	vllmResolvedConvert = regexp.MustCompile("Resolved `--convert auto` to `--convert (\\w+)`")
-	vllmTasksLine       = regexp.MustCompile(`Supported tasks: \((.*)\)`)
+	vllmTasksLine       = regexp.MustCompile(`Supported tasks: [({](.*)[)}]`)
 	vllmTaskName        = regexp.MustCompile(`'([\w&]+)'`)
 )
 
@@ -187,33 +184,30 @@ func vllmTasks(lines []string) (string, bool) {
 }
 
 // The modalities a vLLM launch serves, from the tasks its server named, else from its runner and conversion
-func VLLMModalities(d *v1.Descriptor, params map[string]string) ([]string, error) {
-	off, err := vllmModalitiesOff(params["limit_mm_per_prompt"])
-	if err != nil {
-		return nil, err
-	}
+func VLLMModalities(d *v1.Descriptor, params map[string]string) []string {
+	off := vllmModalitiesOff(params["limit_mm_per_prompt"])
 	generating := slices.DeleteFunc(encoderModalities(d), func(m string) bool { return off[m] })
 	if tasks := strings.TrimSpace(params[VLLMSupportedTasks]); tasks != "" {
 		list := strings.Split(tasks, ",")
 		switch {
 		case slices.ContainsFunc(list, func(t string) bool { return t == "generate" || t == "transcription" || t == "realtime" }):
-			return generating, nil
+			return generating
 		case slices.Contains(list, "embed"):
-			return []string{ModalityEmbedding}, nil
+			return []string{ModalityEmbedding}
 		case slices.Contains(list, "classify"):
-			return []string{ModalityClassify}, nil
+			return []string{ModalityClassify}
 		}
-		return []string{ModalityPooling}, nil
+		return []string{ModalityPooling}
 	}
 	switch convert, runner := strings.TrimSpace(params[vllmConvert]), strings.TrimSpace(params[vllmRunner]); {
 	case convert == "embed":
-		return []string{ModalityEmbedding}, nil
+		return []string{ModalityEmbedding}
 	case convert == "classify":
-		return []string{ModalityClassify}, nil
+		return []string{ModalityClassify}
 	case runner == "pooling":
-		return []string{ModalityPooling}, nil
+		return []string{ModalityPooling}
 	}
-	return generating, nil
+	return generating
 }
 
 func (VLLM) Audio(params map[string]string, _ *v1.RuntimeInventory) ([]string, bool) {
@@ -228,15 +222,22 @@ func (VLLM) Audio(params map[string]string, _ *v1.RuntimeInventory) ([]string, b
 	return []string{CapabilityTranscription}, chats
 }
 
-// Modalities a media limit sets to zero items, by count alone or by a count field
-func vllmModalitiesOff(limit string) (map[string]bool, error) {
-	off := map[string]bool{}
-	if strings.TrimSpace(limit) == "" {
-		return off, nil
+// What the server's transcription endpoint does, by the code of vLLM 0.34.0: it answers text, json and verbose_json
+// and no subtitles, streams the words of a plain answer, and times segments for a model that can
+func (r VLLM) Transcription(params map[string]string, _ *v1.Descriptor) *TranscriptionTraits {
+	if audio, _ := r.Audio(params, nil); !slices.Contains(audio, CapabilityTranscription) {
+		return nil
 	}
+	return &TranscriptionTraits{Streams: true, Timestamps: true, Formats: []string{"json", "text", "verbose_json"}}
+}
+
+// Modalities a media limit sets to zero items, by count alone or by a count field. A limit that does not read
+// turns none off
+func vllmModalitiesOff(limit string) map[string]bool {
+	off := map[string]bool{}
 	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(limit), &raw); err != nil {
-		return nil, fmt.Errorf("%w: limit_mm_per_prompt is not a JSON object: %v", ErrParam, err)
+	if json.Unmarshal([]byte(limit), &raw) != nil {
+		return off
 	}
 	for name, value := range raw {
 		var count int
@@ -247,12 +248,11 @@ func vllmModalitiesOff(limit string) (map[string]bool, error) {
 		var item struct {
 			Count *int `json:"count"`
 		}
-		if err := json.Unmarshal(value, &item); err != nil {
-			return nil, fmt.Errorf("%w: limit_mm_per_prompt %s is neither a count nor an object: %v", ErrParam, name, err)
+		if json.Unmarshal(value, &item) == nil {
+			off[name] = item.Count != nil && *item.Count == 0
 		}
-		off[name] = item.Count != nil && *item.Count == 0
 	}
-	return off, nil
+	return off
 }
 
 func (VLLM) PortRule() triage.Rule { return pythonPortRule("vLLM") }

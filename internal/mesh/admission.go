@@ -244,7 +244,7 @@ func (m *Manager) probeIdentity(ctx context.Context, address string) (identitySe
 // The admission client to a node and its identity fingerprint, the identity learned on first contact when not known
 func (m *Manager) reach(ctx context.Context, address, nodeID, fingerprint string) (nebuv1connect.MeshPeerServiceClient, string, error) {
 	if address == "" {
-		return nil, "", fmt.Errorf("%w: the node has no address to reach it at, it listens on loopback alone", ErrMesh)
+		return nil, "", fmt.Errorf("%w: the node listens only on loopback and cannot be reached from other nodes", ErrMesh)
 	}
 	if fingerprint == "" {
 		seen, err := m.probeIdentity(ctx, address)
@@ -672,7 +672,7 @@ func (m *Manager) Admit(ctx context.Context, ref string) (*v1.Admission, error) 
 		return proto.Clone(a).(*v1.Admission), nil
 	}
 	if !a.GetAsked() {
-		return nil, fmt.Errorf("%w: %s has not asked to join; it was invited and its own page decides", ErrMesh, a.GetNode().GetName())
+		return nil, fmt.Errorf("%w: %s was invited. Accept or decline the invitation on its own Mesh page.", ErrMesh, a.GetNode().GetName())
 	}
 	a.State, a.By, a.Detail = v1.AdmissionState_ADMISSION_STATE_ADMITTED, by, ""
 	m.saveAdmission(a)
@@ -871,7 +871,7 @@ func (m *Manager) Refuse(ctx context.Context, ref string) (*v1.Admission, error)
 		told = err
 	}
 	if told != nil {
-		a.Detail = fmt.Sprintf("%s; %s was not told and learns when its request expires: %v", a.GetDetail(), describe(node), told)
+		a.Detail = fmt.Sprintf("%s. Could not notify %s. Its request will expire: %v", a.GetDetail(), describe(node), told)
 	}
 	return m.saveAdmission(a), nil
 }
@@ -885,7 +885,7 @@ func (m *Manager) Dismiss(ctx context.Context, ref string) error {
 		return fmt.Errorf("%w: no admission %q", ErrUnknownNode, ref)
 	}
 	if !settled(a.GetState()) {
-		return fmt.Errorf("%w: %s is still waiting; refuse it instead", ErrMesh, describe(a.GetNode()))
+		return fmt.Errorf("%w: %s is still pending. Refuse the request instead.", ErrMesh, describe(a.GetNode()))
 	}
 	if a.GetSide() == v1.AdmissionSide_ADMISSION_SIDE_MEMBER {
 		a.State = v1.AdmissionState_ADMISSION_STATE_DISMISSED

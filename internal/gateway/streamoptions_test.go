@@ -373,13 +373,13 @@ func TestRejectedKeyIsPassedOverAndAnOnlyKeyTriedAgain(t *testing.T) {
 		t.Fatalf("the rejected key is passed over at once: %d, sent %v", r.status, a.sent())
 	}
 	r := ask("one-key")
-	if r.status != http.StatusForbidden || r.header.Get(ProviderStatusHeader) != "" || !strings.Contains(string(r.body), `OpenAI compatible rejected the credential \"b1\"`) || !strings.Contains(string(r.body), "invalid api key") || !strings.Contains(string(r.body), "permission_error") {
+	if r.status != http.StatusForbidden || r.header.Get(ProviderStatusHeader) != "" || !strings.Contains(string(r.body), `OpenAI compatible rejected credential \"b1\"`) || !strings.Contains(string(r.body), "invalid api key") || !strings.Contains(string(r.body), "permission_error") {
 		t.Fatalf("an only key rejected: %d %v %s", r.status, r.header, r.body)
 	}
 	if got := b.sent(); !slices.Equal(got, []string{"b1"}) {
 		t.Fatalf("a request refused under an only key was sent under it again: %v", got)
 	}
-	if tr := traceOf(t, h, r.header.Get(TraceHeader)); tr.GetStatus() != http.StatusForbidden || tr.GetCredential() != "b1" || !strings.Contains(tr.GetError(), "rejected the credential") {
+	if tr := traceOf(t, h, r.header.Get(TraceHeader)); tr.GetStatus() != http.StatusForbidden || tr.GetCredential() != "b1" || !strings.Contains(tr.GetError(), "rejected credential") {
 		t.Fatalf("trace status %d credential %q error %q", tr.GetStatus(), tr.GetCredential(), tr.GetError())
 	}
 	// The provider takes the key again, as after a rejection that was its own fault

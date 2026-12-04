@@ -23,31 +23,31 @@ func (r *runner) commandDefinitions() []*discordgo.ApplicationCommand {
 		}
 		out = append(out, &discordgo.ApplicationCommand{Name: name(role), Description: description, Options: options})
 	}
-	persona := &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "persona", Description: "Which persona answers"}
+	persona := &discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "persona", Description: "Persona to use for the response"}
 	if len(r.spec.GetPersonas()) <= 25 {
 		for _, p := range r.spec.GetPersonas() {
 			persona.Choices = append(persona.Choices, &discordgo.ApplicationCommandOptionChoice{Name: p.GetName(), Value: p.GetId()})
 		}
 	}
 	add("ask", "Ask the model a question",
-		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "prompt", Description: "What to ask", Required: true},
-		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionAttachment, Name: "image", Description: "An image to look at"},
+		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "prompt", Description: "Chat prompt", Required: true},
+		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionAttachment, Name: "image", Description: "Image attachment"},
 		persona,
 	)
 	add("imagine", "Make an image from a prompt",
-		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "prompt", Description: "What to draw", Required: true},
-		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionAttachment, Name: "image", Description: "An image to start from"},
+		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "prompt", Description: "Image prompt", Required: true},
+		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionAttachment, Name: "image", Description: "Reference image"},
 		// No upper bound: the runtime decides how many it makes, and answers past Discord's files per message post across several messages
-		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionInteger, Name: "count", Description: "How many images", MinValue: ptr(1.0)},
+		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionInteger, Name: "count", Description: "Number of images", MinValue: ptr(1.0)},
 		persona,
 	)
 	add("video", "Make a video from a prompt",
-		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "prompt", Description: "What happens", Required: true},
-		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionAttachment, Name: "image", Description: "An image or a video to start from"},
+		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "prompt", Description: "Video prompt", Required: true},
+		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionAttachment, Name: "image", Description: "Reference image or video"},
 		persona,
 	)
 	add("persona", "See or set which persona speaks in this channel",
-		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "name", Description: "The persona to use here, none to see the list"},
+		&discordgo.ApplicationCommandOption{Type: discordgo.ApplicationCommandOptionString, Name: "name", Description: "Persona for this channel. Omit to list personas."},
 	)
 	add("models", "List the models the bot can reach")
 	add("reset", "Forget this channel's conversation so far")

@@ -14,7 +14,7 @@ enum ConditionStatus {
   CONDITION_STATUS_UNKNOWN = 3;
 }
 
-// One observed aspect of a resource, with why it last changed
+// Resource condition with the reason for its last change.
 message Condition {
   string type = 1;
   ConditionStatus status = 2;
@@ -33,10 +33,10 @@ message ParentReference {
   string namespace = 4;
 }
 
-// One controller's view of a resource from one parent, never touched by another controller
+// Controller's status for a resource under one parent. Only that controller updates it.
 message ParentStatus {
   ParentReference parent_ref = 1;
-  // Domain slash path naming the controller that wrote the entry
+  // Controller that wrote the entry, as domain/path.
   string controller_name = 2;
   repeated Condition conditions = 3;
 }

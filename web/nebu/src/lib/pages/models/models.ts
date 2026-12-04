@@ -6,7 +6,7 @@ import { ArtifactRole } from '#lib/proto/nebu/v1/model_pb.js';
 import type { Lamp } from '#lib/ui/status.js';
 import type { StoredModel } from '#lib/proto/nebu/v1/store_pb.js';
 import { toast } from '#lib/shell/notify.svelte.js';
-import { followTask } from '#lib/state/tasks.svelte.js';
+
 import CodeIcon from 'phosphor-svelte/lib/CodeIcon';
 import CubeIcon from 'phosphor-svelte/lib/CubeIcon';
 import FileIcon from 'phosphor-svelte/lib/FileIcon';
@@ -97,8 +97,8 @@ export function roleIcon(role: ArtifactRole): Component<{ size?: number }> {
 
 export async function verifyModel(m: StoredModel): Promise<void> {
 	try {
-		const res = await rpc.store.verify({ sourceId: m.sourceId, repo: m.repo, group: m.group });
-		followTask(res.task, `Verify ${m.repo}`);
+		await rpc.store.verify({ sourceId: m.sourceId, repo: m.repo, group: m.group });
+		toast.success(`Verifying ${m.repo}`);
 	} catch (err) {
 		toast.error('Verify failed', reason(err));
 	}
@@ -106,8 +106,8 @@ export async function verifyModel(m: StoredModel): Promise<void> {
 
 export async function exportModel(m: StoredModel, dir: string): Promise<boolean> {
 	try {
-		const res = await rpc.store.export({ sourceId: m.sourceId, repo: m.repo, group: m.group, dir });
-		followTask(res.task, `Export ${m.repo}`);
+		await rpc.store.export({ sourceId: m.sourceId, repo: m.repo, group: m.group, dir });
+		toast.success(`Exporting ${m.repo}`);
 		return true;
 	} catch (err) {
 		toast.error('Export failed', reason(err));
@@ -118,7 +118,7 @@ export async function exportModel(m: StoredModel, dir: string): Promise<boolean>
 export async function removeModel(m: StoredModel, gc: boolean): Promise<boolean> {
 	try {
 		const res = await rpc.store.removeModel({ sourceId: m.sourceId, repo: m.repo, group: m.group, gc });
-		toast.success(`Removed ${m.repo}`, res.gc ? `${num(res.gc.removed)} files, ${bytes(res.gc.freedBytes)} freed` : undefined);
+		toast.success(`Removed ${m.repo}`);
 		return true;
 	} catch (err) {
 		toast.error('Remove failed', reason(err));

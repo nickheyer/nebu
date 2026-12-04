@@ -31,7 +31,10 @@ const (
 )
 
 // Llama GGUF fixture: two layers, width 64, context length 4096, with tensor data.
-func ggufFixture() []byte {
+func ggufFixture() []byte { return ggufOf("llama") }
+
+// The same file under another architecture's name.
+func ggufOf(arch string) []byte {
 	var b bytes.Buffer
 	u32 := func(v uint32) { binary.Write(&b, binary.LittleEndian, v) }
 	u64 := func(v uint64) { binary.Write(&b, binary.LittleEndian, v) }
@@ -53,13 +56,13 @@ func ggufFixture() []byte {
 	u32(3)
 	u64(uint64(len(tensors)))
 	kv := [][2]any{
-		{"general.architecture", "llama"},
+		{"general.architecture", arch},
 		{"general.type", "model"},
-		{"llama.block_count", uint32(2)},
-		{"llama.embedding_length", uint32(64)},
-		{"llama.attention.head_count", uint32(4)},
-		{"llama.attention.head_count_kv", uint32(2)},
-		{"llama.context_length", uint32(4096)},
+		{arch + ".block_count", uint32(2)},
+		{arch + ".embedding_length", uint32(64)},
+		{arch + ".attention.head_count", uint32(4)},
+		{arch + ".attention.head_count_kv", uint32(2)},
+		{arch + ".context_length", uint32(4096)},
 	}
 	u64(uint64(len(kv)))
 	for _, pair := range kv {

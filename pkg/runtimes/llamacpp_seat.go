@@ -369,7 +369,7 @@ func (r LlamaCpp) chainHead(in Launch, stages []*v1.SeatPeer, facts map[string]s
 			return nil, fmt.Errorf("%w: the plan lists device %s after the stages' devices, which this node's seat does not hold", ErrParam, id)
 		}
 		if d.GetKind() == v1.DeviceKind_DEVICE_KIND_CPU {
-			return nil, fmt.Errorf("%w: the plan lists the CPU %s among the head's tensor split devices; a chain head offloads every layer to the listed devices", ErrParam, id)
+			return nil, fmt.Errorf("%w: CPU %s cannot be included in the head's tensor split. A chain head offloads every layer to the listed devices", ErrParam, id)
 		}
 		own = append(own, d)
 	}

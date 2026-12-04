@@ -520,6 +520,10 @@ func (r *Registry) Search(ctx context.Context, req *v1.SearchRequest) (*v1.Searc
 	var hits [][]*v1.SearchHit
 	var failed []string
 	for _, p := range pages {
+		// A provider the caller has added no credential for yet lists them nothing, which is no failure of the source
+		if errors.Is(p.err, ErrNoCredential) {
+			continue
+		}
 		if p.err != nil {
 			failed = append(failed, p.id+": "+p.err.Error())
 			out.Warnings = append(out.Warnings, p.id+" did not answer: "+p.err.Error())

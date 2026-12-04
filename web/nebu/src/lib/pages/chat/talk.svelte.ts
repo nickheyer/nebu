@@ -13,7 +13,7 @@ export type CallPhase = 'connecting' | 'listening' | 'hearing' | 'thinking' | 's
 export const phaseLabel: Record<CallPhase, string> = {
 	connecting: 'Connecting',
 	listening: 'Listening',
-	hearing: 'Hearing you',
+	hearing: 'Listening',
 	thinking: 'Thinking',
 	speaking: 'Speaking'
 };
@@ -136,7 +136,7 @@ export class Call {
 				if (typeof e.data === 'string') this.#take(JSON.parse(e.data) as Event);
 			};
 			ws.onerror = () => {
-				if (!live) refused(new Error('the call could not be opened: the gateway may be holding as many conversations as it does at once'));
+				if (!live) refused(new Error('could not start the call. The gateway may have reached its concurrent call limit.'));
 			};
 			ws.onclose = (e) => {
 				if (!live || !this.on) return;
@@ -172,7 +172,7 @@ export class Call {
 				if (ev.transcript?.trim()) hooks.heard(ev.transcript.trim());
 				break;
 			case 'conversation.item.input_audio_transcription.failed':
-				hooks.failed(`What you said could not be written out: ${ev.error?.message ?? 'no reason given'}`);
+				hooks.failed(`Transcription failed: ${ev.error?.message ?? 'no reason given'}`);
 				this.#rest();
 				break;
 			case 'conversation.item.deleted':
@@ -220,7 +220,7 @@ export class Call {
 					if (this.#cut) hooks.settled(this.#cut, this.#cutWords);
 					this.#cut = '';
 				} else if (ev.error?.code !== 'response_cancel_not_active') {
-					hooks.failed(ev.error?.message ?? 'The call met an error');
+					hooks.failed(ev.error?.message ?? 'Call error');
 				}
 				break;
 		}

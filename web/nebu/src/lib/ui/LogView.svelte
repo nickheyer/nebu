@@ -97,7 +97,7 @@
 		{:else}
 			<Select bind:value={tail} options={[{ value: 200, label: 'Last 200 lines' }, { value: 1000, label: 'Last 1000 lines' }, { value: 5000, label: 'Last 5000 lines' }]} fit />
 		{/if}
-		<span class="filter"><Text bind:value={filter} label="Show lines holding" compact /></span>
+		<span class="filter"><Text bind:value={filter} label="Filter lines by text" compact /></span>
 		<span class="acts">
 			{#if growing}<Switch bind:checked={follow} label="Follow" compact />{/if}
 			<CopyButton text={shown.map((l) => l.text).join('\n')} label="Copy the lines shown" />

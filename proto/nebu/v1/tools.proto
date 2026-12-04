@@ -18,14 +18,14 @@ enum ToolServerState {
   TOOL_SERVER_STATE_FAILED = 4;
 }
 
-// One tool a server offers, as the model is offered it
+// Tool definition exposed to the model by a server.
 message ToolInfo {
   // The name the model calls the tool by
   string name = 1;
   string description = 2;
   // The JSON schema of the arguments
   string schema = 3;
-  // Whether the tool changes nothing it touches
+  // Whether the tool is read-only.
   bool read_only = 4;
 }
 
@@ -38,11 +38,12 @@ message ToolServerStatus {
   repeated ToolInfo tools = 4;
   // The mesh member running the server, empty for this node
   string node_id = 5;
-  // The name routes and personas attach the server by, node qualified for another member's
+  // Server name used by routes and personas. Includes the node qualifier for another mesh member's server.
   string ref = 6;
 }
 
-// Lists tool servers, this node's and every member's when mesh is set, the ones whose name, kind, or summary holds every word of the query
+// Lists local tool servers matching every query word in their name, kind, or summary. Includes all mesh members
+// when mesh is set.
 message ListToolServersRequest {
   bool mesh = 1;
   string query = 2 [(buf.validate.field).string.max_len = 256];
@@ -56,7 +57,7 @@ message ListToolServersResponse {
   string next_cursor = 2;
 }
 
-// Runs one tool by the name the model calls it, with JSON arguments
+// Runs a tool by its exposed name with JSON arguments.
 message CallToolRequest {
   string name = 1 [(buf.validate.field).string.min_len = 1];
   string arguments = 2;
@@ -72,7 +73,7 @@ message ToolPart {
   string data = 4;
 }
 
-// Returns what the tool answered
+// Returns the tool result.
 message CallToolResponse {
   repeated ToolPart parts = 1;
   // Whether the tool reported a failure

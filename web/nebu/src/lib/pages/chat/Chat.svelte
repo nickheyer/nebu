@@ -38,7 +38,7 @@
 	import Toolbar from '#lib/ui/layout/Toolbar.svelte';
 	import { byDay, ChatSession, chooseFiles, modelMode, modelOptions, takesAudio, takesImages, takesReferences, voiceOnly, type PendingCall } from '#lib/pages/chat/chat.svelte.js';
 	import { Call, phaseLabel } from '#lib/pages/chat/talk.svelte.js';
-	import { browserVoice, canRecord, clock, kindOf, Recorder, sendable, speaks, toWav, transcribes, typeOf, voice, type FileKind } from '#lib/pages/chat/voice.svelte.js';
+	import { browserVoice, canRecord, clock, kindOf, Recorder, sendable, toWav, transcribes, typeOf, voice, type FileKind } from '#lib/pages/chat/voice.svelte.js';
 	import { canListen } from '#lib/audio/pcm.js';
 	import SettingsPanel from '#lib/pages/chat/SettingsPanel.svelte';
 	import Effort from '#lib/pages/chat/Effort.svelte';
@@ -66,8 +66,9 @@
 
 	const session = new ChatSession({
 		effort: (): string => effortOf(entry),
+		// An answer read aloud as it was written is whole now
 		answered: (turn) => {
-			if (voice.auto) void voice.read(turn);
+			if (voice.auto && !call.on) voice.follow(turn.text, turn);
 		}
 	});
 	const recorder = new Recorder();
@@ -108,12 +109,16 @@
 	onMount(() => {
 		void loadModels();
 		void loadServers();
+		void voice.load();
 		let routeTimer: ReturnType<typeof setTimeout> | undefined;
 		let toolTimer: ReturnType<typeof setTimeout> | undefined;
 		const stops = [
 			live.on(EventKind.ROUTE, () => {
 				clearTimeout(routeTimer);
-				routeTimer = setTimeout(() => void loadModels(), 300);
+				routeTimer = setTimeout(() => {
+					void loadModels();
+					void voice.load();
+				}, 300);
 			}),
 			live.on(EventKind.TOOL_SERVER, () => {
 				clearTimeout(toolTimer);
@@ -138,14 +143,13 @@
 		try {
 			models = await listModels();
 			modelsError = '';
-			voice.routes = models.filter(speaks).map((m) => m.id);
 			if (!models.some((m) => m.ready && !voiceOnly(m) && m.id === session.model)) {
 				const ready = models.filter((m) => m.ready && !voiceOnly(m));
 				session.model = (ready.find((m) => modelMode(m) === 'text') ?? ready[0])?.id ?? '';
 			}
 		} catch (err) {
 			modelsError = reason(err);
-			toast.error('Models failed to list', modelsError);
+			toast.error('Could not load models', modelsError);
 		} finally {
 			modelsLoaded = true;
 		}
@@ -155,7 +159,7 @@
 		try {
 			servers = (await rpc.tools.listToolServers({ mesh: true })).servers;
 		} catch (err) {
-			toast.error('Tool servers failed to list', reason(err));
+			toast.error('Could not load tool servers', reason(err));
 		}
 	}
 
@@ -200,31 +204,33 @@
 	const kindWords: Record<FileKind, string> = { image: 'images', video: 'videos', audio: 'audio' };
 	const taken = $derived((['image', 'video', 'audio'] as const).filter((k) => reads[k]).map((k) => kindWords[k]));
 	const attach = $derived(taken.length > 0);
-	const attachLabel = $derived(`${media ? 'Give it' : 'Attach'} ${taken.length > 1 ? `${taken.slice(0, -1).join(', ')} or ${taken[taken.length - 1]}` : (taken[0] ?? '')}${media ? ' to work from' : ''}`);
-	const transcriber = $derived(models.find(transcribes));
+	const attachLabel = $derived(`${media ? 'Attach reference' : 'Attach'} ${taken.length > 1 ? `${taken.slice(0, -1).join(', ')} or ${taken[taken.length - 1]}` : (taken[0] ?? '')}`);
+	const transcriber = $derived.by(() => {
+		const able = models.filter(transcribes);
+		return able.find((m) => m.id === voice.listen) ?? able.find((m) => m.id === voice.defaults.transcription) ?? able[0];
+	});
 	const mic = $derived(session.model === '' ? '' : !media && reads.audio ? 'attach' : transcriber ? 'transcribe' : '');
-	const micLabel = $derived(!canRecord ? 'The microphone needs the page served over https or from localhost' : recorder.on ? 'Stop recording' : mic === 'attach' ? 'Record a voice message' : `Dictate, written out by ${transcriber?.id ?? ''}`);
+	const micLabel = $derived(!canRecord ? 'Microphone access requires HTTPS or localhost' : recorder.on ? 'Stop recording' : mic === 'attach' ? 'Record a voice message' : `Dictate, transcribed by ${transcriber?.id ?? ''}`);
 	const unread = $derived(attachments.filter((f) => !reads[kindOf(f) ?? 'image']));
 	const note = $derived.by(() => {
-		if (unread.length) return `${session.model} ${media ? 'works from' : 'reads'} no ${[...new Set(unread.map((f) => kindWords[kindOf(f) ?? 'image']))].join(' or ')}, remove ${unread.length === 1 ? 'that attachment' : 'those attachments'} or pick a model that does`;
+		if (unread.length) return `${session.model} does not support ${[...new Set(unread.map((f) => kindWords[kindOf(f) ?? 'image']))].join(' or ')} input. Remove ${unread.length === 1 ? 'the attachment' : 'the attachments'} or choose a model that supports it.`;
 		const audio = session.carriesAudio || (!media && attachments.some((f) => kindOf(f) === 'audio'));
-		if (audio && (session.settings.dialect === 'anthropic' || session.settings.dialect === 'ollama')) return 'Audio goes over the OpenAI API, the only one of the three that carries it';
+		if (audio && (session.settings.dialect === 'anthropic' || session.settings.dialect === 'ollama')) return 'Audio requires the OpenAI API. The Anthropic and Ollama APIs do not support it.';
 		return '';
 	});
 	const anyReady = $derived(models.some((m) => m.ready && !voiceOnly(m)));
 	const canSend = $derived((text.trim() !== '' || (!media && attachments.length > 0)) && unread.length === 0 && !recorder.on && !hearing && session.model !== '' && !session.busy && !session.opening);
 	// What a call still lacks, empty once the model can be talked with: something to hear by, and something to speak by
 	const callNeeds = $derived.by(() => {
-		if (!canListen) return 'The microphone needs the page served over https or from localhost';
-		if (voice.chosen === browserVoice) return 'Talking needs a running model that speaks';
-		if (!transcriber && !reads.audio) return 'Talking needs a running model that transcribes';
+		if (!canListen) return 'Microphone access requires HTTPS or localhost';
+		if (voice.chosen === browserVoice) return 'Start a speech model to make a call';
+		if (!transcriber && !reads.audio) return 'Start a transcription model to make a call';
 		return '';
 	});
 	const callLabel = $derived(call.on ? 'Hang up' : callNeeds || `Talk with ${session.model}`);
-
-	// With answers read aloud as they are written, each sentence is spoken as soon as the next one has begun
 	$effect(() => {
-		if (session.busy) untrack(() => voice.begin());
+		const busy = session.busy;
+		untrack(() => (busy ? voice.begin() : voice.end()));
 	});
 	$effect(() => {
 		const written = session.draft;
@@ -306,7 +312,7 @@
 	// ways joins the thread as it is said
 	async function talk() {
 		if (call.on) return call.end();
-		if (callNeeds) return void toast.error('A call cannot start', callNeeds);
+		if (callNeeds) return void toast.error('Cannot start call', callNeeds);
 		voice.stop();
 		session.stop();
 		calling = true;
@@ -397,7 +403,7 @@
 			for (const picked_ of picked) {
 				const kind = kindOf(picked_);
 				if (!kind || !reads[kind]) {
-					toast.error(`${picked_.name} was not attached`, `${session.model} ${media ? 'works from' : 'reads'} ${taken.join(', ')}`);
+					toast.error(`${picked_.name} was not attached`, `${session.model} supports these input types: ${taken.join(', ')}`);
 					continue;
 				}
 				// A file the browser gave no media type is given the one its name stands for
@@ -415,7 +421,7 @@
 	}
 
 	async function record() {
-		if (!canRecord) return void toast.error('Microphone unavailable', 'The browser lends the microphone only to a page served over https or from localhost');
+		if (!canRecord) return void toast.error('Microphone unavailable', 'Microphone access requires HTTPS or localhost');
 		if (recorder.on) return recorder.stop();
 		let clip: Blob | undefined;
 		try {
@@ -433,7 +439,7 @@
 			if (into === 'transcribe' && transcriber) {
 				const heard = await transcribe(transcriber.id, wav, 'recording.wav');
 				if (heard) text = text.trim() ? `${text.trimEnd()} ${heard}` : heard;
-				else toast.info('Nothing was heard in the recording');
+				else toast.info('No speech was detected in the recording');
 			} else {
 				attachments = [...attachments, new File([wav], `Recording ${clock(seconds)}.wav`, { type: 'audio/wav' })];
 			}
@@ -541,7 +547,7 @@
 		{#if query}
 			<Empty text="No matches" action="Clear search" onclick={() => (query = '')} />
 		{:else}
-			<Empty icon={ChatsCircleIcon} text="No conversations" hint="Each one is kept here once its first message is sent" />
+			<Empty icon={ChatsCircleIcon} text="No conversations" hint="Conversations appear here after you send the first message." />
 		{/if}
 	{:else}
 		{#each groups as g (g.label)}
@@ -607,7 +613,7 @@
 	{:else if quiet && !modelsLoaded}
 		<Skeleton kind="text" rows={2} />
 	{:else if quiet && modelsError}
-		<Empty icon={PlayIcon} text="Models failed to list" hint={modelsError} action="Retry" onclick={loadModels} />
+		<Empty icon={PlayIcon} text="Could not load models" hint={modelsError} action="Retry" onclick={loadModels} />
 	{:else if quiet && !anyReady}
 		{#if account.reads}
 			<Empty icon={PlayIcon} text="No models are running" hint="Chat needs a running model" action={launchEntry(live).long} href={launchEntry(live).href} primary />
@@ -627,7 +633,7 @@
 			pending={turn === lastAssistant ? session.pending : []}
 			later={laterThan(turn)}
 			onedit={idle && (turn.role !== 'user' || session.model !== '') ? (text: string) => attempt('Edit failed', () => session.editTurn(turn, text, servers, mode)) : undefined}
-			onretry={idle && session.model !== '' ? () => attempt('Ask again failed', () => session.retryTurn(turn, servers, mode)) : undefined}
+			onretry={idle && session.model !== '' ? () => attempt('Could not regenerate the response', () => session.retryTurn(turn, servers, mode)) : undefined}
 			ondelete={idle ? () => deleteTurn(turn) : undefined}
 			onrun={(c: PendingCall) => attempt('Tool call failed', () => session.runCall(c, servers))}
 			onskip={(c: PendingCall) => attempt('Tool call failed', () => session.skipCall(c, servers))}
@@ -678,7 +684,7 @@
 				<span class="ring" class:theirs={call.phase === 'speaking'} style:--level={call.muted && call.phase !== 'speaking' ? 0 : call.level} aria-hidden="true"></span>
 				<span>{phaseLabel[call.phase]}</span>
 				<span class="num">{clock(call.seconds)}</span>
-				<span class="secondary">{call.phase === 'speaking' ? 'Talk over it to stop it' : call.muted ? 'The microphone is off' : `${assistantName} is listening`}</span>
+				<span class="secondary">{call.phase === 'speaking' ? 'Speak to interrupt' : call.muted ? 'The microphone is off' : `${assistantName} is listening`}</span>
 				<span class="recacts">
 					<NeoButton text aria-pressed={call.muted} onclick={() => (call.muted = !call.muted)}>
 						{#snippet icon()}{#if call.muted}<MicrophoneSlashIcon size={16} />{:else}<MicrophoneIcon size={16} />{/if}{/snippet}{call.muted ? 'Unmute' : 'Mute'}
@@ -693,13 +699,13 @@
 				{#if recorder.on}
 					<span>Recording</span>
 					<span class="num">{clock(recorder.seconds)}</span>
-					<span class="secondary">{mic === 'transcribe' ? 'Stop writes it into the message' : 'Stop attaches it'}</span>
+					<span class="secondary">{mic === 'transcribe' ? 'Stop recording to transcribe into your message' : 'Stop recording to attach the audio'}</span>
 					<span class="recacts">
 						<NeoButton text onclick={() => recorder.cancel()}>{#snippet icon()}<XIcon size={16} />{/snippet}Cancel</NeoButton>
 						<NeoButton text color="error" onclick={() => recorder.stop()}>{#snippet icon()}<StopIcon size={16} weight="fill" />{/snippet}Stop</NeoButton>
 					</span>
 				{:else}
-					<span>{mic === 'transcribe' ? 'Writing out what was said' : 'Reading the audio'}</span>
+					<span>{mic === 'transcribe' ? 'Transcribing' : 'Processing audio'}</span>
 				{/if}
 			</div>
 		{/if}
@@ -731,7 +737,7 @@
 			{#if note}
 				<span class="note">{note}</span>
 			{:else}
-				<span class="hint">{recorder.on ? 'Escape cancels the recording' : call.on ? 'Enter says what you type into the call' : 'Enter sends, Shift and Enter starts a new line'}</span>
+				<span class="hint">{recorder.on ? 'Escape cancels the recording' : call.on ? 'Press Enter to speak your message in the call' : 'Enter to send, Shift+Enter for a new line'}</span>
 			{/if}
 			{#if contextUsed > 0 && contextMax > 0}
 				<span class="gauge" title="{num(contextUsed)} of {num(contextMax)} context tokens used">

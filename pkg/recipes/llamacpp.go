@@ -36,8 +36,8 @@ func (LlamaCpp) Facts() []string {
 func (LlamaCpp) Vars() []Var {
 	return []Var{
 		{Name: "build_type", Label: "Build type", Default: "Release", Description: "The cmake build type", Choices: []string{"Release", "RelWithDebInfo", "Debug", "MinSizeRel"}},
-		{Name: "extra", Label: "Extra cmake flags", Description: "Space-separated CMake flags, such as -DGGML_CUDA_F16=ON, which come last and so win over the recipe's own"},
-		{Name: "targets", Label: "Targets", Description: "Space-separated CMake targets to build, such as llama-server, every target when empty"},
+		{Name: "extra", Label: "Extra cmake flags", Description: "Space-separated CMake flags, such as -DGGML_CUDA_F16=ON. These override recipe flags."},
+		{Name: "targets", Label: "Targets", Description: "Space-separated CMake targets, such as llama-server. Leave empty to build all targets."},
 	}
 }
 

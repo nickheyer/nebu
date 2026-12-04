@@ -219,7 +219,7 @@ func (m *Manager) leave(ctx context.Context, handOff bool) (*v1.Mesh, error) {
 			break
 		}
 		if !handed {
-			return nil, fmt.Errorf("%w: this node is the issuer and no member took the role, so leaving would strand the mesh without an authority key; reset the mesh to leave regardless: %s", ErrMesh, strings.Join(errs, "; "))
+			return nil, fmt.Errorf("%w: this node is the issuer and no other member accepted the role. Leaving would remove the mesh authority key. To leave anyway, reset the mesh: %s", ErrMesh, strings.Join(errs, "; "))
 		}
 	}
 	if m.Formations != nil {

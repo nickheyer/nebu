@@ -212,7 +212,7 @@ func (t tokensRuntime) Render(req *chat.Request) (string, []byte, error) {
 	case chatLike(req):
 		sglang := t.runtime == runtimeSGLang
 		if raw, ok := req.Extra["logprobs"]; ok && !sglang && !bytes.Equal(bytes.TrimSpace(raw), []byte("false")) && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			return "", nil, bad("logprobs on a chat are refused in tokens in tokens out mode over a vLLM OpenAI JSON endpoint, the completions API shapes them differently, serve the pool over vLLM gRPC for them")
+			return "", nil, bad("chat logprobs are unsupported in tokens-in/tokens-out mode over the vLLM OpenAI JSON endpoint because completions use a different format. Use vLLM gRPC for this pool.")
 		}
 		tpl, err := t.template()
 		if err != nil {

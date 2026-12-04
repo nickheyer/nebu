@@ -30,7 +30,7 @@ var huggingface = &Catalog{
 		httpUse("https://huggingface.co", "HF_TOKEN"),
 		{Kind: TransportHFCLI, Name: "cli", Fields: map[string]string{"command": ""}, Inherit: []string{"endpoint", "token"}},
 	},
-	Description:   "Hugging Face Hub, and any hub that speaks its API",
+	Description:   "Hugging Face Hub and compatible APIs",
 	RepoExample:   "org/model",
 	RepoPattern:   `^[\w.-]+/[\w.-]+$`,
 	RevisionLabel: "revision",
@@ -261,22 +261,62 @@ type hubItem struct {
 
 var hubCursor = regexp.MustCompile(`[?&]cursor=([^&>]+)`)
 
-// Searches the hub. Several formats become one request per tag merged by the sort, since the
-// hub joins repeated tag filters with and.
-func (hubAPI) Search(ctx context.Context, c *Client, req *v1.SearchRequest, sort Sort) (*v1.SearchResponse, error) {
-	tags := hubFormatTags(Filter(req, FacetFormat))
-	if len(tags) > 1 {
-		return hubSearchAny(ctx, c, req, sort, tags)
+// One hub listing a search reads: models under a format tag, a task, or both.
+type hubStream struct{ tag, task string }
+
+func (s hubStream) key() string {
+	if s.task == "" {
+		return s.tag
 	}
-	tag := ""
-	if len(tags) == 1 {
-		tag = tags[0]
-	}
-	return hubSearch(ctx, c, req, sort, tag, strings.TrimSpace(req.GetCursor()))
+	return s.task + " " + s.tag
 }
 
-// Fetches one page of the model list, filtered to one format tag when given.
-func hubSearch(ctx context.Context, c *Client, req *v1.SearchRequest, sort Sort, tag, cursor string) (*v1.SearchResponse, error) {
+// The listings a search reads. The hub joins repeated tags with and, and takes one task, so several formats are a
+// listing each, as are the tasks of the kinds asked for when the search names no task. Several formats under a
+// task are one listing, the daemon keeping the formats asked for.
+func hubStreams(req *v1.SearchRequest) []hubStream {
+	tags := hubFormatTags(Filter(req, FacetFormat))
+	tasks := []string{FilterOne(req, FacetTask)}
+	if kinds, err := Kinds(req); tasks[0] == "" && err == nil && len(kinds) > 0 {
+		var filed []string
+		for _, kind := range kinds {
+			of := KindTasks(kind)
+			if len(of) == 0 {
+				filed = nil
+				break
+			}
+			filed = append(filed, of...)
+		}
+		if len(filed) > 0 {
+			tasks = filed
+		}
+	}
+	if len(tags) == 0 || tasks[0] != "" && len(tags) > 1 {
+		tags = []string{""}
+	}
+	if any := Filter(req, FacetTagged); len(any) > 0 {
+		tags = any
+	}
+	var out []hubStream
+	for _, task := range tasks {
+		for _, tag := range tags {
+			out = append(out, hubStream{tag: tag, task: task})
+		}
+	}
+	return out
+}
+
+// Searches the hub. Several listings become one request each, merged by the sort.
+func (hubAPI) Search(ctx context.Context, c *Client, req *v1.SearchRequest, sort Sort) (*v1.SearchResponse, error) {
+	streams := hubStreams(req)
+	if len(streams) > 1 {
+		return hubSearchAny(ctx, c, req, sort, streams)
+	}
+	return hubSearch(ctx, c, req, sort, streams[0], strings.TrimSpace(req.GetCursor()))
+}
+
+// Fetches one page of one listing.
+func hubSearch(ctx context.Context, c *Client, req *v1.SearchRequest, sort Sort, st hubStream, cursor string) (*v1.SearchResponse, error) {
 	q := url.Values{
 		"limit":     {strconv.Itoa(c.Limit(req))},
 		"sort":      {sort.Key},
@@ -291,11 +331,12 @@ func hubSearch(ctx context.Context, c *Client, req *v1.SearchRequest, sort Sort,
 	if cursor != "" {
 		q.Set("cursor", cursor)
 	}
-	if task := FilterOne(req, FacetTask); task != "" {
-		q.Set("pipeline_tag", task)
+	if st.task != "" {
+		q.Set("pipeline_tag", st.task)
 	}
+	// The hub reads a library as a tag
 	if lib := FilterOne(req, FacetLibrary); lib != "" {
-		q.Set("library", lib)
+		q.Add("filter", lib)
 	}
 	if err := hubFilters(req, q); err != nil {
 		return nil, err
@@ -308,8 +349,8 @@ func hubSearch(ctx context.Context, c *Client, req *v1.SearchRequest, sort Sort,
 			q.Add("filter", f.prefix+strings.TrimPrefix(v, f.prefix))
 		}
 	}
-	if tag != "" {
-		q.Add("filter", tag)
+	if st.tag != "" {
+		q.Add("filter", st.tag)
 	}
 	for _, e := range hubExpand {
 		q.Add("expand[]", e)
@@ -371,13 +412,13 @@ func hubFilters(req *v1.SearchRequest, q url.Values) error {
 	return nil
 }
 
-// Marks a cursor that pages several tag streams at once.
+// Marks a cursor that pages several listings at once.
 const hubUnionCursor = "union:"
 
-// Fetches a page per format tag in parallel and merges them by the sort, dropping repositories
-// listed under several tags. The cursor carries every stream's position. The union's size is
+// Fetches a page per listing in parallel and merges them by the sort, dropping repeated
+// repositories. The cursor carries every listing position. The union size is
 // unknown, so the total is left unset.
-func hubSearchAny(ctx context.Context, c *Client, req *v1.SearchRequest, sort Sort, tags []string) (*v1.SearchResponse, error) {
+func hubSearchAny(ctx context.Context, c *Client, req *v1.SearchRequest, sort Sort, streams []hubStream) (*v1.SearchResponse, error) {
 	cursors := map[string]string{}
 	if cursor := strings.TrimSpace(req.GetCursor()); cursor != "" {
 		data, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(cursor, hubUnionCursor))
@@ -385,20 +426,21 @@ func hubSearchAny(ctx context.Context, c *Client, req *v1.SearchRequest, sort So
 			return nil, fmt.Errorf("%w: cursor %q is not one this search issued", ErrSource, cursor)
 		}
 	} else {
-		for _, tag := range tags {
-			cursors[tag] = ""
+		for _, st := range streams {
+			cursors[st.key()] = ""
 		}
 	}
 	type page struct {
+		st   hubStream
 		tag  string
 		resp *v1.SearchResponse
 		err  error
 	}
-	// Streams absent from the cursor are exhausted.
+	// Listings absent from the cursor are exhausted.
 	var pages []page
-	for _, tag := range tags {
-		if _, ok := cursors[tag]; ok {
-			pages = append(pages, page{tag: tag})
+	for _, st := range streams {
+		if _, ok := cursors[st.key()]; ok {
+			pages = append(pages, page{st: st, tag: st.key()})
 		}
 	}
 	var wg sync.WaitGroup
@@ -406,7 +448,7 @@ func hubSearchAny(ctx context.Context, c *Client, req *v1.SearchRequest, sort So
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			pages[i].resp, pages[i].err = hubSearch(ctx, c, req, sort, pages[i].tag, cursors[pages[i].tag])
+			pages[i].resp, pages[i].err = hubSearch(ctx, c, req, sort, pages[i].st, cursors[pages[i].tag])
 		}()
 	}
 	wg.Wait()
@@ -597,6 +639,7 @@ func hubDefault(ctx context.Context, c *Client, repo string) (revision, sha stri
 func (hubAPI) Resolve(ctx context.Context, c *Client, repo, revision string) (*v1.Model, error) {
 	var sha string
 	var err error
+	asked := revision
 	if revision == "" {
 		revision, sha, err = hubDefault(ctx, c, repo)
 	} else {
@@ -606,6 +649,10 @@ func (hubAPI) Resolve(ctx context.Context, c *Client, repo, revision string) (*v
 		return nil, err
 	}
 	model := &v1.Model{Repo: repo, Revision: revision, Commit: sha}
+	// The task and tags the hub files the repository under
+	if it, err := hubGet(ctx, c, repo, asked); err == nil {
+		model.Task, model.Tags = it.PipelineTag, it.Tags
+	}
 	err = eachPage(ctx, c, c.URL("api", "models", repo, "tree", revision), url.Values{"recursive": {"true"}}, func(entries []hubTree) {
 		for _, e := range entries {
 			if e.Type != "file" {

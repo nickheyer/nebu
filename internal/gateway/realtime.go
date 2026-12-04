@@ -18,7 +18,6 @@ import (
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/pkg/audio"
-	"github.com/nickheyer/nebu/pkg/datalayer"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/speech"
@@ -287,7 +286,7 @@ func (c *rtConfig) apply(raw json.RawMessage, spoke bool) *rtError {
 					Name string `json:"name"`
 				}
 				if json.Unmarshal(t, &tool) != nil || tool.Type != "function" || tool.Name == "" {
-					return rtInvalid(fmt.Sprintf("session.tools[%d]", i), "a tool is a function with a name, which the client runs. Tools of the route's own run without being listed here")
+					return rtInvalid(fmt.Sprintf("session.tools[%d]", i), "tools must be named functions executed by the client. Route tools run separately and do not need to be listed here.")
 				}
 			}
 			next.tools = tools
@@ -437,7 +436,7 @@ func (c *rtConfig) applyAudio(raw json.RawMessage, spoke bool) *rtError {
 					voice = byID.ID
 				}
 				if spoke && voice != c.voice {
-					return rtInvalid(param, "the voice stays once an answer was spoken in it")
+					return rtInvalid(param, "the voice cannot be changed after the first audio response")
 				}
 				c.voice = voice
 			case "speed":
@@ -591,14 +590,14 @@ func (g *Gateway) realtime(w http.ResponseWriter, r *http.Request) {
 	// Asked for plainly, the path says it wants a socket only once nothing else is wrong with the request, so a
 	// browser, which is told nothing of why a socket failed to open, can ask first and learn the reason
 	if !websocket.IsWebSocketUpgrade(r) {
-		client.Error(w, chat.Failure{Status: http.StatusUpgradeRequired, Code: chat.CodeInvalidRequest, Message: "a spoken conversation is a WebSocket: connect to " + realtimePath + "?model=NAME with a WebSocket client"})
+		client.Error(w, chat.Failure{Status: http.StatusUpgradeRequired, Code: chat.CodeInvalidRequest, Message: "voice conversations require WebSocket. Connect to " + realtimePath + "?model=NAME with a WebSocket client"})
 		return
 	}
 	limits := g.cfg.Realtime
 	if n := g.sessions.Add(1); limits.MaxSessions > 0 && int(n) > limits.MaxSessions {
 		g.sessions.Add(-1)
 		w.Header().Set("Retry-After", "5")
-		client.Error(w, chat.Failure{Status: http.StatusTooManyRequests, Code: chat.CodeRateLimit, Message: fmt.Sprintf("%d spoken conversations are open, as many as this gateway holds at once", limits.MaxSessions)})
+		client.Error(w, chat.Failure{Status: http.StatusTooManyRequests, Code: chat.CodeRateLimit, Message: fmt.Sprintf("the gateway has reached its limit of %d concurrent voice conversations", limits.MaxSessions)})
 		return
 	}
 	defer g.sessions.Add(-1)
@@ -736,7 +735,7 @@ func (s *rtSession) run(r *http.Request) {
 			} else if errors.Is(err, websocket.ErrReadLimit) {
 				s.end("the client sent an event larger than one may be")
 			} else {
-				s.end("the client went away")
+				s.end("client disconnected")
 			}
 			break
 		}
@@ -760,7 +759,7 @@ func (s *rtSession) write() {
 		case raw := <-s.out:
 			s.conn.SetWriteDeadline(time.Now().Add(realtimeWrite))
 			if err := s.conn.WriteMessage(websocket.TextMessage, raw); err != nil {
-				s.end("the client went away")
+				s.end("client disconnected")
 				return
 			}
 		case <-s.ctx.Done():
@@ -835,7 +834,7 @@ func (s *rtSession) close() {
 	if a := s.answer; a != nil {
 		a.cancel()
 	}
-	why := "the client went away"
+	why := "client disconnected"
 	if p := s.ended.Load(); p != nil {
 		why = *p
 	}
@@ -1139,7 +1138,7 @@ func (s *rtSession) commit(id string, samples []int16, rate int, answer bool) {
 func (s *rtSession) truncate(id string, endMs int) *rtError {
 	it := s.item(id)
 	if it == nil || it.role != "assistant" || !it.spoken {
-		return rtInvalid("item_id", "item %s is no spoken answer of this conversation", id)
+		return rtInvalid("item_id", "item %s is not an audio response in this conversation", id)
 	}
 	rate := s.cfg.output.rate()
 	limit := audio.SamplesIn(time.Duration(endMs)*time.Millisecond, rate)
@@ -1177,9 +1176,9 @@ func (s *rtSession) listenRoute() (string, *rtError) {
 	if s.cfg.transcription != nil {
 		asked = s.cfg.transcription.Model
 	}
-	_, transcribes := s.g.SpeechRoutes()
+	transcribes := s.g.Transcribers()
 	if asked != "" {
-		if !slices.Contains(transcribes, asked) {
+		if !slices.ContainsFunc(transcribes, func(t *v1.TranscriptionRoute) bool { return t.GetName() == asked }) {
 			return "", &rtError{kind: "invalid_request_error", code: "model_not_found", message: "model " + asked + " is no ready route that transcribes", param: "session.audio.input.transcription.model"}
 		}
 		return asked, nil
@@ -1205,40 +1204,17 @@ func (s *rtSession) hears() bool {
 
 // The route that speaks and what it takes, an error when nothing does
 func (s *rtSession) speakRoute() (string, *runtimes.SpeechTraits, *rtError) {
-	speaks, _ := s.g.SpeechRoutes()
-	ready := func(name string) bool {
-		return slices.ContainsFunc(speaks, func(r *v1.SpeechRoute) bool { return r.GetName() == name })
+	route, traits, failure := s.g.speakingRoute(s.ctx, s.who, s.cfg.speechModel, s.cfg.voice)
+	switch {
+	case failure == nil:
+		return route, traits, nil
+	case failure.named:
+		return "", nil, &rtError{kind: "invalid_request_error", code: "model_not_found", message: failure.message, param: "session.audio.output.model"}
 	}
-	route := s.cfg.speechModel
-	if route == "" && s.cfg.voice != "" && s.g.voices != nil {
-		if v, err := s.g.voices.Get(s.ctx, s.who.account, s.cfg.voice); err == nil {
-			route = v.GetModel()
-		}
-	}
-	if route != "" && !ready(route) {
-		return "", nil, &rtError{kind: "invalid_request_error", code: "model_not_found", message: "model " + route + " is no ready route that speaks", param: "session.audio.output.model"}
-	}
-	if route == "" {
-		if route = s.g.DefaultSpeechRoute(); route == "" {
-			return "", nil, &rtError{kind: "invalid_request_error", code: "model_not_found", message: "no ready route speaks: launch a speech model, or set output_modalities to [\"text\"]"}
-		}
-	}
-	return route, s.g.routeSpeech(route), nil
+	return "", nil, &rtError{kind: "invalid_request_error", code: "model_not_found", message: failure.message + ", or set output_modalities to [\"text\"]"}
 }
 
-// What a route's speech endpoint takes, OpenAI's own for one that says nothing of itself
+// What a route's speech endpoint takes, OpenAI's for one that says nothing of itself.
 func (g *Gateway) routeSpeech(name string) *runtimes.SpeechTraits {
-	if rt, ok := g.pools.Route(name); ok {
-		if pool, ok := g.routePool(rt); ok {
-			if s, ok := g.instances.(speechInstances); ok {
-				for _, ep := range g.store.Endpoints(pool.ID, nil) {
-					if t := s.Speech(ep.Labels()[datalayer.LabelInstance]); t != nil {
-						return t
-					}
-				}
-			}
-			return g.poolSpeech(pool)
-		}
-	}
-	return runtimes.OpenAISpeech()
+	return g.sideOf(name).traits
 }

@@ -37,7 +37,13 @@ func (s speaking) Speech(id string) *runtimes.SpeechTraits {
 	if !strings.HasPrefix(id, s.speaks) {
 		return nil
 	}
-	return &runtimes.SpeechTraits{Reference: true, Transcript: true, Instructions: true, Language: true, MaxInput: 200, Presets: []string{"Vivian"}, Formats: []string{"wav", "pcm", "mp3"}, Rate: 24000}
+	return &runtimes.SpeechTraits{Reference: true, Transcript: true, Instructions: true, Language: true, Extras: true, Formats: []string{"wav", "pcm", "mp3"}, Rate: 24000,
+		Voices:    []*v1.ModelVoice{{Name: "Vivian", Language: "zh", Gender: "female"}},
+		Languages: []string{"en", "zh"},
+		Params: []*v1.Param{
+			{Name: "num_step", Label: "Steps", Type: v1.ParamType_PARAM_TYPE_INT, Default: "32", Min: 1, Max: 64, Description: "Fewer are faster"},
+			{Name: "denoise", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "true", Advanced: true},
+		}}
 }
 
 func (s speaking) SpeechFamily(id string) string {
@@ -115,12 +121,16 @@ func TestSpeechTools(t *testing.T) {
 		return res
 	}
 
-	// The routes say what a voice may be made of
+	// The routes say what each takes
 	routes := call(t, cs, "list_speech_routes", map[string]any{}, "")
 	speech := routes["speech"].([]any)[0].(map[string]any)
-	family := speech["family"].(map[string]any)
-	if speech["name"] != "tts" || family["id"] != "omnivoice" || family["clones"] != true || family["designs"] != true || len(family["attributes"].([]any)) == 0 || routes["transcription"].([]any)[0] != "stt" {
+	voice := speech["voices"].([]any)[0].(map[string]any)
+	if speech["name"] != "tts" || speech["runtime"] != "vllm" || speech["reference"] != true || speech["transcript"] != true || routes["default_speech"] != "tts" ||
+		voice["name"] != "Vivian" || voice["language"] != "zh" || len(speech["params"].([]any)) != 2 {
 		t.Fatalf("speech routes %v", routes)
+	}
+	if writes := routes["transcribers"].([]any)[0].(map[string]any); writes["name"] != "stt" || writes["native"] != true || routes["default_transcription"] != "stt" {
+		t.Fatalf("transcribers: %v", routes["transcribers"])
 	}
 
 	// Speaking answers the clip as audio with a note of what it is, with no model named since one route speaks
@@ -137,8 +147,16 @@ func TestSpeechTools(t *testing.T) {
 	if note["seconds"] != 1.2 || note["media_type"] != "audio/wav" || note["trace"] == "" {
 		t.Fatalf("speak noted %v", note)
 	}
-	call(t, cs, "speak", map[string]any{"text": " "}, "it is empty")
-	call(t, cs, "speak", map[string]any{"text": "Hi.", "format": "aiff"}, "not mp3, wav, flac or opus")
+	// What is said and the format it is asked in are the route's to judge
+	if res := raw("speak", map[string]any{"text": "Hi.", "format": "aiff"}); res.IsError {
+		t.Fatalf("speak in a format of the route's: %v", res.Content[0])
+	}
+	mu.Lock()
+	whole := asked[len(asked)-1]
+	mu.Unlock()
+	if whole["response_format"] != "aiff" || whole["input"] != "Hi." {
+		t.Fatalf("the route was asked %v", whole)
+	}
 	call(t, cs, "speak", map[string]any{"text": "Hi.", "model": "nobody"}, "nobody")
 
 	// A recording is written out, from base64, and its format read from its own bytes
@@ -163,6 +181,29 @@ func TestSpeechTools(t *testing.T) {
 	if preset["kind"] != "VOICE_KIND_PRESET" {
 		t.Fatalf("preset %v", preset)
 	}
+	// A voice keeps settings for its model as they are given, and a request carries its own over them
+	slow := call(t, cs, "create_voice", map[string]any{"name": "slow", "preset": "Vivian", "model": "tts", "params": map[string]any{"num_step": "many"}}, "")["voice"].(map[string]any)
+	if slow["params"].(map[string]any)["num_step"] != "many" {
+		t.Fatalf("kept settings %v", slow["params"])
+	}
+	tuned := call(t, cs, "create_voice", map[string]any{"name": "tuned", "preset": "Vivian", "model": "tts", "params": map[string]any{"num_step": 48, "denoise": false}}, "")["voice"].(map[string]any)
+	if got := tuned["params"].(map[string]any); got["num_step"] != "48" || got["denoise"] != "false" {
+		t.Fatalf("kept settings %v", got)
+	}
+	if res := raw("speak", map[string]any{"text": "Hello with settings.", "voice": "tuned", "format": "wav", "params": map[string]any{"num_step": 8}}); res.IsError {
+		t.Fatalf("speak with settings: %v", res.Content[0])
+	}
+	mu.Lock()
+	sent, _ := asked[len(asked)-1]["extra_params"].(map[string]any)
+	named := asked[len(asked)-1]["voice"]
+	mu.Unlock()
+	if sent["num_step"] != 8.0 || sent["denoise"] != false || named != "Vivian" {
+		t.Fatalf("spoken in %v with settings %v", named, sent)
+	}
+	call(t, cs, "update_voice", map[string]any{"id": "tuned", "params": map[string]any{"num_step": "many"}}, "")
+	call(t, cs, "update_voice", map[string]any{"id": "tuned", "params": map[string]any{"num_step": []int{1}}}, "neither a number, a switch nor words")
+	call(t, cs, "delete_voice", map[string]any{"id": "tuned"}, "")
+	call(t, cs, "delete_voice", map[string]any{"id": "slow"}, "")
 	// A designed voice is spoken once from its instructions and kept as the clip it made
 	designed := call(t, cs, "create_voice", map[string]any{"name": "narrator", "instructions": "male, low pitch", "model": "tts", "text": "This is the sentence a designed voice is kept saying."}, "")["voice"].(map[string]any)
 	if designed["kind"] != "VOICE_KIND_DESIGNED" || designed["transcript"] != "This is the sentence a designed voice is kept saying." || designed["sample"] == nil {

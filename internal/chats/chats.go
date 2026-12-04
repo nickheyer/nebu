@@ -157,7 +157,7 @@ func (m *Manager) RetryTurn(ctx context.Context, owner db.ChatOwner, id, turnID 
 			return nil, fmt.Errorf("%w: turn %q is a tool's answer, ask again from the turn that called the tool", ErrChat, turnID)
 		}
 		if at == 0 {
-			return nil, fmt.Errorf("%w: no turn comes before turn %q for the model to answer", ErrChat, turnID)
+			return nil, fmt.Errorf("%w: no earlier message is available for regenerating turn %q", ErrChat, turnID)
 		}
 		return turns[:at], nil
 	})

@@ -10,21 +10,16 @@
 	import { volume } from '#lib/audio/pcm.js';
 	import { clock } from '#lib/pages/chat/voice.svelte.js';
 	import VoiceEditor from '#lib/pages/voices/VoiceEditor.svelte';
+	import { settingsSummary } from '#lib/pages/voices/voices.js';
 	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
-	import { VoiceKind, VoiceKindSchema, VoiceSchema, type SpeechRoute, type Voice } from '#lib/proto/nebu/v1/voice_pb.js';
+	import { VoiceKindSchema, VoiceSchema, type SpeechRoute, type Voice } from '#lib/proto/nebu/v1/voice_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
-	import Dialog from '#lib/ui/Dialog.svelte';
 	import Empty from '#lib/ui/Empty.svelte';
 	import List from '#lib/ui/List.svelte';
 	import ListRow from '#lib/ui/ListRow.svelte';
 	import RowAction from '#lib/ui/RowAction.svelte';
 	import SearchBox from '#lib/ui/SearchBox.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
-	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
-	import Slider from '#lib/ui/fields/Slider.svelte';
-	import Switch from '#lib/ui/fields/Switch.svelte';
-	import Text from '#lib/ui/fields/Text.svelte';
-	import Textarea from '#lib/ui/fields/Textarea.svelte';
 	import Card from '#lib/ui/layout/Card.svelte';
 	import PageHeader from '#lib/ui/layout/PageHeader.svelte';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
@@ -51,9 +46,9 @@
 		try {
 			const res = await rpc.voices.listSpeechRoutes({});
 			routes = res.speech;
-			transcribes = res.transcription.length > 0;
+			transcribes = res.transcribers.length > 0;
 		} catch (err) {
-			toast.error('Speech routes failed to list', reason(err));
+			toast.error('Could not load speech routes', reason(err));
 		} finally {
 			routesLoaded = true;
 		}
@@ -117,33 +112,18 @@
 		};
 	});
 
-	let making = $state(false);
-
+	// The form that makes a voice, and changes the one it is given
+	let editorOpen = $state(false);
 	let editing = $state<Voice>();
-	let editOpen = $state(false);
-	let saving = $state(false);
-	let draft = $state({ name: '', description: '', language: '', transcript: '', instructions: '', speed: undefined as number | undefined, shared: false, consent: '' });
+
+	function make() {
+		editing = undefined;
+		editorOpen = true;
+	}
 
 	function edit(v: Voice) {
 		editing = v;
-		draft = { name: v.name, description: v.description, language: v.language, transcript: v.transcript, instructions: v.instructions, speed: v.speed || undefined, shared: v.shared, consent: v.consent };
-		editOpen = true;
-	}
-
-	async function save() {
-		const v = editing;
-		if (!v) return;
-		saving = true;
-		try {
-			await rpc.voices.updateVoice({ voice: create(VoiceSchema, { ...v, name: draft.name.trim(), description: draft.description.trim(), language: draft.language.trim(), transcript: draft.transcript.trim(), instructions: draft.instructions.trim(), speed: draft.speed ?? 0, shared: draft.shared, consent: draft.consent.trim() }) });
-			toast.success(`Saved ${draft.name.trim()}`);
-			editOpen = false;
-			list.refresh();
-		} catch (err) {
-			toast.error('Save failed', reason(err));
-		} finally {
-			saving = false;
-		}
+		editorOpen = true;
 	}
 
 	async function remove(v: Voice) {
@@ -157,15 +137,23 @@
 	}
 
 	const voices = $derived([...list.items].sort((a, b) => Number(b.mine) - Number(a.mine) || a.name.localeCompare(b.name)));
-	const editNeeds = $derived(!draft.name.trim() ? 'Name the voice' : editing?.sample && editing.kind !== VoiceKind.PRESET && !draft.transcript.trim() ? 'A voice needs the words its clip says' : draft.shared && editing?.kind === VoiceKind.CLONED && !editing.shared && !draft.consent.trim() ? 'Say who agreed to their voice being shared' : '');
+
+	// What the list says of one voice beyond its record: whether its route is running, and its settings
+	function standing(v: Voice) {
+		const route = routes.find((r) => r.name === v.model);
+		const idle = routesLoaded && v.model !== '' && !route;
+		// What the voice is, for one that says nothing more of itself
+		const own = v.preset ? `${v.preset}, a built-in voice from ${v.model || 'a model'}` : '';
+		return { idle, set: settingsSummary(v, route), own };
+	}
 </script>
 
 <PageHeader />
 
-<Card title="Voices" info="A voice is made once and named after: in chat, in a call, and as the voice of a speech request" flush>
+<Card title="Voices" info="Save voices to use by name in chats, calls and speech requests." flush>
 	{#snippet tools()}
 		<SearchBox bind:value={query} label="Search voices" />
-		<NeoButton class="primary" elevation={2} onclick={() => (making = true)}>{#snippet icon()}<PlusIcon size={16} />{/snippet}Voice</NeoButton>
+		<NeoButton class="primary" elevation={2} onclick={make}>{#snippet icon()}<PlusIcon size={16} />{/snippet}Voice</NeoButton>
 	{/snippet}
 	{#if !list.settled}
 		<Skeleton rows={3} secondary="24ch" />
@@ -174,36 +162,38 @@
 	{:else if voices.length === 0 && query}
 		<Empty icon={UserSoundIcon} text="No voices match" />
 	{:else if voices.length === 0}
-		<Empty icon={UserSoundIcon} text="No voices" hint={routesLoaded && routes.length === 0 ? 'A voice is spoken by a speech model, and none is running' : 'Clone one from a recording, describe one, or name one a model speaks in'} action="Make a voice" onclick={() => (making = true)} primary />
+		<Empty icon={UserSoundIcon} text="No voices" hint={routesLoaded && routes.length === 0 ? 'Start a speech model to create and use voices.' : 'Clone a recording, describe a new voice, or customize a built-in voice.'} action="Create voice" onclick={make} primary />
 	{:else}
-		<List head={{ primary: 'Voice', secondary: 'What it is', facts: ['Kind', 'Model', 'Language', 'Clip'] }}>
+		<List head={{ primary: 'Voice', secondary: 'Description', facts: ['Kind', 'Model', 'Settings', 'Language', 'Clip'] }}>
 			{#each voices as v (v.id)}
+				{@const now = standing(v)}
 				<ListRow
-					lamp={v.error ? 'warning' : 'success'}
+					lamp={v.error || now.idle ? 'warning' : 'success'}
 					shape={v.mine ? 'filled' : 'hollow'}
 					primary={v.name}
 					primaryTip={v.mine ? (v.shared ? 'Yours, shared with every account' : 'Yours') : 'Shared with you by another account'}
-					secondary={v.error || v.description || v.instructions || v.transcript}
-					secondaryColor={v.error ? 'warning' : undefined}
-					secondaryTip={v.error ? `It cannot speak now: ${v.error}` : undefined}
+					secondary={v.error || (now.idle ? `${v.model} is not running` : '') || v.description || v.instructions || v.transcript || now.own}
+					secondaryColor={v.error || now.idle ? 'warning' : undefined}
+					secondaryTip={v.error ? `Voice unavailable: ${v.error}` : now.idle ? `The voice was made for ${v.model}, which is not running. Start it or select another model in the voice settings.` : undefined}
 					facts={[
 						{ value: enumLabel(VoiceKindSchema, v.kind) },
-						{ value: v.model || 'any', tip: v.model ? undefined : 'Any running model that can speak it' },
-						{ value: v.language || '—' },
-						{ value: v.sample ? clock(Math.round(v.sample.seconds)) : '—', tip: v.sample ? undefined : 'A preset speaks as its model does and has no clip' }
+						{ value: v.model || 'any', tip: v.model ? (now.idle ? 'Not running' : undefined) : 'Any running model that can speak it' },
+						{ value: now.set || 'N/A', tip: now.set || "Uses the model default settings", clip: true },
+						{ value: v.language || 'N/A' },
+						{ value: v.sample ? clock(Math.round(v.sample.seconds)) : 'N/A', tip: v.sample ? undefined : 'Built-in voices have no reference clip' }
 					]}
 					menu={v.mine
 						? [
 								{ label: 'Edit', onclick: () => edit(v) },
-								...(v.sample ? [{ label: 'Hear its clip', onclick: () => playClip(v) }] : []),
+								...(v.sample ? [{ label: 'Play sample', onclick: () => playClip(v) }] : []),
 								{ label: 'Delete', danger: true, confirm: `Delete ${v.name}?`, onclick: () => remove(v) }
 							]
 						: v.sample
-							? [{ label: 'Hear its clip', onclick: () => playClip(v) }]
+							? [{ label: 'Play sample', onclick: () => playClip(v) }]
 							: undefined}
 				>
 					{#snippet action()}
-						<RowAction label={playing === v.id ? 'Stop' : 'Hear it'} play={playing !== v.id} loading={fetching === v.id} disabled={!!v.error} onclick={() => play(v)} />
+						<RowAction label={playing === v.id ? 'Stop' : 'Preview'} play={playing !== v.id} loading={fetching === v.id} disabled={!!v.error} onclick={() => play(v)} />
 					{/snippet}
 				</ListRow>
 			{/each}
@@ -211,25 +201,4 @@
 	{/if}
 </Card>
 
-<VoiceEditor bind:open={making} {routes} {transcribes} canShare={account.reads} onsaved={() => list.refresh()} />
-
-<Dialog bind:open={editOpen} title="Edit {editing?.name ?? 'voice'}" confirm="Save" busy={saving} needs={editNeeds} onconfirm={save}>
-	<Text bind:value={draft.name} label="Name" info="What a request's voice field says" max={64} required />
-	<Text bind:value={draft.description} label="Description" max={1000} />
-	<FieldRow>
-		<Text bind:value={draft.language} label="Language" info="What it speaks unless a request names another" unset="whatever the text is in" max={64} />
-		<Slider bind:value={draft.speed} min={0.5} max={2} step={0.05} label="Speed" resting={1} optional />
-	</FieldRow>
-	{#if editing?.sample}
-		<Textarea bind:value={draft.transcript} label="What the clip says" info="A speech model carries on from the clip and its words, so a wrong word here spoils the voice" rows={2} maxRows={6} max={4000} />
-	{/if}
-	{#if editing?.kind !== VoiceKind.PRESET || draft.instructions}
-		<Textarea bind:value={draft.instructions} label={editing?.kind === VoiceKind.DESIGNED ? 'Design' : 'Style'} info="Sent with every request in this voice, in the words its model takes" rows={1} maxRows={4} max={4000} />
-	{/if}
-	{#if account.reads || editing?.shared}
-		<Switch bind:checked={draft.shared} label="Share with every account" />
-		{#if draft.shared && editing?.kind === VoiceKind.CLONED}
-			<Text bind:value={draft.consent} label="Consent" info="Who agreed to their voice being copied, and how" max={1000} required />
-		{/if}
-	{/if}
-</Dialog>
+<VoiceEditor bind:open={editorOpen} voice={editing} {routes} {transcribes} canShare={account.reads} onsaved={() => list.refresh()} />

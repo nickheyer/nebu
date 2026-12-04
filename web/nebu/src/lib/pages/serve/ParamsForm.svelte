@@ -12,8 +12,10 @@
 		supplied = {},
 		states = [],
 		// The word before what an unset parameter rests on
-		restingWord = 'Default'
-	}: { params: Param[]; values?: Record<string, string>; supplied?: Record<string, string>; states?: ParamState[]; restingWord?: string } = $props();
+		restingWord = 'Default',
+		// The heading over the parameters that name no group of their own
+		title = 'Parameters'
+	}: { params: Param[]; values?: Record<string, string>; supplied?: Record<string, string>; states?: ParamState[]; restingWord?: string; title?: string } = $props();
 
 	type Group = { title: string; plain: Param[]; advanced: Param[] };
 	type Cell = { param: Param; units: number };
@@ -48,9 +50,9 @@
 		const by = new Map<string, Group>();
 		for (const p of params) {
 			if (folded.has(p.name) || !offered(p)) continue;
-			const title = p.group || 'Parameters';
-			const g = by.get(title) ?? { title, plain: [], advanced: [] };
-			by.set(title, g);
+			const head = p.group || title;
+			const g = by.get(head) ?? { title: head, plain: [], advanced: [] };
+			by.set(head, g);
 			(p.advanced ? g.advanced : g.plain).push(p);
 		}
 		return [...by.values()];

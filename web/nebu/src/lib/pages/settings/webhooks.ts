@@ -9,7 +9,7 @@ export const webhookEvents = [
 export const webhookFormats = [
 	{ value: WebhookFormat.EVENT, label: 'Event JSON', description: 'The event document' },
 	{ value: WebhookFormat.DISCORD, label: 'Discord', description: 'A line of text' },
-	{ value: WebhookFormat.SLACK, label: 'Slack', description: 'A line of text, Mattermost and Rocket.Chat too' }
+	{ value: WebhookFormat.SLACK, label: 'Slack', description: 'Text message. Also supports Mattermost and Rocket.Chat.' }
 ];
 
 // The kinds of tool server by the names the list and the editor share

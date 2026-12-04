@@ -312,7 +312,7 @@ func TestTokensInOutRefusals(t *testing.T) {
 	}{
 		{"http without tokenizer", modelBody("http"), http.StatusInternalServerError, "holds no tokenizer.json"},
 		{"grpc without tokenizer", modelBody("grpc"), http.StatusInternalServerError, "holds no tokenizer.json"},
-		{"chat logprobs over json", strings.Replace(modelBody("ready"), `"max_tokens":8`, `"max_tokens":8,"logprobs":true`, 1), http.StatusBadRequest, "logprobs on a chat are refused"},
+		{"chat logprobs over json", strings.Replace(modelBody("ready"), `"max_tokens":8`, `"max_tokens":8,"logprobs":true`, 1), http.StatusBadRequest, "chat logprobs are unsupported"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -425,7 +425,7 @@ func TestTokensRuntimeRenders(t *testing.T) {
 		{"text prompt", chat.OpenAICompletions, `{"model":"m","prompt":"hello there","max_tokens":4}`, false, chat.OpenAICompletions, map[string]any{"prompt": hello}, nil, ""},
 		{"id prompt", chat.OpenAICompletions, `{"model":"m","prompt":[5,6,7],"max_tokens":4}`, false, chat.OpenAICompletions, map[string]any{"prompt": []int{5, 6, 7}}, nil, ""},
 		{"embeddings", chat.OpenAIEmbeddings, `{"model":"m","input":["hello there","hi"]}`, false, chat.OpenAIEmbeddings, map[string]any{"input": [][]int{hello, hi}}, nil, ""},
-		{"chat logprobs", chat.OpenAIChat, `{"model":"m","messages":[{"role":"user","content":"hello there"}],"logprobs":true,"top_logprobs":2}`, false, "", nil, nil, "logprobs on a chat are refused"},
+		{"chat logprobs", chat.OpenAIChat, `{"model":"m","messages":[{"role":"user","content":"hello there"}],"logprobs":true,"top_logprobs":2}`, false, "", nil, nil, "chat logprobs are unsupported"},
 		{"sglang chat", chat.OpenAIChat, `{"model":"m","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"hello there"}],"max_tokens":8,"logprobs":true,"top_logprobs":2}`, true,
 			chat.OpenAIChat, map[string]any{"input_ids": chatIDs, "logprobs": true, "top_logprobs": 2, "messages": []map[string]any{{"role": "system", "content": "be brief"}, {"role": "user", "content": "hello there"}}}, []string{"prompt"}, ""},
 	}

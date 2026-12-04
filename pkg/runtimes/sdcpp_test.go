@@ -136,8 +136,10 @@ func TestSDCppLaunch(t *testing.T) {
 	if err != nil || !strings.Contains(strings.Join(cmd.Args, " "), "--backend cuda0") || cmd.Env["CUDA_VISIBLE_DEVICES"] != "" {
 		t.Fatalf("a set backend stays set with accelerators hidden: %v %v", cmd, err)
 	}
-	if _, err := rt.Launch(Launch{Params: params, Artifacts: map[string]string{"weights": "/w.gguf"}, Descriptor: sdDescriptor("flux", false, false)}); err == nil {
-		t.Fatal("no prepared directory should be refused")
+	// With no prepared directory the launch lays out no adapter directories and names none
+	cmd, err = rt.Launch(Launch{Params: params, Artifacts: map[string]string{"weights": "/w.gguf"}, Descriptor: sdDescriptor("flux", false, false)})
+	if err != nil || !strings.Contains(strings.Join(cmd.Args, " "), "--diffusion-model /w.gguf") || strings.Contains(strings.Join(cmd.Args, " "), "--lora-model-dir") {
+		t.Fatalf("no prepared directory: %v %v", cmd, err)
 	}
 }
 
@@ -191,9 +193,10 @@ func TestSDCppLaunchPipeline(t *testing.T) {
 	if err != nil || !strings.Contains(strings.Join(cmd.Args, " "), "--vae /elsewhere/vae.safetensors") {
 		t.Fatalf("explicit file path changed: %v %v", cmd, err)
 	}
-	// Reject pipelines without stored files.
-	if _, err := rt.Launch(Launch{Name: "h3", Params: params, Artifacts: map[string]string{"weights": "/w", "prepared_dir": prepared}, Install: Install{Path: "/bin/sd-server"}, Descriptor: d}); err == nil {
-		t.Fatal("no stored model should be refused")
+	// A pipeline with no stored files gives the server the group's weights, which is the server's to load or refuse
+	cmd, err = rt.Launch(Launch{Name: "h3", Params: params, Artifacts: map[string]string{"weights": "/w", "prepared_dir": prepared}, Install: Install{Path: "/bin/sd-server"}, Descriptor: d})
+	if err != nil || !strings.Contains(strings.Join(cmd.Args, " "), "--diffusion-model /w") {
+		t.Fatalf("no stored model: %v %v", cmd, err)
 	}
 }
 

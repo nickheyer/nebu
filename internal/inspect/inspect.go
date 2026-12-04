@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"os"
@@ -110,12 +111,15 @@ func planContexts(contexts []uint32, d *v1.Descriptor, named bool) []uint32 {
 	return append(out, max)
 }
 
-// Prefers installed runtimes that support the format. Explicit requests and
-// formats with no installed runtime include all compatible runtimes.
-func (i *Inspector) planners(list []runtimes.Runtime, formatID string, kind v1.ModelKind, named bool) []runtimes.Runtime {
+// Prefers installed runtimes that list themselves for the model. With none installed, every runtime that does.
+// A runtime the request names is planned as named.
+func (i *Inspector) planners(list []runtimes.Runtime, d *v1.Descriptor, named bool) []runtimes.Runtime {
+	if named {
+		return list
+	}
 	var accepting, installed []runtimes.Runtime
 	for _, rt := range list {
-		if !runtimes.Accepts(rt, formatID, kind) {
+		if !runtimes.Loads(rt, d.GetFormatId(), d) {
 			continue
 		}
 		accepting = append(accepting, rt)
@@ -123,7 +127,7 @@ func (i *Inspector) planners(list []runtimes.Runtime, formatID string, kind v1.M
 			installed = append(installed, rt)
 		}
 	}
-	if named || len(installed) == 0 {
+	if len(installed) == 0 {
 		return accepting
 	}
 	return installed
@@ -144,9 +148,9 @@ func (i *Inspector) constraint(ctx context.Context, slotID string) (*Constraint,
 	return i.Constrain.Constrain(ctx, slotID, profile)
 }
 
-// Selects a runtime reading the format on this host, preferring one serving the model's kind,
+// Selects a runtime reading the format on this host, preferring one that says it serves the model,
 // then an installed one
-func (i *Inspector) DefaultRuntime(profile *v1.HostProfile, formatID string, kind v1.ModelKind) (runtimes.Runtime, error) {
+func (i *Inspector) DefaultRuntime(profile *v1.HostProfile, formatID string, d *v1.Descriptor) (runtimes.Runtime, error) {
 	var best runtimes.Runtime
 	bestRank := -1
 	for _, rt := range i.Runtimes.List() {
@@ -154,7 +158,7 @@ func (i *Inspector) DefaultRuntime(profile *v1.HostProfile, formatID string, kin
 			continue
 		}
 		rank := 0
-		if runtimes.Accepts(rt, formatID, kind) {
+		if runtimes.Loads(rt, formatID, d) {
 			rank += 2
 		}
 		if i.installed(rt) {
@@ -539,7 +543,7 @@ func (i *Inspector) Inspect(ctx context.Context, req *v1.InspectRequest) (*v1.In
 		}
 		resp.Descriptors = append(resp.Descriptors, d)
 		// Prefer installed runtimes that support the format.
-		for _, rt := range i.planners(list, d.GetFormatId(), d.GetKind(), named) {
+		for _, rt := range i.planners(list, d, named) {
 			// A provider's model loads nothing here, so it has one row saying so, at the context its provider reports
 			if rt.Policy() == nil {
 				resp.Rows = append(resp.Rows, &v1.FitRow{Group: d.GetGroup(), RuntimeId: rt.ID(), Context: servedContext(d), Plan: RemotePlan(false), Free: RemotePlan(true)})
@@ -554,7 +558,7 @@ func (i *Inspector) Inspect(ctx context.Context, req *v1.InspectRequest) (*v1.In
 				overrides := withContext(runtimes.Merge(i.defaults(rt), layered), rt.Policy().ContextParam, n)
 				// Report fit against both available and total memory.
 				self := i.stored(req.GetSourceId(), req.GetRepo(), d.GetGroup())
-				beside := withListedParts(companions, model, listed, groups[idx], d)
+				beside := i.withListedParts(companions, model, listed, groups[idx], d)
 				plan, warning, err := i.plan(ctx, rt, d, profile, overrides, false, c.Placement, req.GetRepo(), self, beside, n == 0, c.InstallID)
 				var now *v1.MemoryPlan
 				if err == nil {
@@ -622,7 +626,7 @@ func (i *Inspector) Estimate(ctx context.Context, req *v1.EstimateRequest) (*v1.
 		runtimeID = c.RuntimeID
 	}
 	if runtimeID == "" {
-		fallback, err := i.DefaultRuntime(profile, formatID, d.GetKind())
+		fallback, err := i.DefaultRuntime(profile, formatID, d)
 		if err != nil {
 			return nil, err
 		}
@@ -648,7 +652,7 @@ func (i *Inspector) Estimate(ctx context.Context, req *v1.EstimateRequest) (*v1.
 	}
 	// A group asked of its source is sized with the parts its listing shows, a stored one with the ones stored beside it
 	if g != nil {
-		companions = withListedParts(companions, model, i.Formats.Groups(model), g, d)
+		companions = i.withListedParts(companions, model, i.Formats.Groups(model), g, d)
 	}
 	in, err := i.input(ctx, rt, d, profile, overrides, req.GetFree(), c.Placement, req.GetRepo(), self, companions)
 	if err != nil {
@@ -676,7 +680,29 @@ func (i *Inspector) Estimate(ctx context.Context, req *v1.EstimateRequest) (*v1.
 	if err != nil {
 		return nil, err
 	}
-	return &v1.EstimateResponse{Plan: plan, Descriptor_: d, Params: rt.Policy().ParamStates(in, plan), Warning: rt.Policy().PlanWarning(in, plan), Missing: missing}, nil
+	return &v1.EstimateResponse{Plan: plan, Descriptor_: d, Params: i.withChoices(ctx, rt, installID, rt.Policy().ParamStates(in, plan)), Warning: rt.Policy().PlanWarning(in, plan), Missing: missing}, nil
+}
+
+// Adds the values the launch's install offers for a param to the param's state.
+func (i *Inspector) withChoices(ctx context.Context, rt runtimes.Runtime, installID string, states []*v1.ParamState) []*v1.ParamState {
+	c, ok := rt.(runtimes.InstallChoices)
+	if !ok || i.Install == nil {
+		return states
+	}
+	install, err := i.Install(ctx, rt.ID(), installID)
+	if err != nil {
+		return states
+	}
+	choices := c.Choices(install)
+	for _, name := range slices.Sorted(maps.Keys(choices)) {
+		at := slices.IndexFunc(states, func(s *v1.ParamState) bool { return s.GetName() == name })
+		if at < 0 {
+			states = append(states, &v1.ParamState{Name: name})
+			at = len(states) - 1
+		}
+		states[at].Choices = choices[name]
+	}
+	return states
 }
 
 // Resolves missing slots and associates each part with its runtime param.
@@ -772,10 +798,10 @@ func withContext(params map[string]string, name string, n uint32) map[string]str
 	return out
 }
 
-// Keys cached headers by weight, config, and projector digests. Uses source paths
-// when digests are unavailable.
+// Keys cached headers by the builder revision and the weight, config, and projector digests.
+// Uses source paths when digests are unavailable.
 func rawKey(model *v1.Model, g *formats.Group) string {
-	parts := []string{"raw", g.FormatID}
+	parts := []string{"raw", g.FormatID, descriptor.Revision}
 	add := func(a *v1.Artifact) {
 		if a.GetSha256() != "" {
 			parts = append(parts, a.GetSha256())

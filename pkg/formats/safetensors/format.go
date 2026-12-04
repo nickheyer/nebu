@@ -243,7 +243,7 @@ func (Format) Precision(raw *v1.RawModel, _ string) formats.Words {
 
 func (Format) Metadata(raw *v1.RawModel) map[string]string {
 	out := map[string]string{}
-	for _, k := range []string{"torch_dtype", "dtype", "model_type", "_class_name", "quantization_config.quant_method", "quantization_config.bits", "__metadata__.format"} {
+	for _, k := range []string{"torch_dtype", "dtype", "model_type", "architectures", "_class_name", "quantization_config.quant_method", "quantization_config.bits", "__metadata__.format"} {
 		if v, ok := raw.GetMetadata()[k]; ok {
 			out[k] = v
 		}

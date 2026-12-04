@@ -2,7 +2,6 @@ package runtimes
 
 import (
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -62,9 +61,9 @@ func (NeMo) Params() []*v1.Param {
 		{Name: "n_ctx", Label: "Context length", Type: v1.ParamType_PARAM_TYPE_INT, Default: Auto, Solved: true, Unit: "tokens", Min: 256, Max: contextSpan, Step: 256, Group: groupContext, Flag: "--inference_max_seq_length",
 			Rule: contextRule},
 		intParam("max_batch_size", "Batch size", groupContext, "--max_batch_size", "32", "sequences", "requests served in one batch, each keeping a full length cache", 1, 0, 1, false),
-		placeholder("runtime's choice", intParam("micro_batch_size", "Micro-batch size", groupContext, "--micro_batch_size", "", "sequences", "sequences in one forward pass", 1, 0, 1, true)),
+		placeholder("Runtime default", intParam("micro_batch_size", "Micro-batch size", groupContext, "--micro_batch_size", "", "sequences", "sequences in one forward pass", 1, 0, 1, true)),
 		{Name: "batch_wait_timeout_s", Label: "Batch wait", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0, Max: 10, Step: 0.05, Unit: "seconds", Group: groupContext, Flag: "--batch_wait_timeout_s", Advanced: true,
-			Placeholder: "0.1", Description: "how long a request waits for others to fill its batch"},
+			Placeholder: "0.1", Description: "Maximum wait for more requests to fill a batch"},
 		intParam("num_gpus", "Devices", groupParallel, "--num_gpus", "1", "devices", "", 1, 0, 1, false),
 		intParam("tensor_model_parallel_size", "Tensor parallel", groupParallel, "--tensor_model_parallel_size", "1", "devices", "", 1, 0, 1, false),
 		intParam("pipeline_model_parallel_size", "Pipeline parallel", groupParallel, "--pipeline_model_parallel_size", "1", "devices", "", 1, 0, 1, false),
@@ -85,12 +84,12 @@ func (NeMo) Params() []*v1.Param {
 		{Name: "enable_flash_decode", Label: "Flash decode", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: groupPerformance, Flag: "--enable_flash_decode"},
 		boolParam("legacy_model_format", "Legacy inference engine", groupPerformance, "--legacy_model_format", "use the static inference engine path", true),
 		placeholder("random", intParam("random_seed", "Seed", groupPerformance, "--random_seed", "", "", "sampling seed", 0, 0, 1, true)),
-		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--model_id", Placeholder: "the launch's name"},
+		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--model_id", Placeholder: "Launch name"},
 		placeholder("gpt", strParam("model_type", "Model type", groupServing, "--model_type", "model family the checkpoint loads as")),
 		boolParam("include_dashboard", "Ray dashboard", groupServing, "--include_dashboard", "serve the Ray dashboard beside the model", true),
 		strParam("runtime_env", "Ray runtime environment", groupServing, "--runtime_env", "a JSON object Ray gives every replica, such as environment variables"),
 		{Name: "model_id", Label: "Base model id", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupConversion, Advanced: true,
-			Description: "Hugging Face id the converter builds the NeMo 2 config from"},
+			Description: "Hugging Face model ID used to create the NeMo 2 configuration"},
 		{Name: "legacy_ckpt", Label: "Legacy checkpoint", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: groupConversion, Advanced: true, Flag: "--legacy_ckpt"},
 		{Name: "tokenizer_path", Label: "Converter tokenizer", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupConversion, Advanced: true, Placeholder: "checkpoint or base model", Description: "tokenizer file for a packed checkpoint"},
 		placeholder("sentencepiece", strParam("tokenizer_library", "Converter tokenizer library", groupConversion, "", "sentencepiece, megatron, or huggingface")),
@@ -110,7 +109,7 @@ var nemoConverterFlags = []struct{ param, flag string }{
 func (r NeMo) Launch(in Launch) (*Command, error) {
 	dir := in.Artifacts["weights_dir"]
 	if dir == "" {
-		return nil, fmt.Errorf("%w: the stored group has no directory", ErrParam)
+		dir = in.Model.GetPath()
 	}
 	p := in.Params.Clone()
 	if p.Str("served_model_name") == "" {
@@ -156,11 +155,13 @@ func nemoRayInit(p estimate.Params, metrics int) (string, error) {
 		options["num_cpus"] = n
 	}
 	if env := strings.TrimSpace(p.Str("runtime_env")); env != "" {
+		// What does not read as an object goes to Ray as it was written
 		var parsed map[string]any
-		if err := json.Unmarshal([]byte(env), &parsed); err != nil {
-			return "", fmt.Errorf("%w: runtime_env is not a JSON object: %v", ErrParam, err)
+		if json.Unmarshal([]byte(env), &parsed) == nil {
+			options["runtime_env"] = parsed
+		} else {
+			options["runtime_env"] = env
 		}
-		options["runtime_env"] = parsed
 	}
 	data, err := json.Marshal(options)
 	return string(data), err
@@ -171,18 +172,16 @@ func (NeMo) Prepares(formatID string) bool { return formatID == "nemo" }
 
 func (NeMo) Prepare(in Launch) (*Command, error) {
 	weights, out := in.Artifacts["weights"], in.Artifacts["prepared_dir"]
-	if weights == "" || out == "" {
-		return nil, fmt.Errorf("%w: converting needs the packed checkpoint and a directory to write", ErrParam)
-	}
 	modelID := in.Params.Str("model_id")
 	if modelID == "" {
 		modelID = in.Descriptor.GetMetadata()["tokenizer.type"]
 	}
-	if modelID == "" {
-		return nil, fmt.Errorf("%w: model_id is empty and the checkpoint names no tokenizer, set model_id to the base model's Hugging Face id", ErrParam)
+	args := []string{in.Install.Dir + "/convert_nemo1_to_nemo2.py", "--input_path", weights, "--output_path", out}
+	params := map[string]string{}
+	if modelID != "" {
+		args = append(args, "--model_id", modelID)
+		params["model_id"] = modelID
 	}
-	args := []string{in.Install.Dir + "/convert_nemo1_to_nemo2.py", "--input_path", weights, "--output_path", out, "--model_id", modelID}
-	params := map[string]string{"model_id": modelID}
 	for _, f := range nemoConverterFlags {
 		if v := in.Params.Str(f.param); v != "" {
 			args = append(args, f.flag, v)

@@ -80,7 +80,7 @@ func antReasoning(req *Request, tpl *v1.ChatTemplate) (map[string]json.RawMessag
 	}
 	switch {
 	case ask.off && tpl.GetThinking() == v1.Thinking_THINKING_ALWAYS:
-		return nil, bad("thinking is disabled, and model %s thinks on every request, its chat template reads no variable that turns thinking off", req.Model)
+		return nil, bad("thinking cannot be disabled for model %s. Its chat template has no option to disable reasoning.", req.Model)
 	case ask.off && tpl.GetThinking() == v1.Thinking_THINKING_SWITCHED:
 		return mapped, setSwitch(req.Extra, mapped, tpl.GetThinkingSwitch(), false)
 	case ask.off:
@@ -143,7 +143,7 @@ func FitEffort(req *Request, tpl *v1.ChatTemplate) (bool, error) {
 	if effort == "none" {
 		switch tpl.GetThinking() {
 		case v1.Thinking_THINKING_ALWAYS:
-			return false, bad("reasoning_effort none asks thinking off, and model %s thinks on every request, its chat template reads no variable that turns thinking off", req.Model)
+			return false, bad("reasoning_effort none is unsupported for model %s. Its chat template has no option to disable reasoning.", req.Model)
 		case v1.Thinking_THINKING_SWITCHED:
 			mapped := map[string]json.RawMessage{}
 			if err := setSwitch(req.Extra, mapped, tpl.GetThinkingSwitch(), false); err != nil {

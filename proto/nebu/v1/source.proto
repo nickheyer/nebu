@@ -34,7 +34,7 @@ enum SourceKind {
   SOURCE_KIND_OPENROUTER = 20;
   // Any server speaking the OpenAI API, local or remote
   SOURCE_KIND_OPENAI_COMPATIBLE = 21;
-  // The models a ChatGPT plan includes through OpenAI's Codex service, signed in to as Codex does
+  // Models available through a ChatGPT plan using the Codex service and sign-in flow.
   SOURCE_KIND_CODEX = 22;
 }
 
@@ -125,10 +125,10 @@ enum FacetInput {
 message Facet {
   string id = 1;
   string label = 2;
-  // Values a choice facet offers, and ranges a range facet offers to pick whole, each id a min..max.
+  // Available choices or preset ranges. Range IDs use min..max.
   repeated FacetValue values = 3;
-  // The provider takes several values in one request. Several values of a choice facet without it
-  // are searched one request each and merged, and a text facet without it takes one value.
+  // Whether the provider accepts multiple filter values per request. When false, choice filters use one request
+  // per value and merge the results. Text filters accept one value.
   bool multi = 4;
   FacetInput input = 6;
   // What the filter narrows results to, shown as a hint.
@@ -191,8 +191,8 @@ message SourceCapabilities {
   repeated string hidden_tags = 21;
   // Search result columns in display order.
   repeated HitColumn columns = 23;
-  // The ways a caller signs in to a provider serving models, none for a catalog of weights.
-  // token_present then says whether the caller keeps a credential for the source.
+  // Supported authentication methods for a model provider. Empty for weight catalogs. For providers,
+  // token_present indicates whether the caller has a credential for this source.
   repeated CredentialKind credentials = 24;
 }
 
@@ -229,6 +229,8 @@ message SearchHit {
   uint32 runtimes = 21;
   // Model kind from catalog metadata. Unspecified when unknown.
   ModelKind kind = 22;
+  // Every kind the model is when catalog metadata names more than one, kind first.
+  repeated ModelKind kinds = 23;
 }
 
 // One branch, tag, version, or variant of a repository
@@ -255,7 +257,7 @@ message ModelCard {
   SearchHit hit = 4;
 }
 
-// Lists configured sources, the ones whose id, name, or provider holds every word of the query
+// Lists configured sources matching every query word in their ID, name, or provider.
 message ListSourcesRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   string cursor = 2;
@@ -284,7 +286,8 @@ message SearchRequest {
   uint32 limit = 4 [(buf.validate.field).uint32.lte = 10000];
   string sort = 5;
   bool ascending = 6;
-  // Facet id to value: several values comma separated, a toggle as true, a range as min..max
+  // Filter values by facet ID. Separate multiple values with commas, use true for toggles, and min..max for
+  // ranges.
   map<string, string> filters = 7;
   string cursor = 8;
   string author = 9;

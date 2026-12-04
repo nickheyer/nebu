@@ -85,7 +85,7 @@
 		probing = nodeId;
 		try {
 			const res = await rpc.mesh.probe({ nodeId });
-			toast.success('Measured', plural(res.links.length, 'link'));
+			toast.success('Measured links');
 		} catch (err) {
 			toast.error('Measuring failed', reason(err));
 		} finally {

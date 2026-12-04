@@ -338,11 +338,11 @@ type callToolIn struct {
 // Adds every tool, each one a call of the service behind the API
 func (n *nebu) addTools(s *mcp.Server) {
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
-	mcp.AddTool(s, &mcp.Tool{Name: "list_models", Description: "Lists the models stored on this node with their formats, sizes, architectures, and where their files are", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in listModelsIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_models", Description: "Lists stored models with formats, sizes, architectures and file paths", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in listModelsIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.store.ListModels(ctx, connect.NewRequest(&v1.ListModelsRequest{}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "get_model", Description: "Reads one stored model with its files and what its header says of it, and with full its tensor groups layer by layer", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in getModelIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "get_model", Description: "Returns a stored model with its files and header metadata. Set full to include tensor groups for each layer.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in getModelIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.store.GetModel(ctx, connect.NewRequest(&v1.GetModelRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
@@ -362,7 +362,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.sources.Resolve(ctx, connect.NewRequest(&v1.ResolveRequest{SourceId: in.SourceID, Repo: in.Repo, Revision: in.Revision}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "inspect_model", Description: "Estimates which of a repository's weight groups fit this host's memory, per runtime and context length. A plan is an estimate from the file's header. What a launch then measures is the fact", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in inspectModelIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "inspect_model", Description: "Estimates which repository weight groups fit in host memory for each runtime and context length. Estimates use file headers. Actual memory use is measured after launch.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in inspectModelIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.estimate.Inspect(ctx, connect.NewRequest(&v1.InspectRequest{SourceId: in.SourceID, Repo: in.Repo, Revision: in.Revision, Groups: in.Groups, RuntimeIds: in.RuntimeIDs, Contexts: in.Contexts, Params: in.Params, SlotId: in.SlotID}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
@@ -374,15 +374,15 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.store.RemoveModel(ctx, connect.NewRequest(&v1.RemoveModelRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group, Gc: in.Gc}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_runtimes", Description: "Lists every runtime with whether this host can run it, what it lacks, and its install methods", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in fullIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_runtimes", Description: "Lists runtimes with host compatibility, missing requirements and installation methods", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in fullIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.runtimes.ListRuntimes(ctx, connect.NewRequest(&v1.ListRuntimesRequest{}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "get_runtime", Description: "Gets one runtime: whether this host can run it, what it lacks, and its install methods with their fields. Its launch params are list_params", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in getRuntimeIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "get_runtime", Description: "Returns runtime compatibility, missing requirements and installation methods with their settings. Use list_params for launch parameters.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in getRuntimeIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.runtimes.GetRuntime(ctx, connect.NewRequest(&v1.GetRuntimeRequest{Id: in.ID}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_installs", Description: "Lists installed runtimes with the path of each one's server binary, its version, and the facts probed of it", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in listInstallsIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_installs", Description: "Lists installed runtimes with binary paths, versions and detected capabilities", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in listInstallsIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.runtimes.ListInstalls(ctx, connect.NewRequest(&v1.ListInstallsRequest{RuntimeId: in.RuntimeID}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
@@ -401,7 +401,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.instance.Run(ctx, connect.NewRequest(run))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "preview_run", Description: "Renders the command a run would launch with and the parameters it resolves, starting nothing", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in runModelIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "preview_run", Description: "Previews the launch command and resolved parameters without starting a model", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in runModelIn) (*mcp.CallToolResult, any, error) {
 		run, err := in.request()
 		if err != nil {
 			return nil, nil, err
@@ -413,15 +413,15 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.instance.StopInstance(ctx, connect.NewRequest(&v1.StopInstanceRequest{Id: in.ID}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "start_model", Description: "Starts a stopped or failed instance again under its id, planned against memory as it is now, and returns the instance and its startup task. An instance that ran in a slot starts again with relaunch_slot"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "start_model", Description: "Restarts a stopped or failed instance with the same ID, replanning for currently available memory. Returns the instance and startup task. Use relaunch_slot for instances assigned to a slot."}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.instance.StartInstance(ctx, connect.NewRequest(&v1.StartInstanceRequest{Id: in.ID}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "list_slots", Description: "Lists slots with the settings each launches with, the model each holds, and its state", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in fullIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_slots", Description: "Lists slots with launch settings, assigned models and states", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in fullIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.slots.ListSlots(ctx, connect.NewRequest(&v1.ListSlotsRequest{}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "swap_slot", Description: "Puts another model in a slot, or with no repo named launches the model it holds again, and returns the slot, instance, and task. The params and args given are tried on this launch, and the slot keeps them once it serves"}, func(ctx context.Context, _ *mcp.CallToolRequest, in swapSlotIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "swap_slot", Description: "Replaces the model in a slot, or relaunches the current model if repo is omitted. Returns the slot, instance and task. Supplied params and args are saved to the slot after the model starts serving."}, func(ctx context.Context, _ *mcp.CallToolRequest, in swapSlotIn) (*mcp.CallToolResult, any, error) {
 		run := &v1.RunRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group, RuntimeId: in.RuntimeID, InstallId: in.InstallID, Params: in.Params, Args: in.Args}
 		if run.GetRepo() == "" {
 			cur, err := n.slots.GetSlot(ctx, connect.NewRequest(&v1.GetSlotRequest{Id: in.SlotID}))
@@ -446,7 +446,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 		return n.as(false)(msgOf(r, err))
 	})
 	n.addSlotTools(s)
-	mcp.AddTool(s, &mcp.Tool{Name: "list_routes", Description: "Lists the model names the gateway serves, what each maps to, and how each takes tools", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "list_routes", Description: "Lists served model names, route targets and tool settings", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.gateway.ListRoutes(ctx, connect.NewRequest(&v1.ListRoutesRequest{}))
 		return n.as(false)(msgOf(r, err))
 	})
@@ -495,7 +495,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.tasks.ListTasks(ctx, connect.NewRequest(&v1.ListTasksRequest{ActiveOnly: in.ActiveOnly}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "get_task", Description: "Reads one task with its state, progress, error, and the end of its log, the whole log with full", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in getTaskIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "get_task", Description: "Returns a task with its state, progress, error and log tail. Set full to include the entire log.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in getTaskIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.tasks.GetTask(ctx, connect.NewRequest(&v1.GetTaskRequest{Id: in.ID}))
 		tail := int(in.Tail)
 		if tail == 0 && !in.Full {
@@ -542,7 +542,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.mesh.ListFormations(ctx, connect.NewRequest(&v1.ListFormationsRequest{RunningOnly: in.RunningOnly}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "chat", Description: "Sends a prompt to a model the gateway serves and returns its reply with what it measured: prompt and completion tokens, seconds to the first token, and tokens per second for reading the prompt and for writing the answer. pad_tokens times a long prompt", Annotations: ro}, n.chat)
+	mcp.AddTool(s, &mcp.Tool{Name: "chat", Description: "Sends a prompt to a served model. Returns the response, prompt and completion token counts, time to first token, and prompt and generation throughput. Use pad_tokens to measure long-prompt performance.", Annotations: ro}, n.chat)
 	mcp.AddTool(s, &mcp.Tool{Name: "generate_image", Description: "Makes images with a diffusion model the gateway serves"}, n.image)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_tool_servers", Description: "Lists the configured tool servers with their states and tools", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in listToolServersIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.tools.ListToolServers(ctx, connect.NewRequest(&v1.ListToolServersRequest{Mesh: in.Mesh}))

@@ -69,12 +69,12 @@ Nebu stores model weights, installs inference runtimes, and serves models behind
 
 ## Speech
 
-- A speech model answers text with audio. It runs as any model does: `pull_model`, `create_slot`, `run_model`. `list_speech_routes` then lists its route with what its family takes: a recording to clone, a design in words, voices of its own.
-- `speak` says a text and answers the clip. The gateway speaks a long text a few sentences at a time, so its length needs no care. `transcribe` writes out a recording through a route that transcribes.
-- A voice is made once and named after. `create_voice` makes one from a recording (cloned), from `instructions` (designed: spoken once and kept as a clip, so it sounds the same every time), or from a name the model speaks in (preset). Its name is then the `voice` of `speak`, of `/v1/audio/speech`, and of a spoken conversation.
-- Where a route lists `attributes`, a design is those words and no others: at most one from each, joined by commas, such as `female, young adult, british accent`.
+- A speech model answers text with audio. It runs as any model does: `pull_model`, `create_slot`, `run_model`. `list_speech_routes` then lists its route with what it takes: `reference` (a voice can be cloned from a recording, and designed where `instructions` is also set), its `voices`, its `params`, its `languages`, and its `default_voice`. Read the route before speaking through it.
+- `speak` says a text and answers the clip. The gateway speaks a long text a few sentences at a time.
+- A route's `params` are settings by name. They ride `params` on `speak` for one request, and on `create_voice` and `update_voice` to keep them with a voice. A request's value wins over the voice's.
+- A voice is made once and named after. `create_voice` makes one from a recording (cloned), from `instructions` (designed: spoken once and kept as a clip), or from a name among the route's `voices` (preset). Its name is then the `voice` of `speak`, of `/v1/audio/speech`, and of a spoken conversation. One of a route's own voices can also be named directly.
+- `transcribe` transcribes a recording. `list_speech_routes` lists what can under `transcribers`: a transcription model, or an audio chat model the gateway asks.
 - A recording reaches these tools as base64 or as a link. They read no file of the host.
-- Clone only a voice whose owner agreed to it. Sharing a cloned voice with every account takes `consent`, saying who agreed and how.
 - A spoken conversation, over a WebSocket at `/v1/realtime?model=NAME`, needs three ready routes: one that transcribes, the model that answers, and one that speaks.
 
 ## The web

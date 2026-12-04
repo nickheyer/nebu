@@ -281,9 +281,13 @@ type Gateway struct {
 	videos     *videoStore
 	// The voices kept for callers that named none
 	holds *holds
+	// What speech routes' servers said of themselves
+	said speechSaid
 	// Spoken conversations open now, their count and each by its id
 	sessions      atomic.Int64
 	conversations sync.Map
+	// Open speech sockets, by id
+	speechSockets sync.Map
 	jobs          *forwardedJobs
 	// One plugin of each handoff type, the relay calling the one a scheduler profile or runtime names
 	handoffs map[string]requestcontrol.Handoff
@@ -411,6 +415,7 @@ const (
 func (g *Gateway) Run(ctx context.Context) {
 	g.manager.SetSchedulerDeps(ctx, g)
 	defer g.closeConversations()
+	defer g.closeSpeechSockets()
 	defer g.index.Close()
 	defer g.flow.Close()
 	defer g.conns.close()

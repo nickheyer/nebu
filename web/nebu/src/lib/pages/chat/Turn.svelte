@@ -168,10 +168,10 @@
 				<NeoTextarea bind:value={draft} rows={2} elevation={-1} placement="inside" floating={false} width="100%" resize="none" autoResize={{ min: 2, max: 16 }} aria-label="Message text" />
 				<div class="editfoot">
 					<span class="secondary note">
-						{#if later > 0 && user}Saving removes the {plural(later, 'message')} after this one and asks the model again{:else if later > 0}Saving removes the {plural(later, 'message')} after this one{:else if user}Saving asks the model again{/if}
+						{#if later > 0 && user}Saving removes the {plural(later, 'message')} after this one and regenerates the response{:else if later > 0}Saving removes the {plural(later, 'message')} after this one{:else if user}Saving regenerates the response{/if}
 					</span>
 					<NeoButton text onclick={() => (editing = false)}>Cancel</NeoButton>
-					<NeoButton class="primary" elevation={2} disabled={draft.trim() === '' || (draft === turn.text && !user)} onclick={saveEdit}>{user ? 'Save and ask again' : 'Save'}</NeoButton>
+					<NeoButton class="primary" elevation={2} disabled={draft.trim() === '' || (draft === turn.text && !user)} onclick={saveEdit}>{user ? 'Save and regenerate' : 'Save'}</NeoButton>
 				</div>
 			</div>
 		{:else}
@@ -245,10 +245,10 @@
 			{#if editable}<TurnAction label="Edit" icon={PencilSimpleIcon} onact={startEdit} />{/if}
 			{#if onretry}
 				<TurnAction
-					label={user ? 'Ask again from here' : 'Write this answer again'}
+					label={user ? 'Regenerate from here' : 'Regenerate response'}
 					icon={ArrowsClockwiseIcon}
-					question={beyond > 0 ? (user ? `This removes the ${plural(later, 'message')} after it and writes a new answer` : `This writes the answer again and removes the ${plural(later, 'message')} after it`) : undefined}
-					confirm="Ask again"
+					question={beyond > 0 ? (user ? `Remove the next ${plural(later, 'message')} and regenerate the response?` : `Regenerate this response and remove the next ${plural(later, 'message')}?`) : undefined}
+					confirm="Regenerate"
 					onact={onretry}
 				/>
 			{/if}

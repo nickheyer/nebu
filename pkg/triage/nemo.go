@@ -32,7 +32,7 @@ func (NeMo) Rules() []Rule {
 		},
 		{
 			ID:      "state-dict-mismatch",
-			Summary: "the checkpoint keys do not match the model the config builds",
+			Summary: "checkpoint keys do not match the configured model",
 			Hint:    "turn on legacy_ckpt for checkpoints written before Megatron Bridge",
 			Match:   anyOf("Missing key(s) in state_dict", "Unexpected key(s) in state_dict", "legacy checkpoint"),
 		},
@@ -64,7 +64,7 @@ func (NeMo) Rules() []Rule {
 		{
 			ID:      "missing-module",
 			Summary: "the install is missing a Python package",
-			Hint:    "rebuild the nemo recipe, the virtual environment is incomplete",
+			Hint:    "rebuild the nemo recipe to restore the incomplete virtual environment",
 			Match:   anyOf("ModuleNotFoundError", "No module named"),
 		},
 		{

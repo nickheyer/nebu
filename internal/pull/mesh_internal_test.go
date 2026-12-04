@@ -625,13 +625,13 @@ func TestDigestMatchesCatchesARecordBehindItsStore(t *testing.T) {
 	mesh.advertise = map[string][]*v1.StoredSummary{"a": {{SourceId: "hf", Repo: "org/model", Group: "Q4", DescriptorDigest: store.DescriptorDigest(stale)}}}
 	h = mesh.holder(a)
 	err := digestMatches(h, m)
-	if err == nil || !strings.Contains(err.Error(), "record is behind its store") {
+	if err == nil || !strings.Contains(err.Error(), "record is out of date") {
 		t.Fatalf("stale record: %v", err)
 	}
 	p := testPuller(t, ctx, nil)
 	p.Mesh = mesh
 	var notes []string
-	if _, err := p.meshLanding(ctx, mesh.Holders(ctx, "hf", "org/model", "Q4"), "hf", "org/model", "Q4", nil, "", &notes); err == nil || !strings.Contains(err.Error(), "behind its store") {
+	if _, err := p.meshLanding(ctx, mesh.Holders(ctx, "hf", "org/model", "Q4"), "hf", "org/model", "Q4", nil, "", &notes); err == nil || !strings.Contains(err.Error(), "record is out of date") {
 		t.Fatalf("the only holder behind its store fails the landing: %v", err)
 	}
 	mesh.advertise = map[string][]*v1.StoredSummary{"a": {{SourceId: "hf", Repo: "org/model", Group: "Q4"}}}

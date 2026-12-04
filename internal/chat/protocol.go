@@ -130,7 +130,7 @@ func native(p protocol, req *Request) (string, []byte, error) {
 	o := req.Origin
 	switch {
 	case o == nil:
-		return "", nil, bad("the request has no body of the client's own to pass through, so it needs translating")
+		return "", nil, bad("the original client request body is unavailable. Protocol translation is required.")
 	case p.Endpoint(o.Path) == None, o.Path == OpenAIResponses && !p.Traits().Responses:
 		return "", nil, bad("the runtime does not serve %s itself, so the request needs translating", o.Path)
 	}

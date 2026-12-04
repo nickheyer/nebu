@@ -43,30 +43,35 @@
 		}
 	}
 
+	// Whether the source still lacks a token of its own. A provider takes each account's credential instead, so one
+	// nobody has added a credential for yet is enabled all the same
+	function tokenless(s: SourceStatus): boolean {
+		const c = s.capabilities;
+		return !!c?.authRequired && !c.tokenPresent && c.credentials.length === 0;
+	}
+
 	function lampOf(s: SourceStatus): Lamp {
 		if (s.error) return 'error';
-		if (s.capabilities?.authRequired && !s.capabilities.tokenPresent) return 'warning';
+		if (tokenless(s)) return 'warning';
 		return 'success';
 	}
 
 	// Whether the source can be searched and pulled from, in the same three words on every width
 	function statusOf(s: SourceStatus): string {
-		const c = s.capabilities;
 		if (s.error) return 'failing';
-		if (c?.credentials.length && !c.tokenPresent) return 'needs a credential';
-		if (c?.authRequired && !c.tokenPresent) return 'needs a token';
+		if (tokenless(s)) return 'needs a token';
 		return 'ready';
 	}
 
 	function shapeOf(s: SourceStatus): DotShape {
-		return s.error ? 'filled' : s.capabilities?.authRequired && !s.capabilities.tokenPresent ? 'hollow' : 'filled';
+		return s.error ? 'filled' : tokenless(s) ? 'hollow' : 'filled';
 	}
 
 	// The reason behind a state, and whether a token is held when the source takes one
 	function statusTip(s: SourceStatus): string | undefined {
 		const c = s.capabilities;
-		if (c?.credentials.length) return s.error || (c.tokenPresent ? 'You keep a credential for it' : 'Add a credential under Profile, Providers');
-		return s.error || (c?.authRequired && !c.tokenPresent ? 'This source answers only with a token, set in its settings' : c?.tokenPresent ? 'A token is set' : undefined);
+		if (c?.credentials.length) return s.error || (c.tokenPresent ? 'You have a saved credential' : 'Add a credential under Profile, Providers');
+		return s.error || (c?.authRequired && !c.tokenPresent ? 'This source requires a token. Add it in the source settings.' : c?.tokenPresent ? 'A token is set' : undefined);
 	}
 
 	function providerName(s: SourceStatus): string {
@@ -96,7 +101,7 @@
 		{:else if sources.error}
 			<Empty text={sources.error} action="Retry" onclick={() => sources.refresh()} />
 		{:else if sources.items.length === 0}
-			<Empty icon={DatabaseIcon} text="No sources" hint="A source is a model hub that Discover searches and pulls from" />
+			<Empty icon={DatabaseIcon} text="No sources" hint="Add a model source to search and download from Discover." />
 		{:else}
 			<List head={{ primary: 'Source', secondary: 'Provider', facts: ['Status', 'Endpoint'] }}>
 				{#each sources.items as s (s.source?.id)}

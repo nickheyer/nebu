@@ -133,7 +133,7 @@ func upstreamFailure(model string, err error) chat.Failure {
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
-		return chat.Failure{Status: requestcontrol.StatusClientClosed, Code: chat.CodeInvalidRequest, Message: "the client went away"}
+		return chat.Failure{Status: requestcontrol.StatusClientClosed, Code: chat.CodeInvalidRequest, Message: "client disconnected"}
 	case errors.Is(err, context.DeadlineExceeded) || isTimeout(err):
 		return chat.Failure{Status: http.StatusGatewayTimeout, Code: chat.CodeTimeout, Message: "model " + model + " did not answer within its timeout"}
 	}

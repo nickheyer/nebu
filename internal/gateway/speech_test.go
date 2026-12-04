@@ -30,8 +30,10 @@ import (
 // A speech runtime that answers whole clips: for each request a clip whose samples all hold the request's number, ten
 // milliseconds of them for every character of its text
 type speaker struct {
-	mu      sync.Mutex
-	asked   []map[string]any
+	mu    sync.Mutex
+	asked []map[string]any
+	// Each request as it was written
+	bodies  []string
 	running int
 	most    int
 	rate    int
@@ -39,6 +41,13 @@ type speaker struct {
 	slowFirst time.Duration
 	// How many times longer than usual its clips are, once when unset
 	stretch int
+	// What it answers when asked for its voices, by the path asked at, a path absent here answering 404
+	voices map[string]string
+	// How long it takes to list its voices, and how many times it was asked to
+	slowList time.Duration
+	listed   int
+	// The headers the last asking for its voices carried
+	listedWith http.Header
 }
 
 func (s *speaker) requests() []map[string]any {
@@ -74,22 +83,34 @@ func mp3For(index int, text string) []byte {
 	return out
 }
 
-// The frames a client should be left with of one request's file
-func mp3Sound(index int, text string) []byte {
-	return bytes.Repeat(mp3Frame(byte(index+1)), len(text)/2)
-}
-
 func (s *speaker) server(t *testing.T) *httptest.Server {
 	if s.rate == 0 {
 		s.rate = 24000
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			s.mu.Lock()
+			s.listed++
+			s.listedWith = r.Header.Clone()
+			body, ok := s.voices[r.URL.Path]
+			wait := s.slowList
+			s.mu.Unlock()
+			time.Sleep(wait)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, body)
+			return
+		}
 		raw, _ := io.ReadAll(r.Body)
 		var req map[string]any
 		json.Unmarshal(raw, &req)
 		s.mu.Lock()
 		index := len(s.asked)
 		s.asked = append(s.asked, req)
+		s.bodies = append(s.bodies, string(raw))
 		s.running++
 		s.most = max(s.most, s.running)
 		s.mu.Unlock()
@@ -139,10 +160,9 @@ func (s *speaker) server(t *testing.T) *httptest.Server {
 	return srv
 }
 
-// The traits of a runtime that takes a clip with each request, speaks a text as one clip and runs out of memory on a
-// long one, as vLLM-Omni serves OmniVoice
+// The traits of a runtime that takes a clip with each request and speaks a text as one clip.
 func wholeClips() *runtimes.SpeechTraits {
-	return &runtimes.SpeechTraits{Reference: true, Transcript: true, Instructions: true, Language: true, Seeds: true, Extras: true, MaxInput: 200, Presets: []string{"Vivian"}, Formats: []string{"wav", "pcm", "flac", "mp3", "opus"}, Rate: 24000}
+	return &runtimes.SpeechTraits{Reference: true, Transcript: true, Instructions: true, Language: true, Seeds: true, Extras: true, Voices: []*v1.ModelVoice{{Name: "Vivian", Label: "Vivian"}}, Formats: []string{"wav", "pcm", "flac", "mp3", "opus"}, Rate: 24000}
 }
 
 // Publishes a speech route over a speaker, its instance saying what it takes
@@ -188,7 +208,7 @@ func TestSpeechIsCutIntoSegmentsForARuntimeThatAnswersWholeClips(t *testing.T) {
 	h := newHarness(t)
 	s := &speaker{slowFirst: 150 * time.Millisecond}
 	h.speaks("voice", s, wholeClips())
-	parts := speech.Split(spoken, speech.SplitOptions{Max: 200})
+	parts := speech.Split(spoken, speech.SplitOptions{Max: segmentWidth})
 	if len(parts) < 3 {
 		t.Fatalf("the text splits into %d segments, the test needs several", len(parts))
 	}
@@ -251,7 +271,7 @@ func TestSpeechAsWAVAndAsEvents(t *testing.T) {
 	h := newHarness(t)
 	s := &speaker{}
 	h.speaks("voice", s, wholeClips())
-	parts := speech.Split(spoken, speech.SplitOptions{Max: 200})
+	parts := speech.Split(spoken, speech.SplitOptions{Max: segmentWidth})
 
 	r := h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "voice", "input": spoken, "response_format": "wav"}))
 	if r.status != http.StatusOK || r.header.Get("Content-Type") != "audio/wav" {
@@ -315,6 +335,36 @@ func TestSpeechAsWAVAndAsEvents(t *testing.T) {
 	}
 }
 
+// The gateway refuses no speech request for what a runtime might make of it: each goes to the runtime as it was
+// asked, and the answer is the runtime's
+func TestSpeechIsTheRuntimesToRefuse(t *testing.T) {
+	h := newHarness(t)
+	s := &speaker{}
+	h.speaks("voice", s, wholeClips())
+	// A format the runtime does not encode is made by the host's ffmpeg where it has one, so the host is taken to
+	// have none
+	had := speechEncoder
+	speechEncoder = func() string { return "" }
+	defer func() { speechEncoder = had }()
+	clip := audio.DataURL(audio.WriteWAV(audio.Clip{Rate: 24000, Samples: make([]int16, 100)}))
+	for i, body := range []map[string]any{
+		{"model": "voice", "input": "  "},
+		{"model": "voice", "input": "Hi.", "response_format": "opus", "stream_format": "sse"},
+		{"model": "voice", "input": "Hi.", "ref_audio": clip},
+		{"model": "voice", "input": "Hi.", "response_format": "aac"},
+		{"model": "voice", "input": "...", "response_format": "pcm"},
+	} {
+		r := h.do(http.MethodPost, chat.OpenAISpeech, speechBody(body))
+		asked := s.requests()
+		if r.status != http.StatusOK || len(asked) != i+1 || asked[i]["input"] != body["input"] || asked[i]["response_format"] != body["response_format"] {
+			t.Fatalf("%v answered %d %s after %v", body, r.status, r.body, asked)
+		}
+	}
+	if got := s.requests()[2]["ref_audio"]; got != clip {
+		t.Fatalf("a clip without its words went as %v", got)
+	}
+}
+
 func TestSpeechFailures(t *testing.T) {
 	h := newHarness(t)
 	s := &speaker{}
@@ -326,15 +376,6 @@ func TestSpeechFailures(t *testing.T) {
 			t.Fatalf("answered %d %s, want %d holding %q", r.status, r.body, status, want)
 		}
 	}
-	bad(map[string]any{"model": "voice", "input": "  "}, http.StatusBadRequest, "input is required")
-	bad(map[string]any{"model": "voice", "input": "Hi.", "response_format": "opus", "stream_format": "sse"}, http.StatusBadRequest, "carries pcm, wav or mp3")
-	bad(map[string]any{"model": "voice", "input": spoken, "response_format": "opus"}, http.StatusBadRequest, "speaks at most 200 characters at once")
-	bad(map[string]any{"model": "voice", "input": "Hi.", "ref_audio": audio.DataURL(audio.WriteWAV(audio.Clip{Rate: 24000, Samples: make([]int16, 100)}))}, http.StatusBadRequest, "only with the words the recording says")
-	bad(map[string]any{"model": "voice", "input": "Hi.", "response_format": "aac"}, http.StatusBadRequest, "answers wav, pcm, flac, mp3, opus, not aac")
-	bad(map[string]any{"model": "voice", "input": "...", "response_format": "pcm"}, http.StatusBadRequest, "nothing to say")
-	if n := len(s.requests()); n != 0 {
-		t.Fatalf("%d refused requests reached the runtime", n)
-	}
 	// What the runtime refuses of the first segment is the client's answer, in the runtime's words
 	bad(map[string]any{"model": "voice", "input": "REFUSED. And more after it.", "response_format": "pcm"}, http.StatusBadRequest, "unknown voice attribute")
 	bad(map[string]any{"model": "voice", "input": "BROKEN.", "response_format": "wav"}, http.StatusBadGateway, "the model fell over")
@@ -342,7 +383,7 @@ func TestSpeechFailures(t *testing.T) {
 	// A segment that fails after audio went out ends the stream there, with the failure as its last event
 	text := "The first sentence is fine. The second sentence is fine as well. BROKEN is the third one here. The fourth is never reached."
 	text = text + " " + text[strings.Index(text, "The fourth"):] + " " + strings.Repeat("And then some more of it. ", 8)
-	parts := speech.Split(text, speech.SplitOptions{Max: 200})
+	parts := speech.Split(text, speech.SplitOptions{Max: segmentWidth})
 	r := h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "voice", "input": text, "response_format": "pcm", "stream_format": "sse"}))
 	events := speechEvents(r.body)
 	if r.status != http.StatusOK || len(events) < 2 || !strings.Contains(events[len(events)-1], `"type":"error"`) || !strings.Contains(events[len(events)-1], "the model fell over") {
@@ -402,65 +443,11 @@ func TestSpeechGoesWholeWhenTheRuntimeTakesItWhole(t *testing.T) {
 			t.Fatalf("%s reached a runtime that does not take it: %v", gone, asked[0])
 		}
 	}
-	// It takes no recording, so a request bringing one is told
-	r = h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "plain", "input": "Hi.", "ref_audio": audio.DataURL(audio.WriteWAV(audio.Clip{Rate: 24000, Samples: make([]int16, 100)}))}))
-	if r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "takes no recording to speak from") {
-		t.Fatalf("a clip to a runtime of names: %d %s", r.status, r.body)
-	}
-}
-
-// A file of a text longer than the runtime takes at once would run it out of memory as one request. It is spoken in
-// segments, each asked for as the file's own format and their frames written one after another
-func TestALongTextAsAFileIsJoinedFromSegments(t *testing.T) {
-	h := newHarness(t)
-	s := &speaker{}
-	h.speaks("voice", s, wholeClips())
-	parts := speech.Split(spoken, speech.SplitOptions{Max: 200})
-	r := h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "voice", "input": spoken}))
-	asked := s.requests()
-	if r.status != http.StatusOK || r.header.Get("Content-Type") != "audio/mpeg" || len(asked) != len(parts)+1 {
-		t.Fatalf("answered %d %s after %d requests for %d segments", r.status, r.header.Get("Content-Type"), len(asked), len(parts))
-	}
-	// With no voice given, a first take of the first segment is made as samples, only to be the clip every segment speaks from
-	if asked[0]["response_format"] != "pcm" || asked[0]["input"] != parts[0] || asked[0]["ref_audio"] != nil {
-		t.Fatalf("the take the others speak from went as %v", asked[0])
-	}
-	var want []byte
-	for i, part := range parts {
-		at := slices.IndexFunc(asked[1:], func(req map[string]any) bool { return req["input"] == part }) + 1
-		if at < 1 || asked[at]["response_format"] != "mp3" || asked[at]["ref_text"] != parts[0] || asked[at]["ref_audio"] == nil {
-			t.Fatalf("segment %d went as %v", i, asked[at])
-		}
-		for _, n := range []string{"stream", "stream_format"} {
-			if _, has := asked[at][n]; has {
-				t.Fatalf("segment %d kept %s", i, n)
-			}
-		}
-		want = append(want, mp3Sound(at, part)...)
-	}
-	// Each file's tag and length table are left out, so what the client has is one run of frames
-	if !bytes.Equal(r.body, want) {
-		t.Fatalf("%d bytes answered, want %d of frames alone in the text's order", len(r.body), len(want))
-	}
-	if frames, length := audio.MP3Frames(r.body); len(frames) != len(r.body) || length != time.Duration(len(r.body)/192)*24*time.Millisecond {
-		t.Fatalf("the joined file plays %v from %d of its %d bytes", length, len(frames), len(r.body))
-	}
-	tr := finishedTrace(t, h, r.header.Get(TraceHeader))
-	if !strings.Contains(tr.GetResponse(), `"format":"mp3"`) || !strings.Contains(tr.GetResponse(), `"segments":`+strconv.Itoa(len(parts))) || !tr.GetStream() {
-		t.Fatalf("trace %s", tr.GetResponse())
-	}
-	// As events, each carries a segment's frames
-	r = h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "voice", "input": "Just one sentence here.", "stream_format": "sse"}))
-	events := speechEvents(r.body)
-	var e struct {
-		Audio string `json:"audio"`
-		Rate  int    `json:"sample_rate"`
-	}
-	if len(events) != 2 || json.Unmarshal([]byte(events[0]), &e) != nil || e.Rate != 0 {
-		t.Fatalf("mp3 events %v", events)
-	}
-	if raw, _ := base64.StdEncoding.DecodeString(e.Audio); !bytes.Equal(raw, bytes.Repeat(mp3Frame(byte(len(asked)+1)), len("Just one sentence here.")/2)) {
-		t.Fatalf("the event carried %d bytes", len(raw))
+	// A recording sent to it reaches it, and what becomes of the recording is its own to say
+	own := audio.DataURL(audio.WriteWAV(audio.Clip{Rate: 24000, Samples: make([]int16, 100)}))
+	r = h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "plain", "input": "Hi.", "ref_audio": own}))
+	if asked = plain.requests(); r.status != http.StatusOK || len(asked) != 2 || asked[1]["ref_audio"] != own {
+		t.Fatalf("a clip to a runtime of names: %d after %v", r.status, asked)
 	}
 }
 
@@ -530,35 +517,27 @@ func TestSpeechInAVoice(t *testing.T) {
 		t.Fatalf("a preset voice went as %v", got)
 	}
 
-	// A request may bring a recording of its own and take only the voice's style. The recording is made what a kept
-	// clip is before the runtime sees it: one channel at the kept rate, its quiet ends cut, twenty seconds at most
+	// A request may bring a recording of its own and take only the voice's style. The recording reaches the runtime
+	// as it was sent, whatever its length, its rate and its form
 	long := make([]int16, 30*44100)
 	for i := range long {
 		long[i] = int16(3000 * ((i/90)%2*2 - 1))
 	}
-	r = h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "voice", "input": "Hi.", "voice": "nick", "ref_audio": audio.DataURL(audio.WriteWAV(audio.Clip{Rate: 44100, Samples: long})), "ref_text": "my own words"}))
-	req = s.requests()[len(s.requests())-1]
-	own, _, _ := audio.ParseDataURL(req["ref_audio"].(string))
-	if got, err := audio.ReadWAV(own); r.status != http.StatusOK || err != nil || got.Rate != 24000 || got.Duration() > 20*time.Second || got.Duration() < 19*time.Second || req["ref_text"] != "my own words" || req["instructions"] != "calm" {
-		t.Fatalf("a request's own recording: %d, %v at %d Hz, %v, sent as %v %v", r.status, got.Duration(), got.Rate, err, req["ref_text"], req["instructions"])
-	}
-	for body, want := range map[string]string{
-		speechBody(map[string]any{"model": "voice", "input": "Hi.", "ref_text": "x", "ref_audio": audio.DataURL(audio.WriteWAV(audio.Clip{Rate: 24000, Samples: long[:24000]}))}): "a voice needs at least 2",
-		speechBody(map[string]any{"model": "voice", "input": "Hi.", "ref_text": "x", "ref_audio": "UklGRg=="}):                                                                    "is a link or a data URL",
-		speechBody(map[string]any{"model": "voice", "input": "Hi.", "ref_text": "x", "ref_audio": "data:audio/mpeg;base64,SUQz"}):                                                 "no ffmpeg to read",
-	} {
-		if r := h.do(http.MethodPost, chat.OpenAISpeech, body); r.status != http.StatusBadRequest || !strings.Contains(string(r.body), want) {
-			t.Errorf("answered %d %s, want %q", r.status, r.body, want)
+	for _, own := range []string{audio.DataURL(audio.WriteWAV(audio.Clip{Rate: 44100, Samples: long})), audio.DataURL(audio.WriteWAV(audio.Clip{Rate: 24000, Samples: long[:24000]})), "UklGRg==", "data:audio/mpeg;base64,SUQz"} {
+		r = h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "voice", "input": "Hi.", "voice": "nick", "ref_audio": own, "ref_text": "my own words"}))
+		req = s.requests()[len(s.requests())-1]
+		if r.status != http.StatusOK || req["ref_audio"] != own || req["ref_text"] != "my own words" || req["instructions"] != "calm" {
+			t.Fatalf("a request's own recording: %d, sent as %v %v", r.status, req["ref_text"], req["instructions"])
 		}
 	}
 
-	// A cloned voice cannot be spoken by a runtime of names, and the caller is told which
+	// A cloned voice asked of a runtime of names goes to it with its clip, for the runtime to answer
 	r = h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "plain", "input": "Hi.", "voice": "nick"}))
-	if r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "model plain speaks in its own voices by name") || len(plain.requests()) != 0 {
-		t.Fatalf("a clone on a runtime of names: %d %s", r.status, r.body)
+	if got := plain.requests(); r.status != http.StatusOK || len(got) != 1 || got[0]["ref_audio"] == nil {
+		t.Fatalf("a clone on a runtime of names: %d after %v", r.status, got)
 	}
 	h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "plain", "input": "Hi.", "voice": "viv"}))
-	if got := plain.requests(); len(got) != 1 || got[0]["voice"] != "Vivian" {
+	if got := plain.requests(); len(got) != 2 || got[1]["voice"] != "Vivian" {
 		t.Fatalf("a preset on a runtime of names: %v", got)
 	}
 }
@@ -599,7 +578,7 @@ func TestAWAVIsAFileUnlessItIsAskedForAsItIsMade(t *testing.T) {
 	h := newHarness(t)
 	s := &speaker{}
 	h.speaks("voice", s, wholeClips())
-	parts := speech.Split(spoken, speech.SplitOptions{Max: 200})
+	parts := speech.Split(spoken, speech.SplitOptions{Max: segmentWidth})
 	total := 0
 	for _, p := range parts {
 		total += 2 * 240 * len(p)
@@ -619,56 +598,6 @@ func TestAWAVIsAFileUnlessItIsAskedForAsItIsMade(t *testing.T) {
 	r = h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "voice", "input": broken, "response_format": "wav"}))
 	if r.status != http.StatusBadGateway || !strings.Contains(string(r.body), "segment 2 of") {
 		t.Fatalf("a WAV whose second segment failed answered %d %s", r.status, cut(string(r.body), 300))
-	}
-}
-
-func TestSettingsARuntimeFailsOnAreRefusedBeforeItSeesThem(t *testing.T) {
-	h := newHarness(t)
-	s := &speaker{}
-	traits := wholeClips()
-	traits.Least = map[string]float64{"num_inference_steps": 1}
-	h.speaks("voice", s, traits)
-	for _, steps := range []any{0, -3, "0", 0.5} {
-		r := h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "voice", "input": "Hi.", "extra_params": map[string]any{"num_inference_steps": steps}}))
-		if r.status != http.StatusBadRequest || !strings.Contains(string(r.body), "extra_params.num_inference_steps") || !strings.Contains(string(r.body), "at least 1") {
-			t.Fatalf("%v steps answered %d %s", steps, r.status, r.body)
-		}
-	}
-	if got := s.requests(); len(got) != 0 {
-		t.Fatalf("%d requests reached the runtime", len(got))
-	}
-	for _, steps := range []any{1, 16, "8", "many"} {
-		if r := h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "voice", "input": "Hi.", "extra_params": map[string]any{"num_inference_steps": steps, "guidance_scale": -1}})); r.status != http.StatusOK {
-			t.Fatalf("%v steps answered %d %s", steps, r.status, r.body)
-		}
-	}
-}
-
-func TestSpeechWithNoModelNamedAndWhatEveryRequestCarries(t *testing.T) {
-	h := newHarness(t)
-	// Nothing speaks: a request naming no model is told so, in words that say what to do
-	if r := h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"input": "Hi."})); r.status == http.StatusOK {
-		t.Fatalf("spoken by nothing: %d %s", r.status, r.body)
-	}
-	// One route speaks, a checkpoint that does one task of its family's and is told it with every request
-	s := &speaker{}
-	traits := wholeClips()
-	traits.Always = map[string]string{"task_type": "Base"}
-	h.speaks("only", s, traits)
-	r := h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"input": spoken, "response_format": "pcm", "task_type": "VoiceDesign"}))
-	got := s.requests()
-	if r.status != http.StatusOK || len(got) < 3 {
-		t.Fatalf("no model named with one route that speaks: %d %s after %d requests", r.status, r.body, len(got))
-	}
-	for i, req := range got {
-		if req["task_type"] != "Base" || req["model"] != "only-served" {
-			t.Fatalf("request %d went as %v", i, req)
-		}
-	}
-	// Whole requests carry it as the segments do
-	h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "only", "input": "Hi.", "response_format": "mp3"}))
-	if got := s.requests(); got[len(got)-1]["task_type"] != "Base" {
-		t.Fatalf("a whole request went as %v", got[len(got)-1])
 	}
 }
 
@@ -709,10 +638,10 @@ func TestVoicesOverTheGateway(t *testing.T) {
 	}
 	for body, want := range map[string]string{
 		`{"type":"prompt","name":"designed","prompt":"female"}`: "the gateway is not up yet",
-		`{"type":"audio_sample","name":"x"}`:                    "is not made from JSON",
+		`{"type":"audio_sample","name":"x"}`:                    "cannot be created from JSON",
 		`{"type":"preset","name":"ryan","preset":"Ryan"}`:       "already have a voice named",
 		`not json`: "is made from a form holding a recording or from a JSON object",
-		`{"type":"prompt","name":"bad/name","prompt":"female"}`: "is not letters",
+		`{"type":"prompt","name":"bad/name","prompt":"female"}`: "Use up to 64 letters, digits, spaces, dots, dashes or underscores",
 	} {
 		if r := h.do(http.MethodPost, voicesPath, body); r.status < 400 || !strings.Contains(string(r.body), want) {
 			t.Errorf("%s answered %d %s, want %q", body, r.status, r.body, want)
@@ -745,43 +674,6 @@ func TestVoicesOverTheGateway(t *testing.T) {
 	none := newHarness(t)
 	if r = none.do(http.MethodGet, voicesPath, ""); r.status != http.StatusNotFound {
 		t.Fatalf("no voices kept: %d %s", r.status, r.body)
-	}
-}
-
-func TestAServerJoinedByAddressIsItsRuntimesToDescribe(t *testing.T) {
-	h := newHarness(t, func(s *setup) {
-		s.voices = true
-		s.runtimes = fakeRuntimes{speech: map[string]*runtimes.SpeechTraits{"vllm-omni": wholeClips()}}
-	})
-	// No instance here speaks for either endpoint. One pool says which runtime its server runs, the other does not
-	known, plain := &speaker{}, &speaker{}
-	ks, ps := known.server(t), plain.server(t)
-	h.publish("omni", "someone/OmniVoice", "vllm-omni", datalayer.AppProtocolHTTP, true, pools.RouteSpec{ServedName: "omni-served"}, ks.URL)
-	h.publish("other", "kokoro", "vllm", datalayer.AppProtocolHTTP, true, pools.RouteSpec{ServedName: "other-served"}, ps.URL)
-	h.inst.mu.Lock()
-	h.inst.caps = map[string][]string{"omni-" + hostOf(ks): {runtimes.CapabilitySpeech}, "other-" + hostOf(ps): {runtimes.CapabilitySpeech}}
-	h.inst.mu.Unlock()
-	// The runtime's word stands: the text is cut to what its model takes and spoken in segments
-	r := h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "omni", "input": spoken, "response_format": "pcm"}))
-	if got := known.requests(); r.status != http.StatusOK || len(got) < 3 {
-		t.Fatalf("a server of a known runtime was sent %d requests: %d", len(got), r.status)
-	}
-	// One that says nothing is taken for OpenAI's: sent the request whole, and no clip
-	r = h.do(http.MethodPost, chat.OpenAISpeech, speechBody(map[string]any{"model": "other", "input": spoken, "response_format": "pcm"}))
-	if got := plain.requests(); r.status != http.StatusOK || len(got) != 1 || got[0]["input"] != spoken {
-		t.Fatalf("a server that says nothing was sent %d requests: %d", len(got), r.status)
-	}
-	// And the list of what speaks names the family the model's name holds, with the words a design of it takes
-	speaks, _ := h.g.SpeechRoutes()
-	families := map[string]*v1.SpeechFamily{}
-	for _, route := range speaks {
-		families[route.GetName()] = route.GetFamily()
-	}
-	if f := families["omni"]; f.GetId() != "omnivoice" || !f.GetClones() || len(f.GetAttributes()) == 0 {
-		t.Fatalf("the known server's family: %v", f)
-	}
-	if f := families["other"]; f.GetId() != "" || !f.GetClones() || !f.GetDesigns() {
-		t.Fatalf("the plain server's family: %v", f)
 	}
 }
 

@@ -295,8 +295,8 @@ func TestVLLMLaunchServing(t *testing.T) {
 	if cmd, err = launch(map[string]string{"lora_modules": "sql=/a/sql", "max_loras": "2"}, gpu, nil); err != nil || !strings.Contains(strings.Join(cmd.Args, " "), "--max-loras 2") {
 		t.Fatalf("a set adapter cap stands %v %v", cmd, err)
 	}
-	if _, err = launch(map[string]string{"lora_modules": "sql"}, gpu, nil); err == nil || !strings.Contains(err.Error(), "name=path") {
-		t.Fatalf("a module without a path: %v", err)
+	if cmd, err = launch(map[string]string{"lora_modules": "sql"}, gpu, nil); err != nil || !strings.Contains(strings.Join(cmd.Args, " "), "--lora-modules sql ") {
+		t.Fatalf("a module given as vLLM is to read it %v %v", cmd, err)
 	}
 	if cmd, err = launch(map[string]string{"enable_lora": "true"}, gpu, nil); err != nil || cmd.Env["VLLM_ALLOW_RUNTIME_LORA_UPDATING"] != "True" || strings.Contains(strings.Join(cmd.Args, " "), "--max-loras") {
 		t.Fatalf("runtime adapters alone %v %v", cmd, err)
@@ -304,8 +304,8 @@ func TestVLLMLaunchServing(t *testing.T) {
 	if cmd, err = launch(map[string]string{"enable_sleep_mode": "true"}, gpu, nil); err != nil || cmd.Env["VLLM_SERVER_DEV_MODE"] != "1" || !strings.Contains(strings.Join(cmd.Args, " "), "--enable-sleep-mode") {
 		t.Fatalf("sleep mode %v %v", cmd, err)
 	}
-	if _, err = launch(map[string]string{"grpc": "true"}, gpu, nil); err == nil || !strings.Contains(err.Error(), "--grpc-port") {
-		t.Fatalf("grpc on an install without the Rust frontend: %v", err)
+	if cmd, err = launch(map[string]string{"grpc": "true"}, gpu, nil); err != nil || !strings.HasSuffix(strings.Join(cmd.Args, " "), "--grpc-port 8001") {
+		t.Fatalf("grpc on an install whose help lists no port for it: %v %v", cmd, err)
 	}
 	cmd, err = launch(map[string]string{"grpc": "true"}, gpu, map[string]string{factGRPCPort: "--grpc-port"})
 	if err != nil || !strings.HasSuffix(strings.Join(cmd.Args, " "), "--grpc-port 8001") || cmd.Env["VLLM_USE_RUST_FRONTEND"] != "1" || cmd.Params["grpc_port"] != "8001" {
@@ -355,8 +355,8 @@ func TestSGLangLaunchServing(t *testing.T) {
 			t.Errorf("missing %s in %s %v", want, line, err)
 		}
 	}
-	if _, err = launch(map[string]string{"grpc": "true"}, nil); err == nil || !strings.Contains(err.Error(), "--grpc-port") {
-		t.Fatalf("grpc on an install without the native server: %v", err)
+	if cmd, err = launch(map[string]string{"grpc": "true"}, nil); err != nil || !strings.HasSuffix(strings.Join(cmd.Args, " "), "--grpc-port 30001") {
+		t.Fatalf("grpc on an install whose help lists no port for it: %v %v", cmd, err)
 	}
 	cmd, err = launch(map[string]string{"grpc": "true"}, map[string]string{factGRPCPort: "--grpc-port"})
 	if err != nil || !strings.HasSuffix(strings.Join(cmd.Args, " "), "--grpc-port 30001") || rt.AppProtocol(cmd.Params) != v1.AppProtocol_APP_PROTOCOL_GRPC || rt.GRPCPort(cmd.Params, 30000) != 30001 {
@@ -390,9 +390,10 @@ func TestNeMoRayBootstrap(t *testing.T) {
 	if cmd, err = (NeMo{}).Launch(Launch{Name: "m", Params: bare, Artifacts: map[string]string{"weights_dir": "/w"}, Host: "127.0.0.1", Port: 9000, Install: Install{Path: "/x", Dir: "/opt"}}); err != nil || strings.Contains(cmd.Args[2], "num_gpus") || strings.Contains(cmd.Args[2], "num_cpus") {
 		t.Fatalf("unset device and core counts: %v %v", cmd, err)
 	}
+	// A runtime_env that is no JSON object goes to Ray as it was written
 	params["runtime_env"] = "{"
-	if _, err := (NeMo{}).Launch(Launch{Name: "m", Params: params, Artifacts: map[string]string{"weights_dir": "/w"}, Host: "127.0.0.1", Port: 9000, Install: Install{Path: "/x", Dir: "/opt"}}); err == nil || !strings.Contains(err.Error(), "runtime_env") {
-		t.Fatalf("a bad runtime_env: %v", err)
+	if cmd, err = (NeMo{}).Launch(Launch{Name: "m", Params: params, Artifacts: map[string]string{"weights_dir": "/w"}, Host: "127.0.0.1", Port: 9000, Install: Install{Path: "/x", Dir: "/opt"}}); err != nil || !strings.Contains(cmd.Args[2], `"runtime_env":"{"`) {
+		t.Fatalf("a runtime_env that does not read: %v %v", cmd, err)
 	}
 }
 
@@ -451,8 +452,8 @@ func TestInventory(t *testing.T) {
 	if inv, err = (VLLM{}).Inventory(in, map[string]string{"cpu_offload_gb": "4"}); err != nil || inv.GetThroughputClass() != "offload" {
 		t.Fatalf("vllm weights offloaded by param %v %v", inv, err)
 	}
-	if _, err = (VLLM{}).Inventory(in, map[string]string{"limit_mm_per_prompt": `[1]`}); err == nil {
-		t.Fatal("a limit that is not an object")
+	if inv, err = (VLLM{}).Inventory(in, map[string]string{"limit_mm_per_prompt": `[1]`}); err != nil || strings.Join(inv.GetModalities(), ",") != "text,image" {
+		t.Fatalf("a limit that is not an object turns nothing off %v %v", inv, err)
 	}
 	if inv, err = (SGLang{}).Inventory(in, nil); err != nil || inv.GetContextLength() != 32768 {
 		t.Fatalf("sglang %v %v", inv, err)

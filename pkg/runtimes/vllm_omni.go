@@ -3,6 +3,8 @@ package runtimes
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -13,19 +15,21 @@ import (
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/triage"
+	"sigs.k8s.io/yaml"
 )
 
-// vLLM-Omni, serving speech checkpoints and omni models that talk through vLLM's plugin on NVIDIA GPUs. What it
-// does here is what vLLM-Omni 0.32.0 did serving OmniVoice: the launch, its environment, its failures and its
-// memory were measured, and where a family other than OmniVoice differs the difference was read, not run
+// VLLMOmni serves speech and omni checkpoints through vLLM's Omni plugin on NVIDIA GPUs.
 type VLLMOmni struct{}
 
 func (VLLMOmni) ID() string   { return "vllm-omni" }
 func (VLLMOmni) Name() string { return "vLLM-Omni" }
 func (VLLMOmni) Description() string {
-	return "Serves speech checkpoints, and omni models that talk, through vLLM's Omni plugin on NVIDIA GPUs"
+	return "Runs speech and multimodal audio models with vLLM-Omni on NVIDIA GPUs"
 }
-func (VLLMOmni) Formats() []string  { return []string{"safetensors"} }
+
+// Its loaders read safetensors and torch checkpoints.
+func (VLLMOmni) Formats() []string { return []string{"safetensors", "diffusion"} }
+
 func (VLLMOmni) Kind() v1.ModelKind { return v1.ModelKind_MODEL_KIND_SPEECH }
 func (VLLMOmni) API() v1.ApiFlavor  { return v1.ApiFlavor_API_FLAVOR_OPENAI }
 func (VLLMOmni) Requirements() []string {
@@ -42,25 +46,21 @@ func (VLLMOmni) Unmet(h *v1.HostProfile) []string {
 func (VLLMOmni) Methods() []Method {
 	return []Method{
 		{ID: "adopt", Description: "Use an installed vllm-omni", Kind: v1.InstallKind_INSTALL_KIND_ADOPTED, Binaries: []string{"vllm-omni"}},
-		{ID: "source", Description: "Install vllm and vllm-omni from PyPI in a virtual environment on a Python that uv fetches", Kind: v1.InstallKind_INSTALL_KIND_BUILT, RecipeID: "vllm-omni"},
+		{ID: "source", Description: "Install vllm and vllm-omni from PyPI in a virtual environment using Python downloaded by uv", Kind: v1.InstallKind_INSTALL_KIND_BUILT, RecipeID: "vllm-omni"},
 	}
 }
 
 const (
-	// What the install probe records: the plugin's version, the directory of the deploy configs it ships, and the
-	// model types it serves, each with the deploy config it starts that type from
+	// Install facts: the plugin's version, its deploy config directory, and each model type with its deploy config.
 	factOmniVersion = "omni_version"
 	factOmniDeploy  = "omni_deploy"
 	factOmniModels  = "omni_models"
-	// Requests one step runs at once for a family measured, when a launch names no count. vLLM-Omni's own is 8.
-	// Measured, a batch takes as long as its requests would one after another, and every slot keeps graphs of its
-	// own in device memory
-	omniSeqs = 4
-	// What a launch lays out in the directory the store keeps for it: the checkpoint and its parts as the loader
-	// expects them, the deploy config carrying the launch's settings, and the server's own voice store
+	// Laid out in the launch's prepared directory.
 	omniModelDir    = "model"
 	omniDeployFile  = "deploy.yaml"
 	omniSpeakersDir = "speakers"
+	// The sampling defaults of the launch's deploy config, recorded as JSON.
+	omniSampling = "sampling_defaults"
 )
 
 func (VLLMOmni) Params() []*v1.Param {
@@ -72,30 +72,29 @@ func (VLLMOmni) Params() []*v1.Param {
 		groupStages   = "Stages"
 	)
 	return []*v1.Param{
-		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--served-model-name", Placeholder: "the launch's name"},
-		placeholder("4 for OmniVoice, else the deploy config's", &v1.Param{Name: "max_num_seqs", Label: "Max sequences", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "requests", Min: 1, Max: 32, Step: 1, Group: groupServing,
-			Description: "requests one step of the first stage runs at once. A batch takes as long as its requests would in turn, and each slot keeps graphs of its own in device memory"}),
-		placeholder("the family's own", &v1.Param{Name: "num_inference_steps", Label: "Denoising steps", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "steps", Min: 1, Max: 128, Step: 1, Group: groupServing,
-			Description: "steps a request runs when it names none, fewer being faster and rougher"}),
-		{Name: "step_execution", Label: "Stop cancelled requests", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "true", Group: groupServing, Advanced: true,
-			Description: "run a request step by step, so one whose caller left stops between steps instead of holding the device to its end"},
-		placeholder("the checkpoint's", &v1.Param{Name: "dtype", Label: "Weight type", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: []string{"", "float32", "float16", "bfloat16"}, Group: groupMemory,
-			Description: "type the first stage's weights run in. Half precision halves a float32 checkpoint on the device and more than doubles its speed"}),
-		placeholder("the deploy config's", &v1.Param{Name: "gpu_memory_utilization", Label: "GPU memory fraction", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0.05, Max: 1, Step: 0.01, Group: groupMemory, Advanced: true,
-			Description: "share of the device the first stage takes when it runs under vLLM's engine. A diffusion stage takes what it uses and ignores it"}),
-		placeholder("the one vLLM-Omni ships for the model", &v1.Param{Name: "deploy_config", Label: "Deploy config", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupStages, Advanced: true,
-			Description: "a deploy config of your own, which the settings here are laid over"}),
+		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--served-model-name", Placeholder: "Launch name"},
+		placeholder("Deployment default", &v1.Param{Name: "max_num_seqs", Label: "Max sequences", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "requests", Min: 1, Max: 32, Step: 1, Group: groupServing,
+			Description: "Concurrent requests in the first stage"}),
+		placeholder("Deployment default", &v1.Param{Name: "num_inference_steps", Label: "Denoising steps", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "steps", Min: 1, Max: 128, Step: 1, Group: groupServing,
+			Description: "Default denoising steps when the request does not specify a count"}),
+		{Name: "step_execution", Label: "Step execution", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: groupServing, Flag: "--step-execution", Advanced: true,
+			Description: "Allow cancellation between diffusion steps"},
+		placeholder("Model default", &v1.Param{Name: "dtype", Label: "Weight type", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: []string{"", "float32", "float16", "bfloat16"}, Group: groupMemory,
+			Description: "Weight data type for the first stage"}),
+		placeholder("Deployment default", &v1.Param{Name: "gpu_memory_utilization", Label: "GPU memory fraction", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0.05, Max: 1, Step: 0.01, Group: groupMemory, Advanced: true,
+			Description: "Fraction of device memory reserved for the first vLLM stage"}),
+		placeholder("Default pipeline for this model", &v1.Param{Name: "deploy_config", Label: "Deploy config", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupStages, Advanced: true,
+			Description: "Deployment configuration file. Settings here override its values."}),
 		{Name: "stage_overrides", Label: "Stage overrides", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupStages, Advanced: true,
-			Description: "a JSON object of settings by stage over the deploy config, such as {\"1\":{\"max_num_seqs\":2}}"},
+			Description: "JSON settings for each stage, for example {\"1\":{\"max_num_seqs\":2}}"},
 		placeholder("300", &v1.Param{Name: "stage_init_timeout", Label: "Stage start timeout", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "seconds", Min: 1, Step: 30, Group: groupStages, Flag: "--stage-init-timeout", Advanced: true,
-			Description: "how long one stage may take to start"}),
+			Description: "Maximum startup time per stage"}),
 		{Name: "trust_remote_code", Label: "Trust remote code", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: groupModel, Flag: "--trust-remote-code", Advanced: true,
-			Description: "run the modeling code a checkpoint ships"},
+			Description: "Run model code included with the checkpoint"},
 	}
 }
 
-// The model types an install serves, each with the deploy config it starts the type from, empty for a type it
-// resolves by the checkpoint. Nil for an install whose probe recorded none
+// The model types an install serves, each with its deploy config.
 func omniModels(in *v1.Install) map[string]string {
 	fact := strings.TrimSpace(in.GetFacts()[factOmniModels])
 	if fact == "" {
@@ -111,8 +110,7 @@ func omniModels(in *v1.Install) map[string]string {
 	return out
 }
 
-// The deploy config a launch's settings are laid over: the one the launch names, else the one the install ships
-// for the checkpoint's model type, empty when the install's probe names none
+// Use the explicit deploy config, or the installed config for this model type.
 func omniBase(in Launch, named string) string {
 	if named != "" {
 		return named
@@ -123,7 +121,7 @@ func omniBase(in Launch, named string) string {
 		return ""
 	}
 	meta := in.Descriptor.GetMetadata()
-	for _, kind := range []string{meta["model_type"], speech.FamilyOf(meta)} {
+	for _, kind := range []string{meta["model_type"], speech.FamilyOf(meta), strings.ToLower(path.Base(in.Model.GetRepo()))} {
 		if file := models[strings.TrimSpace(kind)]; file != "" {
 			return filepath.Join(dir, file)
 		}
@@ -131,42 +129,51 @@ func omniBase(in Launch, named string) string {
 	return ""
 }
 
-// Refuses a checkpoint whose model type the install's probe lists no pipeline for, before a process is started
-// to find it out. A launch naming a deploy config of its own names its pipeline there
-func omniServes(in Launch, named string) error {
-	models := omniModels(in.InstallRecord)
-	kind := strings.TrimSpace(in.Descriptor.GetMetadata()["model_type"])
-	if models == nil || kind == "" || named != "" {
-		return nil
+// The scalar default_sampling_params of a deploy config's stages, as JSON, empty when it has none.
+func omniSamplingOf(file string) string {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return ""
 	}
-	if _, ok := models[kind]; ok {
-		return nil
+	var doc struct {
+		Stages []struct {
+			Sampling map[string]any `json:"default_sampling_params"`
+		} `json:"stages"`
 	}
-	return fmt.Errorf("%w: this vLLM-Omni %s has no pipeline for model type %s. Upgrade the install, or name a deploy config that does", ErrParam, in.InstallRecord.GetFacts()[factOmniVersion], kind)
+	if yaml.Unmarshal(raw, &doc) != nil {
+		return ""
+	}
+	out := map[string]any{}
+	for _, stage := range doc.Stages {
+		for name, v := range stage.Sampling {
+			if _, set := out[name]; !set && settingOf(name, v) != nil {
+				out[name] = v
+			}
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	packed, _ := json.Marshal(out)
+	return string(packed)
 }
 
 func (r VLLMOmni) Launch(in Launch) (*Command, error) {
 	prepared := in.Artifacts["prepared_dir"]
-	if prepared == "" {
-		return nil, fmt.Errorf("%w: the store gave no prepared directory to lay the checkpoint and its parts out in", ErrParam)
-	}
 	p := in.Params.Clone()
 	if p.Str("served_model_name") == "" {
 		p["served_model_name"] = in.Name
 	}
-	// A family whose cost was measured runs the slot count measured with it, any other its deploy config's own
-	if cost, measured := omniCostOf(in.Descriptor); measured && p.Int("max_num_seqs") <= 0 {
-		p["max_num_seqs"] = cost.Seqs
+	// The server resolves some pipelines by the directory's name, so the layout is named as the repository.
+	// Without a prepared directory it is given the stored group's own
+	dir := in.Model.GetPath()
+	if prepared != "" && in.Model != nil {
+		root := filepath.Join(prepared, omniModelDir, path.Base(in.Model.GetRepo()))
+		if err := repoLayout(root, in); err != nil {
+			return nil, err
+		}
+		dir = filepath.Join(root, filepath.FromSlash(storedDir(in.Model)))
 	}
-	named := p.Str("deploy_config")
-	if err := omniServes(in, named); err != nil {
-		return nil, err
-	}
-	dir := filepath.Join(prepared, omniModelDir)
-	if err := omniLayout(dir, in); err != nil {
-		return nil, err
-	}
-	// The first stage's settings, the ones a launch sets over the deploy config
 	stage := map[string]any{}
 	if v := p.Int("max_num_seqs"); v > 0 {
 		stage["max_num_seqs"] = v
@@ -178,58 +185,48 @@ func (r VLLMOmni) Launch(in Launch) (*Command, error) {
 		stage["gpu_memory_utilization"] = v
 	}
 	steps := p.Int("num_inference_steps")
-	if steps <= 0 {
-		steps = int64(speech.Of(speech.FamilyOf(in.Descriptor.GetMetadata())).Steps)
-	}
-	stepwise := true
-	if v, set := p["step_execution"].(bool); set {
-		stepwise = v
-	}
-	args := []string{"serve", dir, "--omni", "--host", in.Host, "--port", strconv.Itoa(in.Port)}
+	named := p.Str("deploy_config")
 	overrides := p.Str("stage_overrides")
 	delete(p, "stage_overrides")
 	delete(p, "deploy_config")
+	args := []string{"serve", dir, "--omni", "--host", in.Host, "--port", strconv.Itoa(in.Port)}
 	flags, env, emitted := Flags(r.Params(), p)
-	// A step count only reaches the speech endpoint through a deploy config, so the launch writes one over the
-	// config the model starts from. Without one to start from the stage's settings ride as overrides, which take
-	// no step count, and a request then runs whole since stepping needs the count
-	if base := omniBase(in, named); base != "" {
+	base := omniBase(in, named)
+	switch {
+	case base != "" && prepared != "" && (len(stage) > 0 || steps > 0 || named != ""):
 		file := filepath.Join(prepared, omniDeployFile)
 		if err := omniDeploy(file, base, stage, steps); err != nil {
 			return nil, err
 		}
 		args = append(args, "--deploy-config", file)
 		emitted["deploy_config"] = file
+	default:
+		// With no deploy config to lay them over, the first stage's settings go as stage overrides and its
+		// step count as sampling defaults
+		overrides = omniOverrides(overrides, stage)
 		if steps > 0 {
-			emitted["num_inference_steps"] = strconv.FormatInt(steps, 10)
+			args = append(args, "--default-sampling-params", fmt.Sprintf(`{"0":{"num_inference_steps":%d}}`, steps))
 		}
-		if stepwise && steps > 0 {
-			args = append(args, "--step-execution")
+		if named != "" {
+			args = append(args, "--deploy-config", named)
+			emitted["deploy_config"] = named
 		}
-		emitted["step_execution"] = strconv.FormatBool(stepwise && steps > 0)
-	} else {
-		if p.Int("num_inference_steps") > 0 {
-			return nil, fmt.Errorf("%w: num_inference_steps is set through a deploy config, and this install names none for the model. Set deploy_config to one", ErrParam)
+	}
+	if base != "" {
+		if sampling := omniSamplingOf(base); sampling != "" {
+			emitted[omniSampling] = sampling
 		}
-		merged, err := omniOverrides(overrides, stage)
-		if err != nil {
-			return nil, err
-		}
-		overrides = merged
-		emitted["step_execution"] = "false"
-		delete(emitted, "num_inference_steps")
 	}
 	if overrides != "" {
 		args = append(args, "--stage-overrides", overrides)
 		emitted["stage_overrides"] = overrides
 	}
-	// The loader reaches for the hub when a file is not in the directory. Offline, it fails at once and says which
-	env["HF_HUB_OFFLINE"] = "1"
-	env["TRANSFORMERS_OFFLINE"] = "1"
-	// The plugin colours its log whatever it writes to, which no reader of the log wants
 	env["VLLM_LOGGING_COLOR"] = "0"
-	// The server keeps a voice store of its own under the home directory unless told where
-	env["SPEAKER_SAMPLES_DIR"] = filepath.Join(prepared, omniSpeakersDir)
+	env["PYTHONUNBUFFERED"] = "1"
+	// The server keeps uploaded voices under the home directory unless told where
+	if prepared != "" {
+		env["SPEAKER_SAMPLES_DIR"] = filepath.Join(prepared, omniSpeakersDir)
+	}
 	devices, err := launchDevices(in)
 	if err != nil {
 		return nil, err
@@ -238,17 +235,15 @@ func (r VLLMOmni) Launch(in Launch) (*Command, error) {
 	return &Command{Command: in.Install.Path, Args: append(args, flags...), Env: env, Params: emitted, Devices: devices, Port: in.Port}, nil
 }
 
-// The stage overrides a launch passes when it has no deploy config to write its settings into: the launch's own
-// JSON with the first stage's settings under the ones it already names
-func omniOverrides(given string, stage map[string]any) (string, error) {
-	if strings.TrimSpace(given) == "" && len(stage) == 0 {
-		return "", nil
+// The launch's stage overrides with the first stage's settings under the ones it already names. Overrides that
+// do not read as settings by stage go to the server as they were written.
+func omniOverrides(given string, stage map[string]any) string {
+	if len(stage) == 0 {
+		return strings.TrimSpace(given)
 	}
 	all := map[string]map[string]any{}
-	if strings.TrimSpace(given) != "" {
-		if err := json.Unmarshal([]byte(given), &all); err != nil {
-			return "", fmt.Errorf("%w: stage_overrides is not a JSON object of settings by stage: %v", ErrParam, err)
-		}
+	if strings.TrimSpace(given) != "" && json.Unmarshal([]byte(given), &all) != nil {
+		return given
 	}
 	first := all["0"]
 	if first == nil {
@@ -262,26 +257,22 @@ func omniOverrides(given string, stage map[string]any) (string, error) {
 	all["0"] = first
 	out, err := json.Marshal(all)
 	if err != nil {
-		return "", err
+		return given
 	}
-	return string(out), nil
+	return string(out)
 }
 
 func (VLLMOmni) Prepares(string) bool             { return false }
 func (VLLMOmni) Prepare(Launch) (*Command, error) { return nil, nil }
 func (VLLMOmni) PrepareTimeout() time.Duration    { return 0 }
 
-// A speech checkpoint answered health within half a minute of its launch, and an omni model of tens of billions
-// of weights takes the minutes any checkpoint of its size does
 func (VLLMOmni) Health() Health {
 	return Health{Path: "/health", Interval: 2 * time.Second, SlowAfter: 10 * time.Minute}
 }
 func (VLLMOmni) StopGrace() time.Duration { return 30 * time.Second }
 func (VLLMOmni) Triage() []triage.Set     { return []triage.Set{triage.VLLMOmni{}} }
 
-// What the install probe runs in the install's Python: the plugin's version from its package metadata, the directory
-// of the deploy configs beside its code, and each model type its registry holds with the deploy config the type's
-// pipeline starts from. Importing the registry imports vLLM, which takes ten seconds or more
+// Run in the install's Python: the plugin's version, its deploy directory, and its registry's model types.
 const omniProbeScript = `import json, os
 import importlib.metadata as metadata
 out = {"version": metadata.version("vllm-omni")}
@@ -303,10 +294,8 @@ except Exception as exc:
 print("` + omniProbeMark + `" + json.dumps(out))
 `
 
-// What the line of the probe's answer starts with, the imports before it printing lines of their own
 const omniProbeMark = "nebu-omni "
 
-// Reads the probe's answer into the facts it records
 func omniFacts(out string) map[string]string {
 	for _, line := range strings.Split(out, "\n") {
 		body, ok := strings.CutPrefix(strings.TrimSpace(line), omniProbeMark)
@@ -342,8 +331,6 @@ func (VLLMOmni) Probes() []Probe {
 	}
 }
 
-// A stage under vLLM's engine logs the weights it loaded as vLLM does, Model loading took 12.34 GiB. A diffusion
-// stage, as a speech checkpoint's is, logs no size at all
 func (VLLMOmni) Measure(lines []string) []*v1.Measurement {
 	var m measurements
 	for _, line := range lines {

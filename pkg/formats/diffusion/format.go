@@ -49,7 +49,19 @@ func (Format) Classify(p string) (formats.Claim, bool) {
 
 func (Format) Read(ctx context.Context, open formats.Opener, g *formats.Group) (*v1.RawModel, error) {
 	return formats.EachWeight(ctx, open, g, func(ra io.ReaderAt, size int64) (map[string]string, []*v1.TensorInfo, error) {
-		if isTorch(g) {
+		// One stem may be published as both a torch file and a safetensors file, so each file is read by its first
+		// bytes: a zip archive is torch, a brace after the eight length bytes is safetensors
+		torchFile := isTorch(g)
+		var head [9]byte
+		if n, _ := ra.ReadAt(head[:], 0); n == len(head) {
+			switch {
+			case head[0] == 'P' && head[1] == 'K':
+				torchFile = true
+			case head[8] == '{':
+				torchFile = false
+			}
+		}
+		if torchFile {
 			ck, err := torch.ReadZip(ra, size)
 			if err != nil {
 				return nil, nil, err

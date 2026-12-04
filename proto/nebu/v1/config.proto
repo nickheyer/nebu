@@ -49,24 +49,25 @@ message Store {
 message FlowControl {
   reserved 4, 5;
   reserved "saturation_queue_depth", "saturation_kv_utilization";
-  // Requests a pool holds queued across its bands before a lower band is displaced or the arrival refused
+  // Maximum queued requests across a pool's priority bands. At capacity, a new request displaces a
+  // lower-priority request or is rejected.
   uint32 queue_capacity = 1 [(buf.validate.field).uint32.gte = 1];
-  // Longest wait in a queue before the request is refused
+  // Maximum queue wait before rejecting a request.
   uint32 queue_timeout_ms = 2 [(buf.validate.field).uint32.gte = 1];
   // Bands at or below this priority are shed instead of queued when no endpoint has room
   int32 sheddable_below = 3 [(buf.validate.field).int32 = {
     gte: -1001
     lte: 1000
   }];
-  // Age past which a scraped metrics sample no longer counts as its runtime's answer
+  // Maximum age of a runtime metrics sample before it is considered stale.
   uint32 metrics_staleness_ms = 6 [(buf.validate.field).uint32.gte = 1];
-  // The quota of every fairness id without one of its own
+  // Default quota for fairness IDs without a custom quota.
   Quota quota = 7;
   // Quotas per fairness id, replacing the default
   map<string, Quota> quotas = 8;
 }
 
-// Tokens and requests one fairness id may use per window, zero limits meaning unlimited
+// Token and request limits per fairness ID per window. Zero disables a limit.
 message Quota {
   option (buf.validate.message).cel = {
     id: "quota_window"
@@ -98,27 +99,27 @@ message Gateway {
   }];
   // Output tokens counted for a request that sets no bound
   uint32 default_output_tokens = 10 [(buf.validate.field).uint32.gte = 1];
-  // Path of a YAML document ordering the request control plugins, the built in chain when empty
+  // Path to the YAML configuration for request control plugins. Empty uses the built-in chain.
   string request_chain = 11;
   // Limits on spoken conversations
   Realtime realtime = 12;
 }
 
-// Limits on spoken conversations held over the gateway's realtime path, each binding only when set
+// Limits for realtime voice conversations. Unset limits are disabled.
 message Realtime {
-  // The longest one conversation may run, such as 60m, any length when empty
+  // Maximum conversation duration, such as 60m. Empty disables the limit.
   string max_session = 1;
-  // Conversations held at once, any number at zero
+  // Maximum concurrent conversations. Zero disables the limit.
   uint32 max_sessions = 2;
-  // Audio a conversation may send before a turn takes it, such as 5m, any amount when empty
+  // Maximum buffered audio per conversation before a turn consumes it, such as 5m. Empty disables the limit.
   string max_buffer = 3;
-  // How long a conversation may sit with no audio and no event before it is closed, such as 10m, never closed for it when empty
+  // Idle timeout with no audio or events, such as 10m. Empty disables the timeout.
   string idle = 4;
 }
 
 // OpenTelemetry tracing of gateway requests
 message Telemetry {
-  // Host and port of an OTLP HTTP collector, spans kept in memory alone when empty
+  // OTLP HTTP collector host and port. Empty keeps spans only in memory.
   string endpoint = 1;
   // Sends plain HTTP to the collector instead of HTTPS
   bool insecure = 2;
@@ -131,7 +132,7 @@ message Telemetry {
 
 // A listener serving metrics, liveness and readiness alone
 message Metrics {
-  // Address the listener binds, none when empty
+  // Listener address. Empty disables the listener.
   string listen = 1;
 }
 
@@ -141,7 +142,8 @@ message Notify {
   repeated string webhooks = 1;
 }
 
-// TLS for the API, gateway and metrics listeners when enabled, the pair generated in data_dir when unset
+// TLS settings for the API, gateway, and metrics listeners. When enabled without a certificate and key,
+// generates a pair in data_dir.
 message Tls {
   string cert_file = 1;
   string key_file = 2;
@@ -159,19 +161,20 @@ message Oidc {
   reserved 4;
   // Scopes to request. openid, profile, and email when empty.
   repeated string scopes = 5;
-  // Origin browsers reach the daemon at, such as https://nebu.example.com.
-  // Builds the callback URL. Each request's own scheme and host when empty.
+  // Public daemon origin used to build the callback URL, such as https://nebu.example.com. Empty uses the
+  // request's scheme and host.
   string public_url = 6;
   // Provider name shown on the sign-in button. The issuer host when empty.
   string name = 7;
-  // Who may sign in. Everyone the provider signs in when all three are empty.
-  // An email or domain match admits the user, and allowed_groups must match as well when set.
+  // Sign-in access rules. When all three lists are empty, any user authenticated by the provider can sign in.
+  // Otherwise, the email or domain must match. When allowed_groups is set, group membership must also match.
   repeated string allowed_emails = 8;
   repeated string allowed_domains = 9;
   repeated string allowed_groups = 10;
   // Claim listing the user's groups, dotted for nested claims such as realm_access.roles. groups when empty.
   string groups_claim = 11;
-  // Groups whose members sign in as admins, then as operators. Everyone else signs in with the inference role
+  // Groups assigned the admin and operator roles. Admin takes precedence. Users outside these groups receive the
+  // inference role.
   repeated string admin_groups = 12;
   repeated string operator_groups = 13;
 }
@@ -188,8 +191,8 @@ message Auth {
   bool disabled = 4;
   // Browser session lifetime such as 24h or 30m. 24h when empty.
   string session_ttl = 5;
-  // Proxy addresses as CIDRs whose X-Forwarded-For, X-Forwarded-Proto, and X-Forwarded-Host
-  // headers are believed. Requests from other addresses are read as they arrive.
+  // Trusted proxy CIDRs. Accept X-Forwarded-For, X-Forwarded-Proto, and X-Forwarded-Host headers only from these
+  // addresses.
   repeated string trusted_proxies = 6;
 }
 
@@ -215,31 +218,33 @@ message Discord {
 
 // Mesh membership settings
 message MeshConfig {
-  // Address node traffic listens on, a second listener when the API listener stays on loopback
+  // Listener address for node traffic. Uses a separate listener when the API is bound to loopback.
   string listen = 1;
-  // The address this node tells other members, on the fastest link to them
+  // Address advertised to other mesh members. Use the fastest link between nodes.
   string advertise = 2;
   // Whether to send and hear multicast beacons. On when unset.
   optional bool announce = 3;
-  // guard, a forwarder in front of seats other seats connect to, or direct, the seat on the mesh address itself
+  // Seat exposure mode: guard forwards peer connections to the seat. direct binds the seat to the mesh address.
   string exposure = 4;
-  // Ports seats, guards, and rendezvous take on the mesh address, as from-to, for a host behind a port map
+  // Mesh port range for seats, guards, and rendezvous, as from-to. Use for hosts behind a port map.
   string ports = 5;
-  // full, every member syncing with a log fan-out of the others, hub, or spoke, syncing with the hubs alone
+  // Sync topology: full uses logarithmic fan-out among members. hub accepts spoke syncs. spoke syncs only with
+  // hubs.
   string topology = 6 [(buf.validate.field).string = {in: ["", "full", "hub", "spoke"]}];
   // Members spokes sync with, by id or name
   repeated string hubs = 7;
-  // push-pull, push, or pull, what a sync carries and takes
+  // Sync direction: push-pull, push, or pull.
   string sync = 8 [(buf.validate.field).string = {in: ["", "push-pull", "push", "pull"]}];
-  // endpoint, routing straight to exported endpoints the exporter's scheduler picks, or parent, through the exporter's gateway
+  // Routing mode: endpoint connects directly to endpoints selected by the exporter's scheduler. parent routes
+  // through the exporter's gateway.
   string routing_mode = 9 [(buf.validate.field).string = {in: ["", "endpoint", "parent"]}];
   // Routing mode per imported pool id, over routing_mode
   map<string, string> import_routing = 10 [(buf.validate.field).map.values.string = {in: ["endpoint", "parent"]}];
 }
 
-// The out of process scheduler listener this daemon serves its schedulers on
+// Listener for external clients to access this daemon's schedulers.
 message Scheduler {
-  // Address the scheduler listener binds, none when empty
+  // Scheduler listener address. Empty disables the listener.
   string listen = 1;
 }
 

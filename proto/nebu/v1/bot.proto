@@ -142,9 +142,10 @@ message Persona {
   string negative_prompt = 15;
   // Edit the message during generation.
   bool stream = 16;
-  // Tool servers whose tools the persona's chats get, by name, node qualified for another member's
+  // Tool servers available to the persona's chats, by name. Include the node qualifier for another mesh member's
+  // server.
   repeated string tool_servers = 17;
-  // Whether tools that change what they touch are offered too, read only tools alone otherwise
+  // Allow tools that modify data. When false, only read-only tools are available.
   bool mutating_tools = 18;
 }
 
@@ -168,11 +169,11 @@ message Engagement {
   bool answer_bots = 8;
   // Consecutive bot-message limit. Zero defaults to three.
   uint32 max_bot_chain = 9;
-  // The character that starts a text command, such as !
+  // Text command prefix, such as !.
   string prefix = 10;
-  // Milliseconds between answers in one channel
+  // Cooldown between replies in the same channel, in milliseconds.
   uint32 cooldown_ms = 11;
-  // Milliseconds between answers to one person
+  // Cooldown between replies to the same user, in milliseconds.
   uint32 user_cooldown_ms = 12;
   // Maximum concurrent generations. Zero defaults to four.
   uint32 max_concurrent = 13;
@@ -223,13 +224,13 @@ message Media {
 // Automation trigger.
 message Trigger {
   TriggerKind kind = 1;
-  // Five field cron for a schedule, minute hour day month weekday
+  // Cron schedule with five fields: minute, hour, day, month, weekday.
   string cron = 2;
-  // Seconds between runs for a schedule without cron
+  // Interval in seconds for schedules without a cron expression.
   uint32 every_seconds = 3;
-  // A regular expression for keywords, an emoji for reactions
+  // Regular expression for keyword triggers or emoji for reaction triggers.
   string pattern = 4;
-  // The word after the prefix for a command
+  // Command name after the prefix.
   string command = 5;
 }
 
@@ -432,7 +433,7 @@ message StopBotResponse {
   Bot bot = 1;
 }
 
-// Lists recent activity newest first, the entries whose message, kind, or persona holds every word of the query
+// Lists recent activity, newest first, matching every query word in the message, kind, or persona.
 message ListBotActivityRequest {
   reserved 4, 5;
   reserved "level", "kind";
@@ -440,9 +441,10 @@ message ListBotActivityRequest {
   // Entries per page. Zero returns every retained entry.
   uint32 limit = 2 [(buf.validate.field).uint32.lte = 10000];
   string query = 3 [(buf.validate.field).string.max_len = 256];
-  // Levels to keep among info, warn and error, every level when empty
+  // Include these log levels: info, warn, error. Empty includes all levels.
   repeated string levels = 7;
-  // Kinds to keep among reply, image, video, command, automation, reaction, shard and presence, every kind when empty
+  // Include these activity kinds: reply, image, video, command, automation, reaction, shard, presence. Empty
+  // includes all kinds.
   repeated string kinds = 8;
   string cursor = 6;
 }

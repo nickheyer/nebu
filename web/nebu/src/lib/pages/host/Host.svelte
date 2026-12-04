@@ -10,7 +10,7 @@
 	import { DeviceKind, PoolKind, ProbeStatus, type Device, type ProbeResult, type ProcessUse, type Storage } from '#lib/proto/nebu/v1/host_pb.js';
 	import type { Instance } from '#lib/proto/nebu/v1/instance_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
-	import { followTask } from '#lib/state/tasks.svelte.js';
+
 	import Bar, { type Segment } from '#lib/ui/Bar.svelte';
 	import Empty from '#lib/ui/Empty.svelte';
 	import Facts from '#lib/ui/Facts.svelte';
@@ -110,7 +110,8 @@
 	async function refresh() {
 		refreshing = true;
 		try {
-			followTask((await rpc.host.doctor({})).task);
+			await rpc.host.doctor({});
+			toast.success('Probing host');
 		} catch (err) {
 			toast.error('Probe failed', reason(err));
 		} finally {
@@ -287,7 +288,7 @@
 {/snippet}
 
 {#snippet systemCard()}
-	<Card title="Probes" info="What nebu looked for on this host to learn its devices and memory, and what came of each" flush>
+	<Card title="Probes" info="Device and memory probes run on this host, with their results" flush>
 		{#snippet tools()}
 			<NeoButton text loading={refreshing} onclick={refresh}>{#snippet icon()}<ArrowsClockwiseIcon size={16} />{/snippet}Probe again</NeoButton>
 		{/snippet}
@@ -296,7 +297,7 @@
 		{:else if probes.length === 0}
 			<Empty text="Nothing probed" />
 		{:else}
-			<List head={{ primary: 'Looks for', secondary: 'Found', facts: ['Result'] }}>
+			<List head={{ primary: 'Probe', secondary: 'Found', facts: ['Result'] }}>
 				{#each probes as p (p.probeId)}{@render probeRow(p)}{/each}
 			</List>
 		{/if}

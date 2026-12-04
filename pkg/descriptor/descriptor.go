@@ -21,7 +21,7 @@ import (
 const RevisionKey = "nebu.descriptor_revision"
 
 // Builder revision, raised whenever a descriptor from an older builder lacks what planning reads
-const Revision = "4"
+const Revision = "7"
 
 // Whether the current builder revision made the descriptor
 func Current(d *v1.Descriptor) bool { return d.GetMetadata()[RevisionKey] == Revision }
@@ -31,6 +31,8 @@ type Builder struct {
 	Formats *formats.Registry
 	Archs   *archs.Registry
 	Scale   precision.Scale
+	// Kinds of a file by its header, for architectures a runtime names as its own.
+	ArchKinds map[string]func(header map[string]string) []v1.ModelKind
 }
 
 // Returns the attention family used to size the descriptor.
@@ -95,7 +97,7 @@ func (b *Builder) Build(raw *v1.RawModel) (*v1.Descriptor, error) {
 		d.Family = family.ID()
 	}
 	d.Precision = b.precision(f.Precision(raw, d.GetGroup()), d.GetBitsPerWeight())
-	d.Kind = kindOf(d)
+	speech.WithKinds(d, b.kindsOf(d, raw.GetMetadata()))
 	if d.Kind == v1.ModelKind_MODEL_KIND_DIFFUSION {
 		d.Generates = diffusion.Generates(diffusion.FamilyOf(d))
 	}
@@ -106,17 +108,29 @@ func (b *Builder) Build(raw *v1.RawModel) (*v1.Descriptor, error) {
 	return d, nil
 }
 
-// Classifies denoisers, standalone components, speech models, and language models. Language models used as text
-// encoders retain their language kind. A checkpoint whose config says it answers in audio is a speech model whatever
-// its tensors are, since it is a language model's layers that write its audio tokens, and an audio codec is a
-// component of one. A language model with an audio tower listens and stays a language model
-func kindOf(d *v1.Descriptor) v1.ModelKind {
+// Classifies denoisers, standalone components, speech models, transcription models, and language models. A
+// checkpoint whose config says it answers in audio is a speech model, and one whose config says it only listens is a
+// transcription model. A file whose architecture a runtime names as its own is what that runtime reads of its header,
+// which may be more than one kind.
+func (b *Builder) kindsOf(d *v1.Descriptor, header map[string]string) []v1.ModelKind {
 	switch meta := d.GetMetadata(); {
 	case meta[speech.KeyCodec] != "":
-		return v1.ModelKind_MODEL_KIND_COMPONENT
+		return []v1.ModelKind{v1.ModelKind_MODEL_KIND_COMPONENT}
 	case speech.FamilyOf(meta) != "":
-		return v1.ModelKind_MODEL_KIND_SPEECH
+		return []v1.ModelKind{v1.ModelKind_MODEL_KIND_SPEECH}
+	case meta[speech.KeyHears] != "":
+		return []v1.ModelKind{v1.ModelKind_MODEL_KIND_TRANSCRIPTION}
 	}
+	if kinds, ok := b.ArchKinds[d.GetArchitecture()]; ok {
+		if got := kinds(header); len(got) > 0 {
+			return got
+		}
+	}
+	return []v1.ModelKind{b.kindOf(d)}
+}
+
+// Classifies what says nothing of audio by its tensors. Language models used as text encoders retain their language kind.
+func (b *Builder) kindOf(d *v1.Descriptor) v1.ModelKind {
 	var denoiser, part, language bool
 	for _, g := range d.GetGroups() {
 		switch g.GetKind() {

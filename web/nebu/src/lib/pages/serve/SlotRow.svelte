@@ -6,7 +6,7 @@
 	import { live } from '#lib/live/events.svelte.js';
 	import { SlotState, SlotStateSchema, type Slot } from '#lib/proto/nebu/v1/slot_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
-	import { followTask } from '#lib/state/tasks.svelte.js';
+
 	import ListRow from '#lib/ui/ListRow.svelte';
 	import type { MenuItem } from '#lib/ui/Menu.svelte';
 	import Tip from '#lib/ui/Tip.svelte';
@@ -36,7 +36,7 @@
 	const failed = $derived(slot.state === SlotState.FAILED);
 	const occupied = $derived(slot.instanceId !== '');
 	// The model in the slot or the one a stop kept for the next start, the error of a failed one, a dash while it holds none
-	const occupant = $derived(failed && slot.error ? slot.error : slot.state === SlotState.EMPTY ? '\u2014' : modelPhrase(inst ?? slot.request));
+	const occupant = $derived(failed && slot.error ? slot.error : slot.state === SlotState.EMPTY ? 'N/A' : modelPhrase(inst ?? slot.request));
 	const devices = $derived(
 		slot.deviceIds.map((id) => {
 			const d = live.host?.devices.find((x) => x.id === id);
@@ -68,8 +68,7 @@
 	async function start() {
 		try {
 			const res = await rpc.slots.relaunchSlot({ id: slot.id });
-			if (res.task) followTask(res.task, `Start ${slot.name}`);
-			else toast.success(`Waking ${slot.name}`);
+			toast.success(res.task ? `Starting ${slot.name}` : `Waking ${slot.name}`);
 		} catch (err) {
 			toast.error('Start failed', reason(err));
 		}
@@ -86,8 +85,8 @@
 
 	async function restart() {
 		try {
-			const res = await rpc.slots.restartSlot({ id: slot.id });
-			followTask(res.task, `Restart ${slot.name}`);
+			await rpc.slots.restartSlot({ id: slot.id });
+			toast.success(`Restarting ${slot.name}`);
 		} catch (err) {
 			toast.error('Restart failed', reason(err));
 		}

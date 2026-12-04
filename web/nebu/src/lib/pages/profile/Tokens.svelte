@@ -100,7 +100,7 @@
 	{:else if tokens.error}
 		<Empty text={tokens.error} action="Retry" onclick={() => tokens.refresh()} />
 	{:else if tokens.items.length === 0}
-		<Empty icon={KeyIcon} text="No tokens" hint="A token signs the API in as you, with the scopes you give it" />
+		<Empty icon={KeyIcon} text="No tokens" hint="API tokens authenticate as your account with the scopes you choose." />
 	{:else}
 		<List head={{ primary: 'Name', secondary: 'Prefix', instrument: 'Scopes', facts: ['Last used'] }}>
 			{#each tokens.items as t (t.id)}
@@ -120,9 +120,9 @@
 	{/if}
 </Card>
 
-<Dialog bind:open={newOpen} title="New token" confirm="Create" {busy} needs={!name.trim() ? 'Name the token' : scopes.length === 0 ? 'Give it at least one scope' : ''} onconfirm={create}>
+<Dialog bind:open={newOpen} title="New token" confirm="Create" {busy} needs={!name.trim() ? 'Name the token' : scopes.length === 0 ? 'Select at least one scope' : ''} onconfirm={create}>
 	<Text bind:value={name} label="Name" min={1} max={64} required />
-	<Checklist bind:value={scopes} options={roleScopes.map((s) => ({ value: s, label: capitalize(scopeLabel(s)), description: scopeGrants[s] }))} label="What the token may do" info="Never more than your own role" />
+	<Checklist bind:value={scopes} options={roleScopes.map((s) => ({ value: s, label: capitalize(scopeLabel(s)), description: scopeGrants[s] }))} label="Token permissions" info="Limited to the permissions of your account role" />
 	{#snippet footer()}
 		{#if error}<span class="error-text">{error}</span>{/if}
 	{/snippet}

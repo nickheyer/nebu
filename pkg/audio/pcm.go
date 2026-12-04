@@ -114,3 +114,28 @@ func Trim(c Clip, floor float64, pad time.Duration) Clip {
 	keep := SamplesIn(pad, c.Rate)
 	return Clip{Rate: c.Rate, Samples: c.Samples[max(first-keep, 0):min(last+keep, len(c.Samples))]}
 }
+
+// CutAtPauses returns sample ranges no longer than window, each cut at the quietest moment in the last search
+// share of its window.
+func CutAtPauses(clip Clip, window time.Duration, search float64) [][2]int {
+	most := SamplesIn(window, clip.Rate)
+	frame := max(clip.Rate/20, 1)
+	var out [][2]int
+	for at := 0; at < len(clip.Samples); {
+		end := len(clip.Samples)
+		if end-at > most {
+			end = at + most
+			from := end - int(float64(most)*search)
+			quietest, level := end, math.Inf(1)
+			for f := from; f+frame <= end; f += frame {
+				if l := Level(clip.Samples[f : f+frame]); l < level {
+					quietest, level = f+frame/2, l
+				}
+			}
+			end = quietest
+		}
+		out = append(out, [2]int{at, end})
+		at = end
+	}
+	return out
+}

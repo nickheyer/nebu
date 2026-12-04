@@ -242,7 +242,7 @@ func quiet(cfg *v1.Logging) *v1.Logging {
 // Fails commands whose state lives only in a running daemon
 func (e *env) requireDaemon() error {
 	if e.resolveAddr() == "" {
-		return fmt.Errorf("this command needs a running daemon, start nebu serve or pass --addr")
+		return fmt.Errorf("this command requires a running daemon. Run nebu serve or pass --addr.")
 	}
 	return nil
 }

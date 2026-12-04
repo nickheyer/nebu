@@ -30,17 +30,18 @@ message Policy {
   }];
   // Burst capacity. Zero uses the request rate rounded up.
   uint32 burst = 3 [(buf.validate.field).uint32.lte = 1000000];
-  // The whole exchange, first byte in to last byte out, at most a day
+  // Request timeout from the first incoming byte to the last outgoing byte. Maximum: one day.
   uint32 request_timeout_ms = 4 [(buf.validate.field).uint32.lte = 86400000];
   // Maximum wait for the runtime response, at most a day
   uint32 upstream_timeout_ms = 5 [(buf.validate.field).uint32.lte = 86400000];
 }
 
-// How a route handles the requests it takes, every unset field inheriting
+// Route request settings. Unset fields inherit their defaults.
 message Profile {
-  // Tool servers whose tools every request on the route gets, by name, node qualified for another member's
+  // Tool servers available to every request on this route, by name. Include the node qualifier for another mesh
+  // member's server.
   repeated string tool_servers = 1;
-  // Whether tools that change what they touch are offered too, read only tools alone otherwise
+  // Allow tools that modify data. When false, only read-only tools are available.
   bool mutating_tools = 2;
 }
 
@@ -48,19 +49,20 @@ message Profile {
 message RewriteTarget {
   // The pool the request goes to
   string pool_id = 1 [(buf.validate.field).string.min_len = 1];
-  // The model name written into the request, the pool's model when empty
+  // Model name sent in the request. Empty uses the pool's model.
   string model = 2;
   uint32 weight = 3 [(buf.validate.field).uint32 = {
     gte: 1
     lte: 1000000
   }];
-  // A CEL condition over now, ready and free that must hold for the target to be drawn, always when empty
+  // CEL condition using now, ready, and free. The target is eligible when the condition is true. Empty always
+  // matches.
   string when = 4 [(buf.validate.field).string.max_len = 1024];
 }
 
 // Matches a client model name and splits its traffic over weighted targets
 message RewriteRule {
-  // Exact client model name, every request when empty
+  // Exact client model name to match. Empty matches every request.
   string match = 1;
   repeated RewriteTarget targets = 2 [(buf.validate.field).repeated.min_items = 1];
 }
@@ -73,23 +75,24 @@ enum RouteBalance {
   ROUTE_BALANCE_READY_ENDPOINTS = 1;
   // Each weight scaled by the request capacity the target pool's ready endpoints have free
   ROUTE_BALANCE_FREE_CAPACITY = 2;
-  // The targets in the order written, weights ignored, the first with a ready endpoint taking the request
+  // Selects the first target with a ready endpoint, in configured order. Ignores weights.
   ROUTE_BALANCE_ORDERED = 3;
 }
 
 // What a route is asked to do
 message RouteSpec {
-  // Rules in order, the first exact match winning over a catch-all
+  // Ordered rewrite rules. The first exact match takes precedence over a catch-all.
   repeated RewriteRule rules = 1;
   Policy policy = 2;
   Profile profile = 3;
-  // The objective every request on the route carries unless it names its own
+  // Default objective for requests that do not specify one.
   string objective = 4;
-  // How every rule weighs its targets, targets without a ready healthy endpoint dropped while another has one
+  // Target weighting strategy for all rules. Excludes targets without a ready, healthy endpoint when another
+  // target has one.
   RouteBalance balance = 5;
 }
 
-// What the gateway observes of a route
+// Observed route status.
 message RouteStatus {
   RouteState state = 1;
   repeated Condition conditions = 2;
@@ -98,7 +101,7 @@ message RouteStatus {
   // Pools the rules resolved to, in rule order
   repeated string pool_ids = 5;
   uint64 observed_generation = 6;
-  // The shape of the formation serving the route, unspecified for a route no formation serves
+  // Shape of the formation serving this route. Unspecified when no formation serves it.
   Shape shape = 7;
   // Instance ids of the seats serving the route, in seat order
   repeated string seats = 8;
@@ -117,17 +120,17 @@ message Route {
   ObjectMeta meta = 21;
   RouteSpec spec = 22;
   RouteStatus status = 23;
-  // The slot, instance or formation that owns the route, empty for a user authored one
+  // Slot, instance, or formation that owns this route. Empty for manually created routes.
   string owner_kind = 24;
   string owner_id = 25;
-  // The node whose gateway answers the route, empty for this node, forwarding every request there when set
+  // Gateway node serving this route. Requests are forwarded there when set. Empty uses this node.
   string node_id = 26;
 }
 
 // A named latency objective and priority band requests reference by header
 message Objective {
   string name = 1 [(buf.validate.field).string.min_len = 1];
-  // Higher sheds later under saturation, zero the default band
+  // Priority band. Higher values are dropped later under saturation. Zero is the default band.
   int32 priority = 2 [(buf.validate.field).int32 = {
     gte: -1000
     lte: 1000
@@ -138,19 +141,19 @@ message Objective {
   ObjectiveStatus status = 6;
 }
 
-// What the gateway observes of an objective
+// Observed objective status.
 message ObjectiveStatus {
   repeated Condition conditions = 1;
   uint64 observed_generation = 2;
 }
 
-// What a scheduler configuration is asked to run
+// Desired scheduler configuration.
 message SchedulerConfigSpec {
-  // The configuration in YAML, plugins, profiles and the profile handler
+  // YAML configuration for plugins, profiles, and the profile handler.
   string yaml = 1 [(buf.validate.field).string.min_len = 1];
 }
 
-// What the gateway observes of a scheduler configuration
+// Observed scheduler configuration status.
 message SchedulerConfigStatus {
   repeated Condition conditions = 1;
   uint64 observed_generation = 2;
@@ -198,7 +201,7 @@ message GetGatewayStatusResponse {
   GatewayStatus status = 1;
 }
 
-// Lists routes, the ones whose name, pools, owner, or node holds every word of the query
+// Lists routes matching every query word in their name, pools, owner, or node.
 message ListRoutesRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   RouteState state = 2 [(buf.validate.field).enum.defined_only = true];
@@ -235,7 +238,7 @@ message GetRouteResponse {
   Route route = 1;
 }
 
-// Lists pools, the ones whose id, model, runtime, accelerator, or owner holds every word of the query
+// Lists pools matching every query word in their ID, model, runtime, accelerator, or owner.
 message ListPoolsRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   string cursor = 2;
@@ -279,7 +282,7 @@ message DeletePoolResponse {
   Pool pool = 1;
 }
 
-// Lists objectives, the ones whose name holds every word of the query
+// Lists objectives whose names contain every query word.
 message ListObjectivesRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   string cursor = 2;
@@ -312,7 +315,7 @@ message DeleteObjectiveResponse {
   Objective objective = 1;
 }
 
-// Lists scheduler configurations, the ones whose name holds every word of the query
+// Lists scheduler configurations whose names contain every query word.
 message ListSchedulerConfigsRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   string cursor = 2;
@@ -325,7 +328,7 @@ message ListSchedulerConfigsResponse {
   string next_cursor = 2;
 }
 
-// Creates or replaces a scheduler configuration, refused when its YAML does not load
+// Creates or replaces a scheduler configuration. Rejects invalid YAML.
 message PutSchedulerConfigRequest {
   SchedulerConfig config = 1 [(buf.validate.field).required = true];
   // Loads the YAML and reports the outcome without storing anything
@@ -372,7 +375,7 @@ enum TraceKind {
   TRACE_KIND_SPEECH = 8;
   // Audio written out as text
   TRACE_KIND_TRANSCRIPTION = 9;
-  // A spoken conversation, whose turns are traces of their own under its request id
+  // Voice conversation. Each turn has its own trace under the conversation's request ID.
   TRACE_KIND_REALTIME = 10;
 }
 
@@ -401,7 +404,7 @@ message Trace {
   uint32 status = 14;
   // Why the request failed, empty on success
   string error = 15;
-  // Prompt tokens of the first round, later tool rounds left out
+  // Prompt tokens in the first round, excluding later tool rounds.
   uint32 prompt_tokens = 16;
   // Completion tokens over every round
   uint32 completion_tokens = 17;
@@ -429,16 +432,18 @@ message Trace {
   string conductor_trace = 29;
   // Instance ids of the seats the request touched
   repeated string seats = 30;
-  // How a relay request went: prefill+decode, prefill-failed, or decode+slot-warm, its -failed or -pending when the warm failed or outlasted the request
+  // Relay outcome: prefill+decode, prefill-failed, or decode+slot-warm. The decode+slot-warm outcome ends in
+  // -failed or -pending if warming failed or continued beyond the request.
   string relay = 31;
   // Speculative decoding counters from the runtime's timings
   uint32 draft_offered = 32;
   uint32 draft_accepted = 33;
   // Prompt tokens the runtime served from its cache
   uint32 cached_tokens = 34;
-  // Requests already past the route's sequence slots when this one was admitted, so it waited in the runtime's queue for one
+  // Requests exceeding the route's sequence slot capacity when this request was admitted, causing it to wait in
+  // the runtime queue.
   uint32 queued_behind = 35;
-  // The endpoint that served the request, host colon port
+  // Endpoint that served the request, as host:port.
   string endpoint = 36;
   string pool_id = 37;
   // The scheduler profile whose pick was used and the score it gave the endpoint
@@ -449,7 +454,7 @@ message Trace {
   string fairness_id = 41;
   int32 priority = 42;
   string objective = 43;
-  // Whether the objective's TTFT and TPOT were met, unset when the request carried none
+  // Whether the request met its TTFT and TPOT objectives. Unset when no objective was specified.
   bool objective_attained = 44;
   // Whether the scheduler failed and the pool's failure mode let the request through
   bool failed_open = 45;
@@ -458,17 +463,17 @@ message Trace {
   string request_id = 47;
   // The node the request entered the mesh at when another gateway forwarded it here
   string entry_node = 48;
-  // The account the request was made under, whose readers alone receive the trace
+  // Account that made the request. Only callers with read access to that account receive the trace.
   string owner = 49;
   // The filters the picked profile ran in order, each with the endpoints it dropped
   repeated TraceFilter filters = 50;
   // Every candidate the picked profile scored, highest first
   repeated TraceScore candidates = 51;
-  // Every retry decision, the endpoint left and what had reached it and the client by then
+  // Retry decisions, including the previous endpoint and data sent to it and the client before each retry.
   repeated TraceFallback fallbacks = 52;
   // The reasoning the model wrote before its answer, capped. Returned by GetTrace, not events.
   string reasoning = 53;
-  // The name of the provider credential the answer came under, never its secret
+  // Provider credential name used for the response. Excludes its secret.
   string credential = 54;
 }
 
@@ -478,13 +483,13 @@ message TracePart {
   string type = 1;
   string text = 2;
   string media_type = 3;
-  // Where an image is fetched from, empty for one sent inline
+  // Image URL. Empty for inline images.
   string url = 4;
-  // Bytes of an inline image or ids of a token prompt, neither repeated here
+  // Indicates inline image bytes or prompt token IDs, which are omitted here.
   uint64 size = 5;
 }
 
-// One call an assistant turn of a traced request made
+// Tool call made by an assistant turn in a traced request.
 message TraceCall {
   string id = 1;
   string name = 2;
@@ -492,7 +497,7 @@ message TraceCall {
   string arguments = 3;
 }
 
-// One turn of a traced request as its protocol reads it
+// Turn from a traced request, parsed using the client protocol.
 message TraceTurn {
   // system, user, assistant, or tool
   string role = 1;
@@ -508,33 +513,33 @@ message TraceTool {
   string description = 2;
   // JSON schema of the arguments, empty for a tool the API itself provides
   string schema = 3;
-  // The API's own type of a tool it provides, empty for one defined by schema
+  // Type of a tool built into the API. Empty for tools defined by a JSON schema.
   string type = 4;
 }
 
-// The request body of a trace read as turns and tools by the client's protocol
+// Traced request body parsed into turns and tools using the client protocol.
 message TraceConversation {
   repeated TraceTurn turns = 1;
   repeated TraceTool tools = 2;
 }
 
-// One endpoint the request left for the next, with the state the retry decision was made in
+// Previous endpoint and request state at the time of a retry decision.
 message TraceFallback {
-  // Host colon port of the endpoint that did not take the request
+  // Endpoint that did not accept the request, as host:port.
   string address = 1;
   // The error or status it answered
   string reason = 2;
-  // Whether the whole request had been written to it, after which a non idempotent request is never resent
+  // Whether the full request was sent to the endpoint. Non-idempotent requests are not retried after this point.
   bool request_written = 3;
   // Bytes the client had received when the decision was made
   uint64 bytes_to_client = 4;
-  // The pool of the decision the request was decided again after, empty for an endpoint left inside one decision
+  // Pool selected by the previous routing decision. Empty for an endpoint retry within the same decision.
   string pool_id = 5;
-  // The name of the provider credential the pass left behind went under, never its secret
+  // Provider credential name used by the previous attempt. Excludes its secret.
   string credential = 6;
 }
 
-// One filter of a profile run and the endpoints it removed, host colon port each
+// Scheduler filter and the endpoints it removed, each as host:port.
 message TraceFilter {
   string name = 1;
   repeated string dropped = 2;
@@ -547,7 +552,7 @@ message TraceScore {
   map<string, double> by_scorer = 3;
 }
 
-// One tool call in a traced answer, run by the gateway when it names a server
+// Tool call in a traced response. The gateway runs it when a tool server is specified.
 message TraceToolCall {
   string id = 1;
   string name = 2;
@@ -561,25 +566,26 @@ message TraceToolCall {
   uint32 took_ms = 7;
 }
 
-// Lists traces newest first, one route's or every route's, narrowed by every filter set
+// Lists traces newest first for one or all routes. Applies all specified filters.
 message ListTracesRequest {
   reserved 4, 5, 6, 7;
   reserved "kind", "status_class", "node_id", "objective";
   string route = 1;
   // Traces per page. Zero returns every match.
   uint32 limit = 2 [(buf.validate.field).uint32.lte = 100000];
-  // Words every listed trace holds in its id, request id, route, pool, endpoint, node, objective, or error
+  // Query words to match in the trace ID, request ID, route, pool, endpoint, node, objective, or error. Every
+  // word must match.
   string query = 3 [(buf.validate.field).string.max_len = 256];
-  // Kinds to keep, every kind when empty
+  // Kinds to include. Empty includes all kinds.
   repeated TraceKind kinds = 12 [(buf.validate.field).repeated.items.enum.defined_only = true];
-  // First digits of the statuses to keep, 2 for every 2xx answer, every status when empty
+  // HTTP status prefixes to include, such as 2 for all 2xx responses. Empty includes all statuses.
   repeated uint32 status_classes = 13 [(buf.validate.field).repeated.items.uint32 = {gte: 1, lte: 5}];
-  // Nodes whose traces to keep, the node that answered or the one the request entered at, every node when empty
+  // Filter by serving node or mesh entry node. Empty includes all nodes.
   repeated string node_ids = 14;
-  // Objectives to keep, every trace when empty
+  // Objectives to include. Empty includes all traces.
   repeated string objectives = 15;
   string fairness_id = 8;
-  // Traces started at or after from and before to, either unbounded when unset
+  // Include traces starting at or after from and before to. Unset bounds are unrestricted.
   google.protobuf.Timestamp from = 9;
   google.protobuf.Timestamp to = 10;
   string cursor = 11;
@@ -599,7 +605,8 @@ message GetTraceRequest {
 // Returns one trace
 message GetTraceResponse {
   Trace trace = 1;
-  // The request as turns and tools, unset for a request that carries no turns, such as an image or a body its protocol refuses
+  // Request parsed into turns and tools. Unset for requests without turns, such as image requests, or bodies the
+  // protocol cannot parse.
   TraceConversation conversation = 2;
 }
 

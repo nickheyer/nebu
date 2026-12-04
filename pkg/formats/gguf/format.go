@@ -126,6 +126,9 @@ func quantToken(s string) (int, bool) {
 func digit(c byte) bool { return c >= '0' && c <= '9' }
 func alnum(c byte) bool { return digit(c) || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
 
+// KeyWritesAudio is the header key of a projector that writes audio.
+const KeyWritesAudio = "clip.has_gen_audio_encoder"
+
 func (f Format) Read(ctx context.Context, open formats.Opener, group *formats.Group) (*v1.RawModel, error) {
 	raw, err := formats.EachWeight(ctx, open, group, parse)
 	if err != nil {
@@ -137,12 +140,15 @@ func (f Format) Read(ctx context.Context, open formats.Opener, group *formats.Gr
 		if err != nil {
 			return nil, err
 		}
-		_, tensors, err := parse(blob, blob.Size())
+		meta, tensors, err := parse(blob, blob.Size())
 		blob.Close()
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", files[0].GetPath(), err)
 		}
 		raw.Tensors = append(raw.Tensors, tensors...)
+		if v, ok := meta[KeyWritesAudio]; ok {
+			raw.Metadata[KeyWritesAudio] = v
+		}
 	}
 	return raw, nil
 }
@@ -286,9 +292,9 @@ func (Format) Precision(_ *v1.RawModel, group string) formats.Words {
 	}
 	switch {
 	case strings.HasSuffix(name, "_K_XL"):
-		w.Notes = append(w.Notes, "extra large K-quant, the most careful of its bit width")
+		w.Notes = append(w.Notes, "extra-large K-quant with the highest precision at this bit width")
 	case strings.HasSuffix(name, "_K_L"):
-		w.Notes = append(w.Notes, "large K-quant, more of the sensitive layers kept precise")
+		w.Notes = append(w.Notes, "large K-quant with higher precision for more sensitive layers")
 	case strings.HasSuffix(name, "_K_M"):
 		w.Notes = append(w.Notes, "medium K-quant, the recommended balance")
 	case strings.HasSuffix(name, "_K_S"):
@@ -304,7 +310,7 @@ func (Format) Metadata(raw *v1.RawModel) map[string]string {
 	m := raw.GetMetadata()
 	arch := formats.First(m, "general.architecture")
 	out := map[string]string{}
-	for _, k := range []string{"general.type", "general.name", "general.basename", "general.size_label", "general.file_type", "general.quantization_version", "general.finetune", arch + ".block_count"} {
+	for _, k := range []string{"general.type", "general.name", "general.basename", "general.size_label", "general.file_type", "general.quantization_version", "general.finetune", arch + ".block_count", KeyWritesAudio} {
 		if v, ok := m[k]; ok {
 			out[k] = v
 		}

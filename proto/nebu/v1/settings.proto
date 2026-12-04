@@ -14,29 +14,29 @@ message Settings {
   string host_label = 1;
   // Sources of tools the gateway runs for models, in the order they were added
   repeated ToolServer tool_servers = 4;
-  // Parameter values every launch of a runtime starts from, keyed by runtime id, under the slot's and the request's own
+  // Default launch parameters by runtime ID. Slot and request parameters override these values.
   map<string, RuntimeDefaults> runtime_defaults = 5;
-  // Level the daemon logs at, debug, info, warn or error, the config file's when empty
+  // Daemon log level: debug, info, warn, or error. Empty uses the config file's value.
   string log_level = 6 [(buf.validate.field).string = {in: ["", "debug", "info", "warn", "error"]}];
-  // Download pacing, the config file's when unset
+  // Download rate limits. Unset uses the config file's settings.
   Downloads downloads = 7;
-  // Disk limits, the config file's when unset
+  // Disk limits. Unset uses the config file's settings.
   DiskLimits storage = 8;
-  // Who is told when models and tasks fail or finish, the config file's webhooks when unset
+  // Webhooks for model and task failures or completions. Unset uses the config file's webhooks.
   Notifications notifications = 9;
-  // Browser sessions and the proxies in front of them, the config file's when unset
+  // Browser session and trusted proxy settings. Unset uses the config file's settings.
   SignIn sign_in = 10;
-  // What speaks and listens when a request does not say
+  // Default speech and transcription settings.
   VoiceDefaults voice = 11;
 }
 
-// The routes and the voice a spoken conversation, a voice being made, or a request naming none falls back to
+// Default routes and voice for voice conversations, voice creation, and requests that omit them.
 message VoiceDefaults {
-  // The route that writes out what was said, the first ready one that transcribes when empty
+  // Default transcription route. Empty selects the first ready transcription route.
   string transcription_model = 1 [(buf.validate.field).string.max_len = 256];
-  // The route that speaks, the first ready one that does when empty
+  // Default speech route. Empty selects the first ready speech route.
   string speech_model = 2 [(buf.validate.field).string.max_len = 256];
-  // The voice spoken in, by name or id, the speech model's own choice when empty
+  // Default voice name or ID. Empty uses the speech model's default voice.
   string voice = 3 [(buf.validate.field).string.max_len = 128];
 }
 
@@ -62,7 +62,7 @@ enum WebhookFormat {
   WEBHOOK_FORMAT_SLACK = 3;
 }
 
-// A URL told about the events it names
+// Webhook URL and subscribed events.
 message Webhook {
   string id = 1;
   string name = 2;
@@ -84,17 +84,17 @@ message Notifications {
 message Downloads {
   // Connections one file downloads over
   uint32 connections = 1 [(buf.validate.field).uint32 = {gte: 1, lte: 64}];
-  // Tries one chunk gets before its file fails
+  // Maximum download attempts per chunk before the file fails.
   uint32 retries = 2 [(buf.validate.field).uint32 = {gte: 1, lte: 100}];
   // Bytes per second outside every window, 0 for no limit
   uint64 max_bytes_per_second = 3;
-  // The first window holding the current time sets the pace
+  // The first window matching the current time sets the download rate.
   repeated TransferWindow windows = 4;
 }
 
-// Disk the store may take and the disk downloads leave free
+// Store size limit and minimum free space after downloads.
 message DiskLimits {
-  // Most bytes the store holds, unused models leaving first, 0 for no limit
+  // Maximum store size in bytes. Evicts unused models first. Zero disables the limit.
   uint64 max_bytes = 1;
   // Free bytes a download must leave on the store's disk
   uint64 min_free_bytes = 2;
@@ -104,7 +104,7 @@ message DiskLimits {
 message SignIn {
   // Seconds a browser session lasts
   uint32 session_seconds = 1 [(buf.validate.field).uint32 = {gte: 60, lte: 31536000}];
-  // Proxy addresses as CIDRs whose forwarded headers are believed
+  // Trusted proxy CIDRs whose forwarded headers are accepted.
   repeated string trusted_proxies = 2;
 }
 
@@ -150,7 +150,7 @@ message GetSettingsRequest {}
 // Returns the settings
 message GetSettingsResponse {
   Settings settings = 1;
-  // What the config file gives every setting the settings leave empty or unset
+  // Config file defaults for empty or unset settings.
   Settings defaults = 2;
 }
 
@@ -169,7 +169,7 @@ message TestWebhookRequest {
   Webhook webhook = 1 [(buf.validate.field).required = true];
 }
 
-// The HTTP status the webhook answered the sample with
+// HTTP status returned by the webhook for the sample notification.
 message TestWebhookResponse {
   uint32 status = 1;
 }

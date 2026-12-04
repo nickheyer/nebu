@@ -354,7 +354,7 @@ func (pl *planner) chain(members []*Node, hi int, headRole, stageRole runtimes.R
 		if capacities[n] > 0 {
 			continue
 		}
-		why := fmt.Sprintf("%s holds no layer: not one fits on it with its cache at %d context", n.label(), pl.context)
+		why := fmt.Sprintf("%s cannot fit a layer and its cache at a context length of %d", n.label(), pl.context)
 		if n == head {
 			why = fmt.Sprintf("%s cannot head: not one layer fits on it beside the embedding and output", head.label())
 		}
@@ -642,7 +642,7 @@ func (pl *planner) chainWithDraft(c *candidate) *candidate {
 	d.verdict = v1.FitVerdict_FIT_VERDICT_FITS
 	d.acceptance = alpha
 	pl.price(d)
-	d.reason = fmt.Sprintf("%s; draft beside the head on %s, %.0f tokens per round each a %s draft step, verified in one %s pass through the chain at acceptance %.2f: %.1f tokens per round", c.reason, head.node.label(), gamma, seconds(draftStep), seconds(c.modelDecode), alpha, perRound)
+	d.reason = fmt.Sprintf("%s. Draft model runs alongside the head on %s, generating %.0f tokens per round at %s per draft step. Verification takes %s through the chain. Acceptance rate: %.2f. Expected output: %.1f tokens per round", c.reason, head.node.label(), gamma, seconds(draftStep), seconds(c.modelDecode), alpha, perRound)
 	return d
 }
 
@@ -1094,7 +1094,7 @@ func (pl *planner) drafts() []*candidate {
 			c.pieces = []piece{head.prefillCost()}
 			pl.price(c)
 			c.verdict = v1.FitVerdict_FIT_VERDICT_FITS
-			c.reason = fmt.Sprintf("draft on %s, %.0f tokens per round each a %s round trip and %s draft step, verified in one %s target step on %s at acceptance %.2f: %.1f tokens per round", s.label(), gamma, seconds(rtt), seconds(stage.decode()), seconds(head.decode()), h.label(), alpha, perRound)
+			c.reason = fmt.Sprintf("draft model on %s generates %.0f tokens per round. Each token takes a %s round trip and a %s draft step. Verification takes %s on %s. Acceptance rate: %.2f. Expected output: %.1f tokens per round", s.label(), gamma, seconds(rtt), seconds(stage.decode()), seconds(head.decode()), h.label(), alpha, perRound)
 			out = append(out, c)
 		}
 	}
@@ -1183,14 +1183,14 @@ func partCompute(s *seat, kind v1.TensorGroupKind) (float64, error) {
 		}
 		if p.GetPoolId() == host {
 			if s.node.CPU == nil {
-				return 0, fmt.Errorf("%s holds %s in host memory and has no CPU numbers", s.node.label(), text.Enum(kind))
+				return 0, fmt.Errorf("%s uses %s of host memory but has no CPU performance data", s.node.label(), text.Enum(kind))
 			}
 			return s.node.CPU.Numbers.Compute, nil
 		}
 		if d := s.primaryDevice(); d != nil {
 			return d.Numbers.Compute, nil
 		}
-		return 0, fmt.Errorf("%s holds %s on a device it has no numbers for", s.node.label(), text.Enum(kind))
+		return 0, fmt.Errorf("%s uses %s of device memory but has no performance data for that device", s.node.label(), text.Enum(kind))
 	}
 	if d := s.primaryDevice(); d != nil {
 		return d.Numbers.Compute, nil
@@ -1198,7 +1198,7 @@ func partCompute(s *seat, kind v1.TensorGroupKind) (float64, error) {
 	if s.node.CPU != nil {
 		return s.node.CPU.Numbers.Compute, nil
 	}
-	return 0, fmt.Errorf("%s has no compute numbers for %s", s.node.label(), text.Enum(kind))
+	return 0, fmt.Errorf("%s has no compute performance data for %s", s.node.label(), text.Enum(kind))
 }
 
 // Per request cost of a diffusion pipeline: encoder parameters times prompt tokens over the

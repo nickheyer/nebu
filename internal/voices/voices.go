@@ -22,19 +22,10 @@ import (
 )
 
 const (
-	// The rate and form every clip is kept in
-	SampleRate = 24000
+	// The form every clip is kept in
 	sampleType = "audio/wav"
-	// The shortest clip a voice is cloned from and the longest kept, what is past it cut off
-	minClip = 2 * time.Second
-	maxClip = 20 * time.Second
-	// Quieter than this at either end of a recording is not part of the voice
-	clipFloor = -45.0
-	clipPad   = 100 * time.Millisecond
 	// What ids open with, which no name may
 	idPrefix = "voice_"
-	// Settings a voice may carry for its model
-	maxParams = 16
 	// What a designed voice says in the clip made for it when no sentence is given
 	designText = "This is how I sound when I speak. I can read anything you like, in exactly this voice."
 )
@@ -47,8 +38,7 @@ var (
 	// Returned when what speaks or transcribes for a voice being made is not there
 	ErrUnavailable = errors.New("voice unavailable")
 
-	nameRule  = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$`)
-	paramRule = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	nameRule = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,63}$`)
 )
 
 // Speaks and transcribes for voices being made and previewed, through the gateway like any caller
@@ -57,6 +47,8 @@ type Speech interface {
 	Speak(ctx context.Context, model, text string, fields map[string]any) ([]byte, error)
 	// Writes out what a WAV clip says, answering the route that did
 	Transcribe(ctx context.Context, model, language string, wav []byte) (string, string, error)
+	// The settings a ready speech route lists, false for a route that is not ready
+	Settings(ctx context.Context, model string) ([]*v1.Param, bool)
 }
 
 // Voices and their clips
@@ -167,59 +159,29 @@ func (m *Manager) Sample(ctx context.Context, owner db.ChatOwner, ref string) (*
 		return nil, nil, err
 	}
 	if got.Clip == nil {
-		return nil, nil, fmt.Errorf("%w: voice %s is one of its model's own and has no clip", ErrVoice, got.Voice.GetName())
+		return nil, nil, fmt.Errorf("%w: voice %s is built in and has no reference clip", ErrVoice, got.Voice.GetName())
 	}
 	return got.Voice.GetSample(), got.Clip, nil
 }
 
-// A recording as a voice keeps it: decoded, mixed to one channel at the kept rate, the quiet at its ends cut, no
-// shorter than a voice can be made from and no longer than one is kept
-func (m *Manager) Normalize(ctx context.Context, data []byte) (audio.Clip, error) {
+// A recording as the WAV file a voice keeps: itself when it is one, else what the host decodes it to
+func (m *Manager) Normalize(ctx context.Context, data []byte) ([]byte, audio.Clip, error) {
 	if len(data) == 0 {
-		return audio.Clip{}, fmt.Errorf("%w: the recording is empty", ErrVoice)
+		return nil, audio.Clip{}, fmt.Errorf("%w: the recording is empty", ErrVoice)
 	}
-	var clip audio.Clip
-	var err error
-	switch {
-	case audio.IsWAV(data):
-		if clip, err = audio.ReadWAV(data); err != nil {
-			return audio.Clip{}, fmt.Errorf("%w: %v", ErrVoice, err)
-		}
-	case m.Decode != nil:
-		if clip, err = m.Decode(ctx, data); err != nil {
-			return audio.Clip{}, fmt.Errorf("%w: the recording could not be decoded: %v", ErrVoice, err)
-		}
-	default:
-		return audio.Clip{}, fmt.Errorf("%w: the recording is not a WAV file, and this host has no ffmpeg to read anything else with", ErrVoice)
-	}
-	clip = audio.Trim(audio.Resample(clip, SampleRate), clipFloor, clipPad)
-	if d := clip.Duration(); d < minClip {
-		return audio.Clip{}, fmt.Errorf("%w: the recording holds %.1f seconds of sound, and a voice needs at least %.0f", ErrVoice, d.Seconds(), minClip.Seconds())
-	}
-	return cutLong(clip), nil
-}
-
-// A clip no longer than the longest kept, cut at the quietest moment of its last second when cut it is, and faded out
-// so the cut does not click
-func cutLong(c audio.Clip) audio.Clip {
-	limit := audio.SamplesIn(maxClip, c.Rate)
-	if len(c.Samples) <= limit {
-		return c
-	}
-	frame := c.Rate / 50
-	end, quietest := limit, 0.0
-	for at := limit - c.Rate; at+frame <= limit; at += frame {
-		if level := audio.Level(c.Samples[at : at+frame]); level < quietest {
-			end, quietest = at+frame, level
+	if audio.IsWAV(data) {
+		if clip, err := audio.ReadWAV(data); err == nil || m.Decode == nil {
+			return data, clip, nil
 		}
 	}
-	out := slices.Clone(c.Samples[:end])
-	fade := min(c.Rate/20, len(out))
-	for i := range fade {
-		at := len(out) - fade + i
-		out[at] = int16(int(out[at]) * (fade - i) / fade)
+	if m.Decode == nil {
+		return nil, audio.Clip{}, fmt.Errorf("%w: the recording is not WAV. Install ffmpeg on this host to read other audio formats.", ErrVoice)
 	}
-	return audio.Clip{Rate: c.Rate, Samples: out}
+	clip, err := m.Decode(ctx, data)
+	if err != nil {
+		return nil, audio.Clip{}, fmt.Errorf("%w: the recording could not be decoded: %v", ErrVoice, err)
+	}
+	return audio.WriteWAV(clip), clip, nil
 }
 
 func sampleOf(c audio.Clip, wav []byte) *v1.VoiceSample {
@@ -233,28 +195,13 @@ func check(v *v1.Voice, share bool) error {
 	case v.Name == "":
 		return fmt.Errorf("%w: a voice needs a name", ErrVoice)
 	case !nameRule.MatchString(v.Name):
-		return fmt.Errorf("%w: the name %q is not letters, digits, spaces, dots, dashes and underscores, 64 at most, opening with a letter or a digit", ErrVoice, v.Name)
+		return fmt.Errorf("%w: invalid name %q. Use up to 64 letters, digits, spaces, dots, dashes or underscores, starting with a letter or digit.", ErrVoice, v.Name)
 	case strings.HasPrefix(strings.ToLower(v.Name), idPrefix):
 		return fmt.Errorf("%w: a name does not open with %s, which ids do", ErrVoice, idPrefix)
 	}
 	v.Model, v.Language, v.Transcript, v.Instructions, v.Preset, v.Consent, v.Description = strings.TrimSpace(v.GetModel()), strings.TrimSpace(v.GetLanguage()), strings.TrimSpace(v.GetTranscript()), strings.TrimSpace(v.GetInstructions()), strings.TrimSpace(v.GetPreset()), strings.TrimSpace(v.GetConsent()), strings.TrimSpace(v.GetDescription())
-	if s := v.GetSpeed(); s != 0 && (s < 0.25 || s > 4) {
-		return fmt.Errorf("%w: speed is from 0.25 to 4, or unset, not %g", ErrVoice, s)
-	}
-	if len(v.GetParams()) > maxParams {
-		return fmt.Errorf("%w: a voice carries at most %d settings for its model", ErrVoice, maxParams)
-	}
-	for k, val := range v.GetParams() {
-		if !paramRule.MatchString(k) || len(val) > 256 {
-			return fmt.Errorf("%w: setting %q is not a lowercase name with a value of at most 256 characters", ErrVoice, k)
-		}
-	}
 	switch v.GetKind() {
-	case v1.VoiceKind_VOICE_KIND_CLONED:
-	case v1.VoiceKind_VOICE_KIND_DESIGNED:
-		if v.Instructions == "" {
-			return fmt.Errorf("%w: a designed voice needs instructions saying how it sounds", ErrVoice)
-		}
+	case v1.VoiceKind_VOICE_KIND_CLONED, v1.VoiceKind_VOICE_KIND_DESIGNED:
 	case v1.VoiceKind_VOICE_KIND_PRESET:
 		if v.Preset == "" {
 			return fmt.Errorf("%w: a preset voice needs the name its model knows it by", ErrVoice)
@@ -262,13 +209,8 @@ func check(v *v1.Voice, share bool) error {
 	default:
 		return fmt.Errorf("%w: a voice is cloned, designed or a preset", ErrVoice)
 	}
-	if v.GetShared() {
-		if !share {
-			return fmt.Errorf("%w: sharing a voice with every account takes the operate scope", ErrVoice)
-		}
-		if v.GetKind() == v1.VoiceKind_VOICE_KIND_CLONED && v.Consent == "" {
-			return fmt.Errorf("%w: a cloned voice is shared only with a note of who agreed to their voice being copied", ErrVoice)
-		}
+	if v.GetShared() && !share {
+		return fmt.Errorf("%w: sharing a voice with every account takes the operate scope", ErrVoice)
 	}
 	return nil
 }
@@ -283,6 +225,7 @@ func (m *Manager) Create(ctx context.Context, owner db.ChatOwner, in *v1.Voice, 
 	if err := check(v, share); err != nil {
 		return nil, err
 	}
+	tidySettings(v, m.settings(ctx, v.GetModel()))
 	wav, err := m.clipFor(ctx, v, sample, text)
 	if err != nil {
 		return nil, err
@@ -310,7 +253,7 @@ func (m *Manager) clipFor(ctx context.Context, v *v1.Voice, sample []byte, text 
 	switch v.GetKind() {
 	case v1.VoiceKind_VOICE_KIND_PRESET:
 		if len(sample) > 0 {
-			return nil, fmt.Errorf("%w: a preset voice speaks as its model does and takes no recording", ErrVoice)
+			return nil, fmt.Errorf("%w: preset voices use a built-in model voice and do not accept recordings", ErrVoice)
 		}
 		v.Sample, v.Transcript = nil, ""
 		return nil, nil
@@ -329,11 +272,10 @@ func (m *Manager) clipFor(ctx context.Context, v *v1.Voice, sample []byte, text 
 			v.Transcript = strings.TrimSpace(text)
 		}
 	}
-	clip, err := m.Normalize(ctx, sample)
+	wav, clip, err := m.Normalize(ctx, sample)
 	if err != nil {
 		return nil, err
 	}
-	wav := audio.WriteWAV(clip)
 	v.Sample = sampleOf(clip, wav)
 	return wav, nil
 }
@@ -347,9 +289,9 @@ func (m *Manager) design(ctx context.Context, v *v1.Voice, text string) ([]byte,
 	return wav, text, err
 }
 
-// The fields a speech request takes for a voice: its design or style, its language, its speed, its model's settings,
-// and its clip with what the clip says
-func Fields(v *v1.Voice, clip []byte) map[string]any {
+// The fields a speech request takes for a voice: instructions, language, speed, its clip and transcript, and its
+// settings under extra_params. params are the settings the route lists.
+func Fields(v *v1.Voice, clip []byte, params []*v1.Param) map[string]any {
 	out := map[string]any{}
 	if v.GetKind() == v1.VoiceKind_VOICE_KIND_PRESET {
 		out["voice"] = v.GetPreset()
@@ -360,20 +302,25 @@ func Fields(v *v1.Voice, clip []byte) map[string]any {
 	if s := v.GetLanguage(); s != "" {
 		out["language"] = s
 	}
-	if s := v.GetSpeed(); s != 0 && s != 1 {
-		out["speed"] = s
-	}
 	if len(clip) > 0 {
 		out["ref_audio"] = audio.DataURL(clip)
 		if s := v.GetTranscript(); s != "" {
 			out["ref_text"] = s
 		}
 	}
-	if len(v.GetParams()) > 0 {
-		extra := map[string]any{}
-		for k, val := range v.GetParams() {
-			extra[k] = paramValue(val)
+	extra := map[string]any{}
+	for k, val := range v.GetParams() {
+		extra[k] = settingValue(settingOf(params, k), val)
+	}
+	// A rate kept before the model listed one of its own goes among its settings
+	if s := v.GetSpeed(); s != 0 && s != 1 {
+		if _, set := extra[speedSetting]; settingOf(params, speedSetting) == nil {
+			out["speed"] = s
+		} else if !set {
+			extra[speedSetting] = s
 		}
+	}
+	if len(extra) > 0 {
 		out["extra_params"] = extra
 	}
 	return out
@@ -395,6 +342,7 @@ func paramValue(s string) any {
 	return s
 }
 
+// Speaks a text in a voice, its settings checked against the ones its route lists.
 func (m *Manager) speak(ctx context.Context, v *v1.Voice, clip []byte, text string) ([]byte, error) {
 	if m.Speech == nil {
 		return nil, fmt.Errorf("%w: the gateway is not up yet", ErrUnavailable)
@@ -403,7 +351,11 @@ func (m *Manager) speak(ctx context.Context, v *v1.Voice, clip []byte, text stri
 	if model == "" {
 		model = m.defaults().GetSpeechModel()
 	}
-	return m.Speech.Speak(ctx, model, text, Fields(v, clip))
+	params := m.settings(ctx, model)
+	if v.GetModel() != "" {
+		tidySettings(v, params)
+	}
+	return m.Speech.Speak(ctx, model, text, Fields(v, clip, params))
 }
 
 func (m *Manager) keep(wav []byte) (string, error) {
@@ -465,6 +417,7 @@ func (m *Manager) Update(ctx context.Context, owner db.ChatOwner, in *v1.Voice, 
 	if err := check(v, share || old.GetShared()); err != nil {
 		return nil, err
 	}
+	tidySettings(v, m.settings(ctx, v.GetModel()))
 	digest := row.Digest
 	v.Sample = old.GetSample()
 	if len(sample) > 0 {
@@ -511,31 +464,42 @@ func (m *Manager) Delete(ctx context.Context, owner db.ChatOwner, ref string) er
 	return nil
 }
 
-// Speaks a sentence in a voice not saved, or in a saved one when the voice given holds an id and nothing else
+// Speaks a sentence in a voice, saved or not. An id alone is the saved voice. An id with more is that voice being
+// changed, spoken from its saved clip unless a recording comes with it.
 func (m *Manager) Preview(ctx context.Context, owner db.ChatOwner, in *v1.Voice, sample []byte, text string) ([]byte, *v1.VoiceSample, error) {
 	if in == nil {
 		return nil, nil, fmt.Errorf("%w: voice is required", ErrVoice)
 	}
 	if text = strings.TrimSpace(text); text == "" {
-		return nil, nil, fmt.Errorf("%w: a preview needs a sentence to say", ErrVoice)
+		return nil, nil, fmt.Errorf("%w: enter text to preview the voice", ErrVoice)
 	}
 	v := proto.Clone(in).(*v1.Voice)
 	var clip []byte
-	switch {
-	case v.GetId() != "" && v.GetKind() == v1.VoiceKind_VOICE_KIND_UNSPECIFIED:
+	if v.GetId() != "" {
 		got, err := m.Resolve(ctx, owner, v.GetId())
 		if err != nil {
 			return nil, nil, err
 		}
-		v, clip = got.Voice, got.Clip
-	case len(sample) > 0:
-		normal, err := m.Normalize(ctx, sample)
+		switch {
+		case v.GetKind() == v1.VoiceKind_VOICE_KIND_UNSPECIFIED:
+			v = got.Voice
+		case v.GetKind() != got.Voice.GetKind():
+			return nil, nil, fmt.Errorf("%w: a voice does not change kind, make another", ErrVoice)
+		}
+		clip = got.Clip
+	}
+	if len(sample) > 0 {
+		wav, _, err := m.Normalize(ctx, sample)
 		if err != nil {
 			return nil, nil, err
 		}
-		clip = audio.WriteWAV(normal)
-	case v.GetKind() == v1.VoiceKind_VOICE_KIND_CLONED:
+		clip = wav
+	}
+	if v.GetKind() == v1.VoiceKind_VOICE_KIND_CLONED && clip == nil {
 		return nil, nil, fmt.Errorf("%w: a cloned voice is previewed with its recording", ErrVoice)
+	}
+	if v.GetKind() == v1.VoiceKind_VOICE_KIND_PRESET && strings.TrimSpace(v.GetPreset()) == "" {
+		return nil, nil, fmt.Errorf("%w: a preset voice needs the name its model knows it by", ErrVoice)
 	}
 	wav, err := m.speak(ctx, v, clip, text)
 	if err != nil {
@@ -543,7 +507,7 @@ func (m *Manager) Preview(ctx context.Context, owner db.ChatOwner, in *v1.Voice,
 	}
 	spoken, err := audio.ReadWAV(wav)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: the speech route answered something that is no WAV clip: %v", ErrUnavailable, err)
+		return nil, nil, fmt.Errorf("%w: the speech route returned invalid WAV audio: %v", ErrUnavailable, err)
 	}
 	return wav, sampleOf(spoken, wav), nil
 }
@@ -553,11 +517,10 @@ func (m *Manager) Transcribe(ctx context.Context, sample []byte, language string
 	if m.Speech == nil {
 		return "", nil, "", fmt.Errorf("%w: the gateway is not up yet", ErrUnavailable)
 	}
-	clip, err := m.Normalize(ctx, sample)
+	wav, clip, err := m.Normalize(ctx, sample)
 	if err != nil {
 		return "", nil, "", err
 	}
-	wav := audio.WriteWAV(clip)
 	text, model, err := m.Speech.Transcribe(ctx, m.defaults().GetTranscriptionModel(), language, wav)
 	if err != nil {
 		return "", nil, "", err

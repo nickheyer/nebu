@@ -81,7 +81,7 @@ const (
 	ghSortForks      = "forks"
 	ghSortHelpWanted = "help_wanted"
 	ghPageSize       = 100
-	ghReleaseTTL     = 5 * time.Minute
+	ghReleaseTTL     = time.Hour
 	ghShaMedia       = "application/vnd.github.sha"
 	ghRawMedia       = "application/vnd.github.raw+json"
 	// Results the search API serves of any query, refusing pages beyond them

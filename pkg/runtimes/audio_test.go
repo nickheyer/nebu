@@ -27,6 +27,8 @@ func TestAudioCapabilities(t *testing.T) {
 		{"llama.cpp text", LlamaCpp{}, nil, &v1.RuntimeInventory{Modalities: []string{"text", "image"}}, nil, true},
 		{"llama.cpp audio projector", LlamaCpp{}, nil, &v1.RuntimeInventory{Modalities: []string{"text", "audio"}}, []string{CapabilityTranscription}, true},
 		{"llama.cpp no inventory", LlamaCpp{}, nil, nil, nil, true},
+		{"llama.cpp speaks only", LlamaCpp{}, nil, &v1.RuntimeInventory{Modalities: []string{ModalitySpeech}}, []string{CapabilitySpeech}, false},
+		{"llama.cpp chats, hears and speaks", LlamaCpp{}, nil, &v1.RuntimeInventory{Modalities: []string{"text", "audio", ModalitySpeech}}, []string{CapabilitySpeech, CapabilityTranscription}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

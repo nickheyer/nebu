@@ -16,9 +16,9 @@ message ChatFile {
   uint32 height = 4;
   uint64 size_bytes = 5;
   string name = 6;
-  // Remote image the model answered with, stored by link instead of bytes.
+  // Image URL returned by the model, stored without downloading the image.
   string url = 7;
-  // Why the image could not be saved, empty when it was.
+  // Image save error. Empty on success.
   string error = 8;
 }
 
@@ -40,18 +40,17 @@ message ChatTurn {
   google.protobuf.Timestamp finished_at = 10;
   uint32 prompt_tokens = 11;
   uint32 completion_tokens = 12;
-  // stop, length, tool, cancelled, or the runtime's word
+  // Finish reason: stop, length, tool, cancelled, or a runtime-specific value.
   string stop = 13;
   // Wire format the turn was made with: openai, anthropic, or ollama.
   string dialect = 14;
   // The call a tool turn answers
   string tool_call_id = 15;
-  // Names the turn within its conversation, made by the client or by the first save that finds it without one
+  // Turn ID within the conversation. Assigned by the client or generated on the first save if missing.
   string id = 16;
 }
 
-// What the images a conversation asks for are to be. A setting left at zero is not sent, and the model makes the
-// image at its default for it
+// Image generation settings. Zero values are omitted so the model uses its defaults.
 message ChatImageSettings {
   uint32 width = 1;
   uint32 height = 2;
@@ -60,13 +59,12 @@ message ChatImageSettings {
   uint32 count = 4;
 }
 
-// What the videos a conversation asks for are to be. A setting left at zero is not sent, and the model makes the
-// video at its default for it
+// Video generation settings. Zero values are omitted so the model uses its defaults.
 message ChatVideoSettings {
   uint32 width = 1;
   uint32 height = 2;
   uint32 steps = 3;
-  // Length in seconds, counted in frames at the frame rate asked for or else the model's own
+  // Duration in seconds, converted to frames using the requested frame rate or the model's default.
   double seconds = 4;
   uint32 fps = 5;
 }
@@ -93,9 +91,9 @@ message ChatSettings {
   string user_name = 14;
   // Display name for the model's character, shown over its turns. Empty means the model name.
   string assistant_name = 15;
-  // What a model that makes images is asked for
+  // Image generation settings.
   ChatImageSettings image = 16;
-  // What a model that makes videos is asked for
+  // Video generation settings.
   ChatVideoSettings video = 17;
 }
 
@@ -113,7 +111,7 @@ message Conversation {
   uint32 turn_count = 8;
 }
 
-// Asks for the caller's conversations, the ones whose title or model holds every word of the query
+// Lists the caller's conversations matching every query word in their title or model.
 message ListConversationsRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   string cursor = 2;
@@ -165,18 +163,19 @@ message DeleteConversationRequest {
 // Confirms the removal
 message DeleteConversationResponse {}
 
-// Removes one turn of a conversation, with the tool turns answering its calls, leaving every other turn as it is
+// Deletes a turn and any tool responses to its calls. Other turns are unchanged.
 message DeleteTurnRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
   string turn_id = 2 [(buf.validate.field).string.min_len = 1];
 }
 
-// Returns the conversation without the turn, none when its last turn went and the conversation with it
+// Returns the conversation after deletion. Returns no conversation if deleting its last turn also deleted the
+// conversation.
 message DeleteTurnResponse {
   Conversation conversation = 1;
 }
 
-// Rewrites one turn's text in place and drops every turn after it, so the conversation goes on from the new text
+// Edits a turn and deletes all later turns. The conversation continues from the edited text.
 message EditTurnRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
   string turn_id = 2 [(buf.validate.field).string.min_len = 1];
@@ -188,13 +187,14 @@ message EditTurnResponse {
   Conversation conversation = 1;
 }
 
-// Rewinds a conversation for the model to answer again, a user turn staying as its last and an assistant turn going, with every turn after either
+// Rewinds a conversation to regenerate a response. Keeps the selected user turn or deletes the selected
+// assistant turn. Deletes all later turns in either case.
 message RetryTurnRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
   string turn_id = 2 [(buf.validate.field).string.min_len = 1];
 }
 
-// Returns the rewound conversation, ending on the turn the model answers next
+// Returns the conversation ending with the turn that needs a new response.
 message RetryTurnResponse {
   Conversation conversation = 1;
 }
@@ -208,7 +208,8 @@ message PutChatFileRequest {
   };
   ChatFile file = 1 [(buf.validate.field).required = true];
   bytes data = 2;
-  // A finished video the gateway holds, by id, stored from there in place of data so its bytes never cross the caller's connection
+  // ID of a finished video stored by the gateway. Copies the video directly without transferring its bytes
+  // through the client.
   string video = 3;
 }
 
@@ -257,7 +258,7 @@ service ChatService {
   rpc DeleteTurn(DeleteTurnRequest) returns (DeleteTurnResponse);
   // Rewrites one turn in place and drops the turns after it
   rpc EditTurn(EditTurnRequest) returns (EditTurnResponse);
-  // Rewinds a conversation to a turn for the model to answer again
+  // Rewinds a conversation to regenerate a response.
   rpc RetryTurn(RetryTurnRequest) returns (RetryTurnResponse);
   // Stores an image
   rpc PutChatFile(PutChatFileRequest) returns (PutChatFileResponse);

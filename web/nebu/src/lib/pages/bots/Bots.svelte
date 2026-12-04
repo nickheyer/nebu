@@ -112,7 +112,7 @@
 	{:else if list.error}
 		<Empty text={list.error} action="Retry" onclick={() => list.refresh()} />
 	{:else if bots.length === 0}
-		<Empty icon={RobotIcon} text="No bots" hint="A bot answers on Discord as the personas you give it" />
+		<Empty icon={RobotIcon} text="No bots" hint="Connect a Discord bot and add personas for its replies." />
 	{:else}
 		<List head={{ primary: 'Bot', facts: ['State', 'Servers'] }}>
 			{#each bots as b (b.id)}
@@ -122,7 +122,7 @@
 					shape={on ? 'filled' : 'hollow'}
 					primary={b.name}
 					primaryTip={botTip(b)}
-					facts={[{ value: enumLabel(BotStateSchema, b.state) }, { value: on ? num(b.status?.guilds) : '\u2014', tip: on ? undefined : 'Known once the bot is running' }]}
+					facts={[{ value: enumLabel(BotStateSchema, b.state) }, { value: on ? num(b.status?.guilds) : 'N/A', tip: on ? undefined : 'Available when the bot is running' }]}
 					onclick={() => goto(`/bots/${b.id}/status`)}
 				>
 					{#snippet leading()}<Avatar url={b.status?.avatarUrl} size={24} />{/snippet}
@@ -159,5 +159,5 @@
 			</Cell>
 		</Row>
 	{/if}
-	<Switch bind:checked={enabled} label="Start it now" />
+	<Switch bind:checked={enabled} label="Start bot now" />
 </Dialog>

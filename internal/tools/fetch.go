@@ -42,7 +42,7 @@ func (f *fetchServer) Name() string            { return f.name }
 func (f *fetchServer) Kind() v1.ToolServerKind { return v1.ToolServerKind_TOOL_SERVER_KIND_FETCH }
 
 func (f *fetchServer) Tools() []Tool {
-	return []Tool{{Name: FetchTool, Inner: FetchTool, ReadOnly: true, Schema: fetchSchema, Description: "Reads a web page and answers with its title and text. Use it on URLs from search results or the conversation"}}
+	return []Tool{{Name: FetchTool, Inner: FetchTool, ReadOnly: true, Schema: fetchSchema, Description: "Fetches a web page and returns its title and text. Accepts URLs from search results or the conversation."}}
 }
 
 // Reads one page under the call's limits, a code naming why it could not

@@ -11,7 +11,7 @@
 	import { ActionKind, BotSpecSchema, BotState, BotStateSchema, type Automation, type Bot, type BotActivity, type BotGuild, type BotSpec, type Persona } from '#lib/proto/nebu/v1/bot_pb.js';
 	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
 	import type { ToolServerStatus } from '#lib/proto/nebu/v1/tools_pb.js';
-	import { notify, toast } from '#lib/shell/notify.svelte.js';
+	import { toast } from '#lib/shell/notify.svelte.js';
 	import Confirm from '#lib/ui/Confirm.svelte';
 	import Dialog from '#lib/ui/Dialog.svelte';
 	import Empty from '#lib/ui/Empty.svelte';
@@ -113,7 +113,7 @@
 		try {
 			await rpc.bots.updateBot({ id: bot.id, enabled: bot.enabled, spec });
 			baseline = clone(BotSpecSchema, spec);
-			toast.success(`Saved ${bot.name}`, running ? 'Restarting' : undefined);
+			toast.success(`Saved ${bot.name}`);
 		} catch (err) {
 			saveError = reason(err);
 		} finally {
@@ -152,7 +152,7 @@
 		tokenBusy = true;
 		try {
 			await rpc.bots.updateBot({ id: bot.id, enabled: bot.enabled, token: newToken.trim(), spec: bot.spec });
-			toast.success('Token changed', running ? 'Restarting' : undefined);
+			toast.success('Changed token');
 			tokenOpen = false;
 		} catch (err) {
 			toast.error('Token change failed', reason(err));
@@ -244,25 +244,8 @@
 		if (!sendChannel) return;
 		sending = true;
 		try {
-			const res = await rpc.bots.sendBotMessage({ botId: bot.id, channelId: sendChannel, personaId: sendPersona ?? '', kind: sendKind, content: sendContent });
-			const trace = res.trace;
-			notify({
-				type: 'success',
-				title: 'Sent',
-				content: `message ${res.messageId}`,
-				duration: 5_000,
-				close: true,
-				actionProps: trace
-					? {
-							label: 'Trace',
-							text: true,
-							onclick: () => {
-								void goto(`/traffic/${trace}`);
-								return 'dismissed';
-							}
-						}
-					: undefined
-			});
+			await rpc.bots.sendBotMessage({ botId: bot.id, channelId: sendChannel, personaId: sendPersona ?? '', kind: sendKind, content: sendContent });
+			toast.success('Sent message');
 			sendContent = '';
 		} catch (err) {
 			toast.error('Send failed', reason(err));
@@ -329,7 +312,7 @@
 				{:else if running}
 					<Empty icon={PlugsIcon} text="Connecting to Discord" />
 				{:else}
-					<Empty icon={PlugsIcon} text="Not connected" hint="The bot is stopped. Start connects it to Discord with its token." />
+					<Empty icon={PlugsIcon} text="Not connected" hint="Start the bot to connect to Discord." />
 				{/if}
 			</Card>
 			{#if guilds.length}
@@ -359,12 +342,12 @@
 {/snippet}
 
 {#snippet personasList()}
-	<Card title="Personas" info="The first one answers unless another is named" flush>
+	<Card title="Personas" info="The first persona is the default." flush>
 		{#snippet tools()}
 			<NeoButton class="primary" elevation={2} onclick={addPersona}>{#snippet icon()}<PlusIcon size={16} />{/snippet}Persona</NeoButton>
 		{/snippet}
 		{#if spec.personas.length === 0}
-			<Empty icon={MaskHappyIcon} text="No personas" hint="A persona is a character the bot answers as, with its own model and prompt" />
+			<Empty icon={MaskHappyIcon} text="No personas" hint="Give the bot a persona with its own model and system prompt." />
 		{:else}
 			<List head={{ primary: 'Persona', secondary: 'Model' }}>
 				<NeoSortableProvider bind:items={personaItems} axis="y" onDragEnd={reorderPersonas}>
@@ -410,7 +393,7 @@
 			<NeoButton class="primary" elevation={2} onclick={addAutomation}>{#snippet icon()}<PlusIcon size={16} />{/snippet}Automation</NeoButton>
 		{/snippet}
 		{#if spec.automations.length === 0}
-			<Empty icon={LightningIcon} text="No automations" hint="An automation has the bot act on a schedule or when a message matches" />
+			<Empty icon={LightningIcon} text="No automations" hint="Run bot actions on a schedule or when messages match a condition." />
 		{:else}
 			<List head={{ primary: 'Automation', secondary: 'Trigger', facts: ['Action'] }}>
 				{#each spec.automations as a, i (a.id)}
@@ -437,7 +420,7 @@
 		{#if active === 'personas' && personaIndex !== undefined && spec.personas[personaIndex]}
 			{@const i = personaIndex}
 			{#key spec.personas[i]?.id}
-				<PanelHeader title={spec.personas[i]?.name ?? ''} subtitle={i === 0 ? 'Answers by default' : undefined} onclose={closeEditor} />
+				<PanelHeader title={spec.personas[i]?.name ?? ''} subtitle={i === 0 ? 'Default persona' : undefined} onclose={closeEditor} />
 				<PersonaEditor bind:persona={() => spec.personas[i] as Persona, (v) => (spec.personas[i] = v)} {guilds} {servers} />
 			{/key}
 		{:else if active === 'automations' && automationIndex !== undefined && spec.automations[automationIndex]}
@@ -500,7 +483,7 @@
 		</FieldRow>
 		<FieldRow>
 			<Select bind:value={sendPersona} options={spec.personas.map((p) => ({ value: p.id, label: p.name }))} label="Persona" clearable unset={spec.personas[0]?.name} />
-			<Segmented bind:value={sendKind} options={sendKinds} label="Kind" info="Text posts as written, the others ask the persona" />
+			<Segmented bind:value={sendKind} options={sendKinds} label="Kind" info="Text is posted as written. Other message types use the persona to generate a response." />
 		</FieldRow>
 		<Textarea bind:value={sendContent} label={sendKind === ActionKind.TEXT ? 'Message' : 'Prompt'} rows={3} />
 		{#snippet footer()}

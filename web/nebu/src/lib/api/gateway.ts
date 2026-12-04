@@ -116,7 +116,7 @@ export async function failure(res: Response, requestId = ''): Promise<GatewayErr
 		const status = `${res.status} ${res.statusText || statusNames[res.status] || ''}`.trim();
 		const own = requestId ? await recorded(requestId) : undefined;
 		if (own?.error) return new GatewayError(res.status, own.error, own.id);
-		return new GatewayError(res.status, `${status}, answered by a proxy in front of nebu with a page of its own in place of nebu's answer`, own?.id ?? '');
+		return new GatewayError(res.status, `${status}. A proxy returned its own error page instead of the nebu response.`, own?.id ?? '');
 	}
 }
 
@@ -154,7 +154,7 @@ function inputAudio(url: string): { type: 'input_audio'; input_audio: { data: st
 
 // The request body one dialect takes for the conversation so far
 function body(p: ChatParams, messages: ChatMessage[]): { path: string; body: Record<string, unknown> } {
-	if (p.dialect !== 'openai' && messages.some((m) => m.audio?.length)) throw new GatewayError(400, `The ${p.dialect === 'anthropic' ? 'Anthropic' : 'Ollama'} API carries no audio, only the OpenAI API does`);
+	if (p.dialect !== 'openai' && messages.some((m) => m.audio?.length)) throw new GatewayError(400, `The ${p.dialect === 'anthropic' ? 'Anthropic' : 'Ollama'} API does not support audio. Use the OpenAI API.`);
 	switch (p.dialect) {
 		case 'anthropic': {
 			const msgs = messages
@@ -478,8 +478,8 @@ export async function deleteVideo(id: string): Promise<void> {
 }
 
 // What to say and how. A model left empty is the voice's own or the default route, a voice left empty the default
-// voice or the one the gateway holds for the caller
-export type SpeechRequest = { model?: string; input: string; voice?: string; instructions?: string; language?: string; speed?: number };
+// voice or the one the gateway holds for the caller. params are the settings the route lists, by name
+export type SpeechRequest = { model?: string; input: string; voice?: string; instructions?: string; language?: string; speed?: number; params?: Record<string, string> };
 
 // Speaks a text, answering its samples as the gateway makes them: a long text a few sentences at a time, so the first
 // of it plays while the rest is still being spoken
@@ -487,7 +487,16 @@ export async function* speak(req: SpeechRequest, signal?: AbortSignal): AsyncGen
 	const res = await fetch('/v1/audio/speech', {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/json' },
-		body: JSON.stringify({ model: req.model || undefined, input: req.input, voice: req.voice || undefined, instructions: req.instructions || undefined, language: req.language || undefined, speed: req.speed || undefined, response_format: 'pcm' }),
+		body: JSON.stringify({
+			model: req.model || undefined,
+			input: req.input,
+			voice: req.voice || undefined,
+			instructions: req.instructions || undefined,
+			language: req.language || undefined,
+			speed: req.speed || undefined,
+			extra_params: req.params && Object.keys(req.params).length ? req.params : undefined,
+			response_format: 'pcm'
+		}),
 		signal,
 		credentials: 'same-origin'
 	});

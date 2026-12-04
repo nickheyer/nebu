@@ -209,7 +209,7 @@ func TestSignInAgainKeepsTheAccountAndItsTokenOutOfTheAddress(t *testing.T) {
 
 	// Another account approves: its tokens are refused, the sign-in keeps its own, and the session it was issued is queued for revocation
 	p.subject.Store("user-2")
-	if _, err := signIn(t, c, "ann", cred.GetId()); !errors.Is(err, ErrProviderCredential) || !strings.Contains(err.Error(), "another account") {
+	if _, err := signIn(t, c, "ann", cred.GetId()); !errors.Is(err, ErrProviderCredential) || !strings.Contains(err.Error(), "account does not match the saved sign-in") {
 		t.Fatalf("another account approving, got %v", err)
 	}
 	if kept := secretOf(t, c, "ann", cred.GetId()); kept != first {

@@ -1,6 +1,7 @@
 package speech
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -9,51 +10,49 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// What a speech checkpoint's descriptor keeps of its config, and what a part of one keeps of its checkpoint
+// Descriptor metadata of a speech checkpoint and its parts.
 const (
-	// The family of the checkpoint, an id of the table, else the model type its config names, else Unknown
+	// The model type the checkpoint's config names, else Unknown.
 	KeyFamily = "speech.family"
-	// Samples a second the checkpoint answers in, as its config or its family says, absent when neither does
+	// Output sample rate the config names.
 	KeySampleRate = "speech.sample_rate"
-	// The names the checkpoint's config lists as voices of its own, comma separated
-	KeyPresets = "speech.presets"
-	// The directories below the checkpoint's own that hold the parts it loads, comma separated, as its repository
-	// lists them. A listing says it, never the checkpoint's own files, so a rebuilt descriptor keeps what it was told
+	// Language names accepted by the checkpoint's codec language table.
+	KeyLanguages = "speech.languages"
+	// Groups of the repository the checkpoint loads beside its own, comma separated.
 	KeyParts = "speech.parts"
-	// On a part, the group of the checkpoint that loads it
+	// Set on a checkpoint that is speech by its repository's listing, not by its own files.
+	KeyFiled = "speech.filed"
+	// On a part, the group of the checkpoint that loads it.
 	KeyPartOf = "speech.part_of"
-	// On an audio codec, the weights a speech model turns its tokens into sound with, by its own config
+	// Set on an audio codec.
 	KeyCodec = "speech.codec"
-	// On a checkpoint that answers in text as well as audio, an omni model with a thinker beside its talker
-	KeyChats = "speech.chats"
+	// Set on a checkpoint that transcribes: by its own config, or filed for one its repository's listing says is.
+	KeyHears = "speech.hears"
 )
 
-// The config block of the model that writes an omni checkpoint's text, beside the talker that speaks it
-const thinker = "thinker_config"
+// What KeyHears holds for a checkpoint whose own files say it transcribes, and for one only its repository says is.
+const (
+	hearsOwn   = "true"
+	hearsFiled = "filed"
+)
 
-// Config keys only a model that answers in audio holds, each a scalar or the head of a nested block
+// Config keys only a model that answers in audio holds, each a scalar or the head of a nested block.
 var marks = []string{
 	"num_audio_codebook", "audio_vocab_size", "audio_codebook_weights", "talker_config", "code2wav_config",
-	"vocoder_config", "speech_tokenizer_config", "codec_config", "audio_tokenizer_config",
+	"vocoder_config", "speech_tokenizer_config", "codec_config", "audio_tokenizer_config", "audio_vae_config",
 }
 
-// What a model type or an architecture class holds when the model only listens: a transcriber carries a codec and
-// an audio vocabulary as a speaker does, and answers in text
+// Words in a model type or class of a model that only listens.
 var listeners = []string{"speech_to_text", "speechtotext", "speechseq2seq", "forctc", "transcri", "whisper"}
 
-// What a model type or an architecture class holds when the weights are the codec a speech model loads, not one
+// Words in a model type or class of a codec.
 var codecs = []string{"tokenizer", "codec", "vocoder"}
 
-// The config keys a codec names a rate with
 var codecRates = []string{"sample_rate", "sampling_rate", "output_sample_rate", "input_sample_rate"}
 
-// The config keys that name the rate a checkpoint answers in, none of them the rate it listens at
 var rateKeys = []string{"output_sample_rate", "out_sample_rate", "audio_vae_config.out_sample_rate"}
 
-// Where a Qwen3-TTS config lists the voices a CustomVoice checkpoint speaks in
-const presetPrefix = "talker_config.spk_id."
-
-// Whether a flattened config holds a key, as a scalar or as the head of a nested block
+// Whether a flattened config holds a key, as a scalar or as the head of a nested block.
 func holds(config map[string]string, key string) bool {
 	if _, ok := config[key]; ok {
 		return true
@@ -67,7 +66,7 @@ func holds(config map[string]string, key string) bool {
 	return false
 }
 
-// The first architecture class a flattened config names
+// The first architecture class a flattened config names.
 func class(config map[string]string) string {
 	v := strings.TrimSpace(config["architectures"])
 	if i := strings.Index(v, ","); i >= 0 {
@@ -76,7 +75,7 @@ func class(config map[string]string) string {
 	return v
 }
 
-// Whether a model type or class says text to speech by name, as SpeechT5ForTextToSpeech and parler_tts do
+// Whether a model type or class says text to speech by name.
 func speaksByName(kind, class string) bool {
 	if strings.Contains(class, "TextToSpeech") || strings.Contains(class, "TTS") {
 		return true
@@ -89,7 +88,6 @@ func speaksByName(kind, class string) bool {
 	return strings.Contains(kind, "text_to_speech")
 }
 
-// Whether a model type or a lowercase class holds one of the words
 func says(kind, lowered string, words []string) bool {
 	for _, word := range words {
 		if strings.Contains(kind, word) || strings.Contains(lowered, word) {
@@ -99,9 +97,7 @@ func says(kind, lowered string, words []string) bool {
 	return false
 }
 
-// Codec reports whether a flattened config is that of an audio codec, the weights a speech model decodes its
-// tokens to sound with: its type or class says tokenizer, codec or vocoder, and it names a sample rate, which no
-// tokenizer of text does
+// Codec reports whether a flattened config is an audio codec's: its type or class says so and it names a sample rate.
 func Codec(config map[string]string) bool {
 	kind := strings.ToLower(strings.TrimSpace(config["model_type"]))
 	if !says(kind, strings.ToLower(class(config)), codecs) {
@@ -115,25 +111,13 @@ func Codec(config map[string]string) bool {
 	return false
 }
 
-// Detect reads a checkpoint's flattened config and answers the family it is of and whether it answers in audio.
-// The family is the table's when its model type, first architecture or architecture key is one the table knows,
-// else the model type the config names. A model that only listens is none, and neither is a codec.
+// Detect reads a flattened config: whether the checkpoint answers in audio, and the model type it names.
 func Detect(config map[string]string) (family string, speaks bool) {
 	kind := strings.ToLower(strings.TrimSpace(config["model_type"]))
 	first := class(config)
 	lowered := strings.ToLower(first)
 	if says(kind, lowered, listeners) || says(kind, lowered, codecs) {
 		return "", false
-	}
-	for _, name := range []string{kind, lowered, config["architecture"]} {
-		if id := named(name); id != "" {
-			if id == qwen3TTS {
-				if variant, ok := qwen3Variants[strings.ToLower(strings.TrimSpace(config["tts_model_type"]))]; ok {
-					id = variant
-				}
-			}
-			return id, true
-		}
 	}
 	marked := speaksByName(kind, first)
 	for _, key := range marks {
@@ -145,77 +129,68 @@ func Detect(config map[string]string) (family string, speaks bool) {
 	if !marked {
 		return "", false
 	}
-	switch {
-	case kind != "":
-		return kind, true
-	case lowered != "":
-		return lowered, true
+	for _, name := range []string{kind, lowered, strings.ToLower(strings.TrimSpace(config["architecture"]))} {
+		if name != "" {
+			return name, true
+		}
 	}
 	return Unknown, true
 }
 
-// Metadata is what a speech checkpoint's descriptor keeps of its flattened config, nil for a config of any other model
+// Hears reports whether a flattened config is a transcription model's: its type or class says it only listens.
+func Hears(config map[string]string) bool {
+	kind := strings.ToLower(strings.TrimSpace(config["model_type"]))
+	lowered := strings.ToLower(class(config))
+	return says(kind, lowered, listeners) && !says(kind, lowered, codecs)
+}
+
+// Metadata is what a descriptor keeps of a flattened config: a speech checkpoint its family, languages and rate, a
+// transcription checkpoint that it hears, nil for any other model.
 func Metadata(config map[string]string) map[string]string {
 	family, speaks := Detect(config)
 	if !speaks {
+		if Hears(config) {
+			return map[string]string{KeyHears: hearsOwn}
+		}
 		return nil
 	}
 	out := map[string]string{KeyFamily: family}
-	rate := 0
+	var languages []string
+	for key := range config {
+		if _, name, ok := strings.Cut(key, "codec_language_id."); ok && name != "" && !strings.Contains(name, ".") {
+			languages = append(languages, name)
+		}
+	}
+	if len(languages) > 0 {
+		sort.Strings(languages)
+		out[KeyLanguages] = strings.Join(languages, ",")
+	}
 	for _, key := range rateKeys {
 		if n, err := strconv.Atoi(strings.TrimSpace(config[key])); err == nil && n > 0 {
-			rate = n
+			out[KeySampleRate] = strconv.Itoa(n)
 			break
 		}
 	}
-	if rate == 0 {
-		rate = Of(family).Rate
-	}
-	if rate > 0 {
-		out[KeySampleRate] = strconv.Itoa(rate)
-	}
-	if names := presets(config); len(names) > 0 {
-		out[KeyPresets] = strings.Join(names, ",")
-	}
-	if holds(config, thinker) {
-		out[KeyChats] = "true"
-	}
 	return out
 }
 
-// The voices a config lists, lowercase as a request names them, in name order
-func presets(config map[string]string) []string {
-	var out []string
-	for k := range config {
-		name, ok := strings.CutPrefix(k, presetPrefix)
-		if !ok || name == "" || strings.Contains(name, ".") {
-			continue
-		}
-		out = append(out, strings.ToLower(name))
-	}
-	sort.Strings(out)
-	return out
-}
-
-// The family id a descriptor's metadata keeps, empty for a model that does not speak
+// The model type a speech descriptor keeps, empty for a model that does not speak.
 func FamilyOf(metadata map[string]string) string { return metadata[KeyFamily] }
 
-// The rate a descriptor's metadata keeps, zero when it keeps none
+func LanguagesOf(metadata map[string]string) []string {
+	if names := metadata[KeyLanguages]; names != "" {
+		return strings.Split(names, ",")
+	}
+	return nil
+}
+
+// The sample rate a descriptor keeps, zero for none.
 func RateOf(metadata map[string]string) int {
 	n, _ := strconv.Atoi(metadata[KeySampleRate])
 	return max(n, 0)
 }
 
-// The voices a descriptor's metadata keeps, none when it keeps none
-func PresetsOf(metadata map[string]string) []string {
-	v := metadata[KeyPresets]
-	if v == "" {
-		return nil
-	}
-	return strings.Split(v, ",")
-}
-
-// The directory a group's files sit in, empty for the repository's root
+// The directory a group's files sit in, empty for the repository's root.
 func dirOf(group string) string {
 	if group == "default" {
 		return ""
@@ -223,8 +198,7 @@ func dirOf(group string) string {
 	return strings.Trim(group, "/")
 }
 
-// PartOf is the one rule of parts: a weight group in a subdirectory of a speech checkpoint is a part of it. It answers
-// the directory the part sits in below the checkpoint's own, and whether the group is such a part at all.
+// PartOf reports whether a group sits in a subdirectory of a checkpoint, and the directory below the checkpoint's own.
 func PartOf(checkpoint, group string) (sub string, ok bool) {
 	root, dir := dirOf(checkpoint), dirOf(group)
 	if dir == "" || dir == root {
@@ -239,8 +213,7 @@ func PartOf(checkpoint, group string) (sub string, ok bool) {
 	return "", false
 }
 
-// Holder is the group a repository's other groups would all be parts of, by where they sit: the one group every other
-// is in a subdirectory of. Whether it is a speech checkpoint, and they its parts, is its descriptor's to say
+// Holder is the one group every other group sits in a subdirectory of.
 func Holder(groups []string) (string, bool) {
 	if len(groups) < 2 {
 		return "", false
@@ -263,7 +236,7 @@ func Holder(groups []string) (string, bool) {
 	return "", false
 }
 
-// The directories a checkpoint's metadata says its parts sit in, none when it names none
+// The groups a checkpoint loads beside its own.
 func PartsOf(metadata map[string]string) []string {
 	v := metadata[KeyParts]
 	if v == "" {
@@ -272,8 +245,7 @@ func PartsOf(metadata map[string]string) []string {
 	return strings.Split(v, ",")
 }
 
-// WithParts returns a checkpoint's descriptor naming the directories its parts sit in, the descriptor itself when
-// it already says the same
+// WithParts returns a checkpoint's descriptor naming the groups it loads beside its own.
 func WithParts(d *v1.Descriptor, subs []string) *v1.Descriptor {
 	subs = append([]string(nil), subs...)
 	sort.Strings(subs)
@@ -293,8 +265,7 @@ func WithParts(d *v1.Descriptor, subs []string) *v1.Descriptor {
 	return out
 }
 
-// AsPart returns a group's descriptor as that of a part of a speech checkpoint: a component no runtime serves alone,
-// which remembers the checkpoint that loads it
+// AsPart returns a group's descriptor as a component of a speech checkpoint.
 func AsPart(d *v1.Descriptor, checkpoint string) *v1.Descriptor {
 	if d == nil || d.GetKind() == v1.ModelKind_MODEL_KIND_COMPONENT && d.GetMetadata()[KeyPartOf] == checkpoint {
 		return d
@@ -304,18 +275,86 @@ func AsPart(d *v1.Descriptor, checkpoint string) *v1.Descriptor {
 		out.Metadata = map[string]string{}
 	}
 	out.Metadata[KeyPartOf] = checkpoint
-	out.Kind = v1.ModelKind_MODEL_KIND_COMPONENT
+	WithKinds(out, []v1.ModelKind{v1.ModelKind_MODEL_KIND_COMPONENT})
 	return out
 }
 
-// Kept returns a rebuilt descriptor with what the one it replaces was told by its repository's listing: the parts a
-// checkpoint loads, and the checkpoint a part belongs to
+// AsFiled returns a group's descriptor as a speech checkpoint, for weights whose repository says so and whose own files do not.
+func AsFiled(d *v1.Descriptor) *v1.Descriptor {
+	if d == nil || d.GetKind() == v1.ModelKind_MODEL_KIND_SPEECH && d.GetMetadata()[KeyFiled] != "" {
+		return d
+	}
+	out := proto.Clone(d).(*v1.Descriptor)
+	if out.Metadata == nil {
+		out.Metadata = map[string]string{}
+	}
+	if out.Metadata[KeyFamily] == "" {
+		out.Metadata[KeyFamily] = Unknown
+	}
+	out.Metadata[KeyFiled] = "true"
+	delete(out.Metadata, KeyPartOf)
+	// One that transcribes by its own files goes on doing so
+	kinds := []v1.ModelKind{v1.ModelKind_MODEL_KIND_SPEECH}
+	if slices.Contains(Kinds(d), v1.ModelKind_MODEL_KIND_TRANSCRIPTION) {
+		kinds = append(kinds, v1.ModelKind_MODEL_KIND_TRANSCRIPTION)
+	}
+	WithKinds(out, kinds)
+	return out
+}
+
+// Kinds is every kind a descriptor says its model is: the ones it names, else its kind alone.
+func Kinds(d *v1.Descriptor) []v1.ModelKind {
+	if len(d.GetKinds()) > 0 {
+		return d.GetKinds()
+	}
+	return []v1.ModelKind{d.GetKind()}
+}
+
+// WithKinds gives a descriptor its kinds as it keeps them: the first as its kind, all of them named when more than one.
+func WithKinds(d *v1.Descriptor, kinds []v1.ModelKind) {
+	d.Kind, d.Kinds = kinds[0], nil
+	if len(kinds) > 1 {
+		d.Kinds = kinds
+	}
+}
+
+// AsHearing returns a group's descriptor as a transcription model, for weights whose repository says so and whose own
+// files do not. A speech model stays one and transcribes too. A denoiser or a component is neither.
+func AsHearing(d *v1.Descriptor) *v1.Descriptor {
+	if d == nil || slices.Contains(Kinds(d), v1.ModelKind_MODEL_KIND_TRANSCRIPTION) {
+		return d
+	}
+	var kinds []v1.ModelKind
+	switch d.GetKind() {
+	case v1.ModelKind_MODEL_KIND_UNSPECIFIED, v1.ModelKind_MODEL_KIND_LANGUAGE:
+		kinds = []v1.ModelKind{v1.ModelKind_MODEL_KIND_TRANSCRIPTION}
+	case v1.ModelKind_MODEL_KIND_SPEECH:
+		kinds = []v1.ModelKind{v1.ModelKind_MODEL_KIND_SPEECH, v1.ModelKind_MODEL_KIND_TRANSCRIPTION}
+	default:
+		return d
+	}
+	out := proto.Clone(d).(*v1.Descriptor)
+	if out.Metadata == nil {
+		out.Metadata = map[string]string{}
+	}
+	out.Metadata[KeyHears] = hearsFiled
+	WithKinds(out, kinds)
+	return out
+}
+
+// Kept carries what a repository's listing said of a descriptor over to its rebuild.
 func Kept(rebuilt, old *v1.Descriptor) *v1.Descriptor {
 	if rebuilt == nil || old == nil {
 		return rebuilt
 	}
 	if of := old.GetMetadata()[KeyPartOf]; of != "" {
 		return AsPart(rebuilt, of)
+	}
+	if old.GetMetadata()[KeyFiled] != "" && rebuilt.GetKind() != v1.ModelKind_MODEL_KIND_SPEECH {
+		rebuilt = AsFiled(rebuilt)
+	}
+	if old.GetMetadata()[KeyHears] == hearsFiled {
+		rebuilt = AsHearing(rebuilt)
 	}
 	if rebuilt.GetKind() == v1.ModelKind_MODEL_KIND_SPEECH {
 		return WithParts(rebuilt, PartsOf(old.GetMetadata()))

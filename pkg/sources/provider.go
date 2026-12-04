@@ -476,7 +476,7 @@ func modelCatalog(kind v1.SourceKind, id, name, endpoint string, api v1.ApiFlavo
 		Name:          name,
 		Transports:    []Use{{Kind: TransportHTTP, Fields: map[string]string{"endpoint": endpoint}}},
 		AuthRequired:  true,
-		Description:   "Models " + name + " serves, run through the relay with your own credential",
+		Description:   "Models " + name + " serves through the relay using your credentials",
 		RepoExample:   "model-id",
 		RepoPattern:   `^\S+$`,
 		RevisionLabel: "revision",

@@ -1,7 +1,7 @@
 <script lang="ts" generics="V extends string | number">
 	import type { Snippet } from 'svelte';
 	import { NeoInput, NeoSelect } from '#lib/neo/inputs/index.js';
-	import type { NeoListItem } from '#lib/neo/list/index.js';
+	import type { NeoListItem, NeoListItemOrSection, NeoListSection } from '#lib/neo/list/index.js';
 	import FieldLabel from '#lib/ui/fields/FieldLabel.svelte';
 	import Resting from '#lib/ui/fields/Resting.svelte';
 	import { fieldId, listPopover, selectToggle, type Option } from '#lib/ui/fields/types.js';
@@ -49,7 +49,26 @@
 	} = $props();
 
 	const id = fieldId();
-	const items = $derived(options.map((o): NeoListItem<V> => ({ id: String(o.value), value: o.value, label: o.label, description: o.description, disabled: o.disabled })));
+	// Options that name a group are listed under its heading, each group where its first option stands
+	const items = $derived.by((): NeoListItemOrSection<V>[] => {
+		const out: NeoListItemOrSection<V>[] = [];
+		const sections = new Map<string, NeoListSection<V>>();
+		for (const o of options) {
+			const item: NeoListItem<V> = { id: String(o.value), value: o.value, label: o.label, description: o.description, disabled: o.disabled };
+			if (!o.group) {
+				out.push(item);
+				continue;
+			}
+			let section = sections.get(o.group);
+			if (!section) {
+				section = { id: `group ${o.group}`, label: o.group, items: [], divider: out.length > 0 };
+				sections.set(o.group, section);
+				out.push(section);
+			}
+			section.items.push(item);
+		}
+		return out;
+	});
 	const hint = $derived(error ?? message);
 	const empty = $derived(placeholder ?? (compact && label ? 'Any' : undefined));
 	const inside = $derived(compact && label !== undefined);

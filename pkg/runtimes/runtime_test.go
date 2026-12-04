@@ -23,7 +23,7 @@ func registry(t *testing.T) *Registry {
 
 func TestShippedRuntimesAreComplete(t *testing.T) {
 	r := registry(t)
-	if len(r.List()) != 8 {
+	if len(r.List()) != 11 {
 		t.Fatalf("runtimes %d", len(r.List()))
 	}
 	for _, rt := range r.List() {
@@ -275,8 +275,9 @@ func TestResolveAndFlags(t *testing.T) {
 	if cmd.Env["CUDA_VISIBLE_DEVICES"] != "GPU-1" || cmd.Env["GGML_VK_VISIBLE_DEVICES"] != "0" || cmd.Env["ROCR_VISIBLE_DEVICES"] != "" {
 		t.Fatalf("env %v", cmd.Env)
 	}
-	if _, err := rt.Launch(Launch{Params: params}); err == nil {
-		t.Fatal("a launch without weights should fail")
+	// A group with no weights file is given to the server as its directory, which is the server's to load or refuse
+	if cmd, err = rt.Launch(Launch{Params: params, Model: &v1.StoredModel{Path: "/store/group"}}); err != nil || !strings.Contains(strings.Join(cmd.Args, " "), "--model /store/group") {
+		t.Fatalf("a launch without a weights file %v %v", cmd, err)
 	}
 }
 

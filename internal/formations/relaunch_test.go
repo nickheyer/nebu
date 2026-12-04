@@ -39,7 +39,7 @@ func TestRunRefusesASeatRequest(t *testing.T) {
 	m := &Manager{}
 	run := &v1.RunRequest{Name: "qwen:Q5/stage1", Seat: &v1.SeatSpec{Role: "stage", Name: "qwen:Q5", FormationId: "f1"}}
 	_, _, err := m.Run(context.Background(), run)
-	if err == nil || !strings.Contains(err.Error(), "qwen:Q5/stage1 is a stage seat of the formation qwen:Q5, not a formation of its own; run qwen:Q5") {
+	if err == nil || !strings.Contains(err.Error(), "qwen:Q5/stage1 is a stage seat in formation qwen:Q5. Run qwen:Q5 to launch the formation.") {
 		t.Fatalf("a seat request is refused: %v", err)
 	}
 }

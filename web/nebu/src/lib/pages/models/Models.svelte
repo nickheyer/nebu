@@ -140,7 +140,7 @@
 </script>
 
 {#snippet collectSwitch()}
-	<Switch bind:checked={collect} label="Delete its files" info="Files another model uses stay" compact />
+	<Switch bind:checked={collect} label="Delete its files" info="Files shared with other models are kept" compact />
 {/snippet}
 
 {#snippet sortIcon()}<SortAscendingIcon size={16} />{/snippet}
@@ -180,7 +180,7 @@
 		{#if !list.settled}
 			<Skeleton rows={4} primary="28ch" secondary={false} />
 		{:else if list.error}
-			<Empty icon={CubeIcon} text="Models failed to list" hint={list.error} action="Retry" onclick={() => list.refresh()} />
+			<Empty icon={CubeIcon} text="Could not load models" hint={list.error} action="Retry" onclick={() => list.refresh()} />
 		{:else if list.items.length === 0 && query}
 			<Empty icon={MagnifyingGlassIcon} text="No models match" action="Clear search" onclick={() => (query = '')} />
 		{:else if list.items.length === 0}
@@ -211,7 +211,7 @@
 		{#if absent || (!fetchError && live.ready)}
 			<Empty icon={CloudArrowDownIcon} text="Not in the store" hint="{[repo, group].filter(Boolean).join(' ')} has not been pulled to this host" action="Find it to pull" href={repoPath(sourceId, repo)} primary />
 		{:else if fetchError}
-			<Empty icon={WarningIcon} text="The store did not answer" hint={fetchError} action="Retry" onclick={() => fetchTry++} />
+			<Empty icon={WarningIcon} text="The store did not respond" hint={fetchError} action="Retry" onclick={() => fetchTry++} />
 		{:else}
 			<Skeleton rows={6} kind="facts" />
 		{/if}

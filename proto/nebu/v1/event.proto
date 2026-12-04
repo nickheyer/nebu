@@ -48,7 +48,7 @@ enum EventKind {
   EVENT_KIND_NODE = 19;
   // A formation, conducted here or copied from its conductor
   EVENT_KIND_FORMATION = 20;
-  // The mesh from this node: membership, nodes and meshes heard on the network, admissions under way
+  // Mesh state from this node: membership, discovered nodes and meshes, and pending admissions.
   EVENT_KIND_MESH = 21;
   // A tool server connected, changed its tools, or failed
   EVENT_KIND_TOOL_SERVER = 22;
@@ -100,7 +100,7 @@ message Event {
   }
 }
 
-// Subscribes to changes, all kinds when empty
+// Subscribes to resource changes. Empty includes all event kinds.
 message WatchEventsRequest {
   repeated EventKind kinds = 1 [(buf.validate.field).repeated.items.enum.defined_only = true];
   bool snapshot = 2;

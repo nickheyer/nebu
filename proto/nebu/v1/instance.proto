@@ -21,7 +21,7 @@ enum InstanceState {
   INSTANCE_STATE_STOPPED = 4;
   INSTANCE_STATE_FAILED = 5;
   INSTANCE_STATE_DRAINING = 6;
-  // Unloaded after its idle window with relaunch intent kept, woken by the next request
+  // Unloaded after the idle timeout. Restarts on the next request using the saved launch settings.
   INSTANCE_STATE_IDLE = 7;
 }
 
@@ -43,25 +43,25 @@ message Measurement {
 
 // How a runtime takes tool definitions
 enum ToolSupport {
-  // No template was read, tools pass through as the client sent them
+  // No template was loaded. Tool definitions pass through unchanged.
   TOOL_SUPPORT_UNSPECIFIED = 0;
   // The template renders tool definitions and the runtime parses the calls
   TOOL_SUPPORT_NATIVE = 1;
-  // The template renders no tools, so the gateway writes them into the prompt and parses the calls
+  // The template does not render tool definitions. The gateway adds them to the prompt and parses tool calls.
   TOOL_SUPPORT_EMULATED = 2;
   // The model cannot take tools at all
   TOOL_SUPPORT_NONE = 3;
 }
 
-// How a chat template thinks and what turns its thinking off
+// Chat template reasoning support and how to disable it.
 enum Thinking {
-  // The template was not rendered to find out
+  // Template reasoning support has not been evaluated.
   THINKING_UNSPECIFIED = 0;
-  // The template renders no thinking, so there is none to turn off
+  // The template does not support reasoning output.
   THINKING_NONE = 1;
-  // The template thinks unless a request sets its switch variable false
+  // The template enables reasoning unless the request sets its reasoning switch to false.
   THINKING_SWITCHED = 2;
-  // The template thinks and reads no variable that turns thinking off
+  // The template always enables reasoning and has no switch to disable it.
   THINKING_ALWAYS = 3;
 }
 
@@ -69,23 +69,24 @@ enum Thinking {
 message ChatTemplate {
   // The file or GGUF metadata key the template was read from
   string source = 1;
-  // How the gateway offers tools, by whether the template renders them
+  // Gateway tool handling mode, based on the template's support for tool definitions.
   ToolSupport tools = 2;
   // Why no template was read, empty when one was
   string error = 3;
-  // Reasoning effort levels the template renders as levels it knows, lowest first
+  // Reasoning effort levels supported by the template, lowest first.
   repeated string efforts = 4;
-  // Whether the template reads a reasoning effort, so a level outside efforts is translated or refused
+  // Whether the template accepts reasoning effort. Unsupported levels are translated or rejected.
   bool reads_effort = 5;
-  // How the template thinks, unspecified when it was not rendered to find out
+  // Template reasoning mode. Unspecified until evaluated.
   Thinking thinking = 6;
-  // The variable a request sets false in chat_template_kwargs to turn thinking off, set when thinking is switched
+  // Variable to set to false in chat_template_kwargs to disable reasoning. Set only for templates with a
+  // reasoning switch.
   string thinking_switch = 7;
-  // Why the template could not be rendered to learn how it takes reasoning settings, empty when it was
+  // Error encountered while evaluating template reasoning support. Empty on success.
   string reasoning_error = 8;
 }
 
-// Another seat of the formation a seat talks to, with the address it reaches it at
+// Peer seat in the formation and its connection address.
 message SeatPeer {
   string node_id = 1;
   string role = 2;
@@ -94,23 +95,23 @@ message SeatPeer {
   string address = 4;
   // Devices the peer's seat holds
   uint32 devices = 5;
-  // Layer range the peer holds, from inclusive to exclusive; every layer when both are zero
+  // Peer's layer range, inclusive start and exclusive end. Both zero means all layers.
   uint32 layer_from = 6;
   uint32 layer_to = 7;
 }
 
-// The place an instance takes in a formation, carried by its run request
+// Instance's role and placement in a formation, supplied by its run request.
 message SeatSpec {
   string formation_id = 1;
   Shape shape = 2;
   string role = 3;
   uint32 rank = 4;
-  // Seats in the formation, ranks that rendezvous counting every rank
+  // Number of seats in the formation. For rendezvous, counts every rank.
   uint32 count = 5;
   // host:port the ranks rendezvous at
   string rendezvous = 6;
   repeated SeatPeer peers = 7;
-  // Layer range the seat holds, from inclusive to exclusive; every layer when both are zero
+  // Seat's layer range, inclusive start and exclusive end. Both zero means all layers.
   uint32 layer_from = 8;
   uint32 layer_to = 9;
   // The node id of the conductor
@@ -137,7 +138,8 @@ message SeatSpec {
   string cache_dir = 21;
   // The context the plan chose, shared by every seat
   uint32 context = 22;
-  // Layers the head keeps on listed devices, stages and its own, the rest on its CPU
+  // Layers the head assigns to the listed devices, including stage devices and its own. Remaining layers run on
+  // the head's CPU.
   uint32 gpu_layers = 23;
   // A second port the seat's own protocol takes on the mesh address: a NIXL side channel or a bootstrap port
   uint32 aux_port = 24;
@@ -149,9 +151,9 @@ message SeatSpec {
   string slot_dir = 28;
   // The key of the model's tensor cache on the seat's node, the same across relaunches
   string cache_key = 29;
-  // Layers of the seat's range each device in devices holds, what a tensor split follows
+  // Layer count assigned to each entry in devices, used to determine the tensor split.
   repeated uint32 device_layers = 30;
-  // The slot's and the run's extra words for the runtime's server command, which a helper seat leaves out
+  // Additional server command arguments from the slot and run request. Omitted for helper seats.
   string args = 31;
   reserved 25;
 }
@@ -195,28 +197,29 @@ message Instance {
   google.protobuf.Timestamp last_health_at = 31;
   // Whether every rank answered its last health probe
   bool healthy = 32;
-  // Every data parallel rank when the launch runs several, rank 0 first, each a process serving its own port
+  // Data parallel ranks, starting with rank 0. Each rank runs in a separate process on its own port.
   repeated InstanceRank ranks = 33;
   // Context length, quantization, accelerator, modalities and throughput class the runtime reports for the launch
   RuntimeInventory inventory = 34;
-  // Whether the launch switches adapters, so they can be listed, loaded and unloaded
+  // Whether the launch supports listing, loading, and unloading adapters.
   bool adapters = 35;
 }
 
-// One data parallel rank of an instance, a process of its own on a port of its own
+// Data parallel rank running in a separate process on its own port.
 message InstanceRank {
   uint32 rank = 1;
   // Where the rank answers HTTP on this node
   string endpoint = 2;
   int32 pid = 3;
   repeated string command = 4;
-  // Whether the rank answers its health probes, its endpoint leaving rotation while it does not
+  // Rank health status. Unhealthy endpoints are removed from rotation.
   bool healthy = 5;
-  // The mesh port other nodes reach a seat's rank at, its guard or exposed port, zero for a solo instance
+  // Mesh port for this rank, provided by its guard or exposed directly. Zero for a solo instance.
   uint32 port = 6;
 }
 
-// Starts a stored model, its params over its slot's over the runtime's defaults, the slot keeping what it launched with
+// Starts a stored model. Request parameters override slot settings, which override runtime defaults. The slot
+// saves the resolved launch settings.
 message RunRequest {
   string source_id = 1;
   string repo = 2;
@@ -224,7 +227,8 @@ message RunRequest {
   string runtime_id = 4;
   string install_id = 5;
   string name = 6;
-  // Runtime parameters by name. A name of the form env.NAME sets the environment variable NAME of the server process, over anything the launch sets itself
+  // Runtime parameters by name. env.NAME sets the server's NAME environment variable and overrides values
+  // supplied by the launch.
   map<string, string> params = 7;
   string slot_id = 8;
   // The nodes and devices the run may use
@@ -235,19 +239,23 @@ message RunRequest {
   SeatSpec seat = 11;
   // Which numbers the planner weighs
   PlanProfile profile = 12;
-  // Plan against free memory instead of total, as a launch does, so a swap sees the occupant it replaces
+  // Plan against free memory instead of total memory. This matches launch planning and accounts for the current
+  // occupant during a swap.
   bool free = 13;
-  // Extra words for the runtime's server command, the slot's when empty, split like a shell, templates rendered at launch
+  // Additional server command arguments. Empty uses the slot's arguments. Parsed with shell quoting and rendered
+  // as templates at launch.
   string args = 14;
   // Limits of the route the instance names for itself
   Policy policy = 15;
   // Request shaping of the route the instance names for itself
   Profile route_profile = 16;
-  // Seconds without requests after which the process unloads, zero keeping it loaded
+  // Idle timeout in seconds before unloading the process. Zero keeps it loaded.
   uint32 idle_unload_seconds = 17;
-  // Snapshot the process with CRIU once ready, later launches of the same run restoring the image instead of starting cold
+  // Create a CRIU snapshot when the process is ready. Later launches with the same settings restore the
+  // snapshot.
   bool snapshot = 18;
-  // The runtime, install, params and args are every setting of the launch, replacing the slot's instead of laid over them
+  // Use runtime, install, params, and args as the complete launch configuration without inheriting slot
+  // settings.
   bool exact = 19;
 }
 
@@ -257,7 +265,7 @@ message RunResponse {
   Task task = 2;
 }
 
-// Asks for the command a run would launch with
+// Previews the command for a run request.
 message PreviewRunRequest {
   RunRequest run = 1;
 }
@@ -268,7 +276,7 @@ message PreviewRunResponse {
   map<string, string> params = 2;
 }
 
-// Lists instances, the ones whose name, repository, runtime, or error holds every word of the query
+// Lists instances matching every query word in their name, repository, runtime, or error.
 message ListInstancesRequest {
   bool running_only = 1;
   string query = 2 [(buf.validate.field).string.max_len = 256];
@@ -332,7 +340,7 @@ message LoadAdapterRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
   // The name requests put in the model field to select the adapter
   string name = 2 [(buf.validate.field).string.min_len = 1];
-  // The adapter's file or directory on the instance's node, empty for one the runtime loaded at launch
+  // Adapter file or directory on the instance's node. Empty selects an adapter loaded at startup.
   string path = 3;
 }
 
@@ -372,7 +380,7 @@ message ListAdaptersResponse {
 service InstanceService {
   // Plans, launches, and registers a model
   rpc Run(RunRequest) returns (RunResponse);
-  // Renders the command a run would launch with, the port zero until a launch takes one
+  // Previews the launch command. The port remains zero until launch assigns one.
   rpc PreviewRun(PreviewRunRequest) returns (PreviewRunResponse);
   // Lists instances
   rpc ListInstances(ListInstancesRequest) returns (ListInstancesResponse);

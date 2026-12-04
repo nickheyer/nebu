@@ -55,7 +55,7 @@
 	const current = $derived(editing ? live.routes.get(name) : undefined);
 	const objectives = $derived([...live.objectives.values()].map((o) => ({ value: o.name, label: o.name, description: `priority ${o.priority}` })));
 	const inOrder = $derived(spec.balance === RouteBalance.ORDERED);
-	const balanceNote = $derived(spec.balance === RouteBalance.READY_ENDPOINTS ? 'A target with more ready endpoints takes more' : spec.balance === RouteBalance.FREE_CAPACITY ? 'A target with more room for requests takes more' : inOrder ? 'The first target with a ready endpoint takes each request' : 'Each target takes its weight as written');
+	const balanceNote = $derived(spec.balance === RouteBalance.READY_ENDPOINTS ? 'Targets with more ready endpoints receive more requests' : spec.balance === RouteBalance.FREE_CAPACITY ? 'Targets with more free capacity receive more requests' : inOrder ? 'Send requests to the first target with a ready endpoint' : 'Distribute requests using the configured target weights');
 	// What the route still needs, the first thing missing
 	const missing = $derived.by(() => {
 		if (name.trim() === '') return 'Name the route';
@@ -95,7 +95,7 @@
 		error = undefined;
 		try {
 			await rpc.gateway.putRoute({ name: name.trim(), spec: draft });
-			toast.success(`Saved ${name.trim()}`);
+			toast.success(editing ? `Saved ${name.trim()}` : `Created ${name.trim()}`);
 			onclose();
 		} catch (err) {
 			error = reason(err);
@@ -133,18 +133,18 @@
 		</div>
 	{/if}
 	<div class="rulebody" class:indented={several && handle !== undefined}>
-		<Text bind:value={rule.match} label="Model name to match" info="Compared whole with the model name a request asks for, such as llama-3-8b" unset="every request" max={64} mono disabled={owned || locked} />
+		<Text bind:value={rule.match} label="Model name to match" info="Exact model name to match in requests, such as llama-3-8b" unset="every request" max={64} mono disabled={owned || locked} />
 		<div class="targets">
 			{#each rule.targets as target, t (t)}
 				{@const pool = target.poolId ? live.pools.get(target.poolId) : undefined}
 				<div class="target">
 					<span class="pool"><Picker bind:value={target.poolId} fetch={fetchPools} label={t === 0 ? 'Pool' : undefined} current={target.poolId || undefined} required disabled={owned || locked} /></span>
-					<span class="model"><Text bind:value={target.model} label={t === 0 ? 'Model' : undefined} info={t === 0 ? 'Sent to the pool in place of the name asked for' : undefined} max={64} unset={pool?.spec?.model ? `${pool.spec.model}, the pool's own` : undefined} disabled={owned || locked} /></span>
+					<span class="model"><Text bind:value={target.model} label={t === 0 ? 'Model' : undefined} info={t === 0 ? 'Replace the requested model name when forwarding to the pool' : undefined} max={64} unset={pool?.spec?.model ? `Pool default: ${pool.spec.model}` : undefined} disabled={owned || locked} /></span>
 					{#if rule.targets.length > 1 && !inOrder}
-						<span class="weight"><NumberField bind:value={target.weight} min={1} max={1_000_000} label={t === 0 ? 'Weight' : undefined} info={t === 0 ? 'The share of the rule\'s requests a target takes is its weight over the sum of them all' : undefined} disabled={owned || locked} /></span>
+						<span class="weight"><NumberField bind:value={target.weight} min={1} max={1_000_000} label={t === 0 ? 'Weight' : undefined} info={t === 0 ? 'Each target receives a share of requests proportional to its weight.' : undefined} disabled={owned || locked} /></span>
 						<span class="share num" aria-label="Share of the rule's requests">{targetShare(rule, target.weight)}</span>
 					{/if}
-					<span class="when"><Text bind:value={target.when} label={t === 0 ? 'When' : undefined} info={t === 0 ? 'A condition over now, ready and free, such as ready > 0' : undefined} unset="always" max={1024} mono disabled={owned || locked} /></span>
+					<span class="when"><Text bind:value={target.when} label={t === 0 ? 'When' : undefined} info={t === 0 ? 'Condition using now, ready and free, such as ready > 0' : undefined} unset="always" max={1024} mono disabled={owned || locked} /></span>
 					{#if !owned && rule.targets.length > 1}{@render removeButton(`Remove target ${t + 1}`, () => (rule.targets = rule.targets.filter((_, j) => j !== t)))}{/if}
 					{#if target.poolId}
 						<span class="state"><Dot lamp={poolLamp(pool)} shape={poolShape(pool)} /><span class="secondary">{pool ? poolWord(pool) : 'no such pool'}</span></span>
@@ -169,7 +169,7 @@
 	<FormSection>
 		<FieldRow>
 			<Text bind:value={name} label="Name" required readonly={editing} max={64} />
-			<Select value={spec.objective || undefined} options={objectives} label="Objective" info="Requests may name their own" clearable disabled={locked} onchange={(v) => (spec.objective = v ?? '')} />
+			<Select value={spec.objective || undefined} options={objectives} label="Objective" info="Requests can override the objective" clearable disabled={locked} onchange={(v) => (spec.objective = v ?? '')} />
 		</FieldRow>
 		<Segmented
 			bind:value={spec.balance}
@@ -179,7 +179,7 @@
 				{ value: RouteBalance.FREE_CAPACITY, label: 'Free capacity' },
 				{ value: RouteBalance.ORDERED, label: 'In order' }
 			]}
-			label="Balance" info="How a rule picks among its targets before a request is sent"
+			label="Balance" info="How the rule selects a target for each request"
 			message={balanceNote}
 			disabled={locked}
 		/>

@@ -27,7 +27,7 @@
 	<div class="table">
 		<div class="head listhead" aria-hidden="true">
 			<span class="headname">Weights</span>
-			<span class="context">Fits in, up to a context of</span>
+			<span class="context">Memory fit and maximum context length</span>
 			<span class="size">Size</span>
 			<span class="act"></span>
 		</div>

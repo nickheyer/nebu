@@ -66,12 +66,11 @@ type exchange struct {
 	doc bodyparse.Document
 	// The multipart form of an image edit, parsed once on arrival
 	form *form
-	// The body a speech request arrived as, when the voice it names was written into it since, that voice's name and
-	// clip, and a voice it named that neither nebu nor the runtime holds
-	arrived   []byte
-	voice     string
-	voiceClip string
-	unheld    string
+	// The body a speech request arrived as, when the voice it names was written into it since, that voice's name,
+	// and a voice it named that neither nebu nor the runtime holds
+	arrived []byte
+	voice   string
+	unheld  string
 	// Whether the request spoke in the voice held for its caller, or made it
 	held bool
 	// What the director was handed, its body following every stage's mutation

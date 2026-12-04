@@ -41,7 +41,7 @@ export class SettingsForm {
 	// Stores the settings with one change made to them
 	async save(change: (s: Settings) => void, saved: string): Promise<void> {
 		const base = this.stored ?? (await rpc.settings.getSettings({})).settings;
-		if (!base) throw new Error('the daemon answered without settings');
+		if (!base) throw new Error('The server returned no settings');
 		const settings = clone(SettingsSchema, base);
 		change(settings);
 		await rpc.settings.updateSettings({ settings });

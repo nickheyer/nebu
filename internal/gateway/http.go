@@ -88,6 +88,7 @@ func (g *Gateway) Mount(mux *http.ServeMux) {
 		mux.Handle(p, traced(g.cors(g.auth(g.serve))))
 	}
 	mux.Handle(realtimePath, traced(g.cors(g.socketAuth(g.auth(g.realtime)))))
+	mux.Handle(speechStreamPath, traced(g.cors(g.socketAuth(g.auth(g.speechStream)))))
 	mux.Handle(voicesPath, traced(g.cors(g.auth(g.voicesRoot))))
 	mux.Handle(voicesPath+"/", traced(g.cors(g.auth(g.voiceByID))))
 	mux.Handle(chat.OpenAIVideos, traced(g.cors(g.auth(g.videoRoot))))

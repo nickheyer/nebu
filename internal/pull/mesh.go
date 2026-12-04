@@ -329,7 +329,7 @@ func digestMatches(h Holder, m *v1.StoredModel) error {
 	if advertised == got {
 		return nil
 	}
-	return fmt.Errorf("%s advertises %s %s with descriptor %s but hands over %s, its record is behind its store; sync again", h.Name, m.GetRepo(), m.GetGroup(), short(advertised), short(got))
+	return fmt.Errorf("%s advertises %s %s with descriptor %s but returned %s. Its record is out of date. Sync again.", h.Name, m.GetRepo(), m.GetGroup(), short(advertised), short(got))
 }
 
 // The first characters of a digest, "none" for an empty one
@@ -485,7 +485,7 @@ func (p *Puller) landMesh(ctx context.Context, h *tasks.Handle, l *meshLanding) 
 		}
 		out.Runtimes = 0
 		if d := out.GetDescriptor_(); d != nil {
-			out.Runtimes = p.Inspector.Runtimes.Mask(out.GetFormatId(), d.GetKind())
+			out.Runtimes = p.Inspector.Runtimes.MaskFor(out.GetFormatId(), d)
 		}
 	}
 	dir, err := p.Store.GroupDir(stored.GetSourceId(), stored.GetRepo(), stored.GetGroup())

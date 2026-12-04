@@ -12,6 +12,7 @@ import (
 
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/triage"
 )
 
@@ -34,7 +35,7 @@ const (
 )
 
 // Shared rule for automatic context length.
-const contextRule = "the runtime's own choice, the length the model was trained for"
+const contextRule = "Runtime default: the model training context length"
 
 var (
 	// Returned when a runtime id is not known
@@ -456,14 +457,27 @@ func (r *Registry) Mask(formatID string, kind v1.ModelKind) uint32 {
 	return mask
 }
 
-// Returns runtimes supporting any listed format. Unknown model kinds return zero.
-func (r *Registry) MaskOf(formatIDs []string, kind v1.ModelKind) uint32 {
-	if kind == v1.ModelKind_MODEL_KIND_UNSPECIFIED {
-		return 0
-	}
+// Returns runtimes that list themselves for a described model, independent of host support.
+func (r *Registry) MaskFor(formatID string, d *v1.Descriptor) uint32 {
 	var mask uint32
-	for _, id := range formatIDs {
-		mask |= r.Mask(id, kind)
+	for i, rt := range r.list {
+		if Loads(rt, formatID, d) {
+			mask |= 1 << uint(i)
+		}
+	}
+	return mask
+}
+
+// Returns runtimes supporting any listed format for any of the kinds a model is. Unknown model kinds return zero.
+func (r *Registry) MaskOf(formatIDs []string, kinds ...v1.ModelKind) uint32 {
+	var mask uint32
+	for _, kind := range kinds {
+		if kind == v1.ModelKind_MODEL_KIND_UNSPECIFIED {
+			continue
+		}
+		for _, id := range formatIDs {
+			mask |= r.Mask(id, kind)
+		}
 	}
 	return mask
 }
@@ -496,10 +510,112 @@ func (r *Registry) API(id string) v1.ApiFlavor {
 
 // Every runtime nebu ships
 func All() []Runtime {
-	return append([]Runtime{LlamaCpp{}, VLLM{}, VLLMOmni{}, SGLang{}, NeMo{}, SDCpp{}}, relays()...)
+	return append([]Runtime{LlamaCpp{}, AudioCpp{}, VLLM{}, VLLMOmni{}, SGLang{}, SGLangOmni{}, NeMo{}, SDCpp{}, Hear{}}, relays()...)
 }
 
-// Matches the format and model kind. Standalone components cannot be served.
+// A runtime that names the architectures of its own files, as a GGUF header gives them.
+type ArchOwner interface {
+	Architectures() []string
+}
+
+// A runtime whose server loads files of its own architectures and no others.
+type ArchLoader interface {
+	ArchOwner
+	OwnAlone()
+}
+
+// A runtime that determines model compatibility from descriptor metadata.
+type DescriptorLoader interface {
+	Loads(formatID string, d *v1.Descriptor) bool
+}
+
+// A runtime that names the files of a model's repository its server loads beside the one a launch gives it.
+type Besider interface {
+	Beside(in *v1.Install, repo, at string) []string
+}
+
+// A runtime whose models a catalog files under one task and tags with one of the names given.
+type Catalogued interface {
+	Catalog() (task string, tags []string)
+}
+
+// The catalog task of models that transcribe.
+const TaskTranscription = "automatic-speech-recognition"
+
+// A runtime that serves models of more kinds than its own, its own first.
+type KindServer interface {
+	Kinds() []v1.ModelKind
+}
+
+// Kinds is every kind of model a runtime serves: the ones it names, else its own alone.
+func Kinds(rt Runtime) []v1.ModelKind {
+	if k, ok := rt.(KindServer); ok {
+		return k.Kinds()
+	}
+	return []v1.ModelKind{rt.Kind()}
+}
+
+// A runtime that reads the kinds of a file of its own architecture from the file's header, none when the header
+// does not say.
+type HeaderKinder interface {
+	HeaderKinds(header map[string]string) []v1.ModelKind
+}
+
+// ArchKinds is what a file of each architecture a runtime names as its own is, by its header: what the runtime reads
+// of it, else the runtime's own kind.
+func (r *Registry) ArchKinds() map[string]func(header map[string]string) []v1.ModelKind {
+	out := map[string]func(map[string]string) []v1.ModelKind{}
+	for _, rt := range r.list {
+		a, ok := rt.(ArchOwner)
+		if !ok {
+			continue
+		}
+		kinds := func(header map[string]string) []v1.ModelKind {
+			if h, ok := rt.(HeaderKinder); ok {
+				if got := h.HeaderKinds(header); len(got) > 0 {
+					return got
+				}
+			}
+			return []v1.ModelKind{rt.Kind()}
+		}
+		for _, arch := range a.Architectures() {
+			out[arch] = kinds
+		}
+	}
+	return out
+}
+
+// LoadsParts reports whether a runtime that lists itself for a model loads its repository as published: the
+// files kept beside the model, which the runtime does not name itself.
+func (r *Registry) LoadsParts(formatID string, d *v1.Descriptor) bool {
+	for _, rt := range r.list {
+		if _, names := rt.(Besider); names || !Loads(rt, formatID, d) {
+			continue
+		}
+		for _, role := range rt.Roles(v1.Shape_SHAPE_SOLO) {
+			if role.Files == FilesParts {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Loads reports whether a runtime lists itself for a described model. It orders and lists runtimes and refuses none.
+func Loads(rt Runtime, formatID string, d *v1.Descriptor) bool {
+	if loader, ok := rt.(DescriptorLoader); ok {
+		return loader.Loads(formatID, d)
+	}
+	if !slices.ContainsFunc(speech.Kinds(d), func(kind v1.ModelKind) bool { return Accepts(rt, formatID, kind) }) {
+		return false
+	}
+	if a, ok := rt.(ArchLoader); ok {
+		return slices.Contains(a.Architectures(), d.GetArchitecture())
+	}
+	return true
+}
+
+// Matches the format and a model kind the runtime serves. Standalone components cannot be served.
 func Accepts(rt Runtime, formatID string, kind v1.ModelKind) bool {
 	if !slices.Contains(rt.Formats(), formatID) {
 		return false
@@ -507,7 +623,7 @@ func Accepts(rt Runtime, formatID string, kind v1.ModelKind) bool {
 	if kind == v1.ModelKind_MODEL_KIND_UNSPECIFIED {
 		kind = v1.ModelKind_MODEL_KIND_LANGUAGE
 	}
-	return kind == rt.Kind()
+	return slices.Contains(Kinds(rt), kind)
 }
 
 // Checks host requirements.
@@ -566,6 +682,7 @@ func Describe(rt Runtime) *v1.Runtime {
 		Description:  rt.Description(),
 		Formats:      rt.Formats(),
 		Kind:         rt.Kind(),
+		Kinds:        Kinds(rt),
 		Api:          rt.API(),
 		Requirements: rt.Requirements(),
 		Params:       rt.Params(),
@@ -636,11 +753,6 @@ func typed(rt Runtime, overrides map[string]string, assumed bool) (estimate.Para
 		}
 		out[name] = v
 	}
-	if c, ok := rt.(Checker); ok {
-		if err := c.Check(out); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrParam, err)
-		}
-	}
 	return out, nil
 }
 
@@ -664,15 +776,25 @@ type TemplateOverrider interface {
 	TemplateOverride(params map[string]string) (text, file string)
 }
 
+// A runtime whose install says what its speech endpoint takes.
+type InstallSpeech interface {
+	InstallSpeech(in *v1.Install, t *SpeechTraits)
+}
+
+// A runtime whose install names the values some params take.
+type InstallChoices interface {
+	Choices(in *v1.Install) map[string][]string
+}
+
+// A runtime whose server cannot bind port zero and must be given a reserved port.
+type PortNamer interface {
+	NamesPort() bool
+}
+
 const CapabilityTranscription = "transcription"
 
 type AudioServer interface {
 	Audio(params map[string]string, inv *v1.RuntimeInventory) (caps []string, chats bool)
-}
-
-// A runtime that refuses resolved values its params' types and bounds cannot rule out
-type Checker interface {
-	Check(estimate.Params) error
 }
 
 // Marks a string parameter as a comma separated list of files, each written the way the list says

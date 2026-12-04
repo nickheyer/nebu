@@ -44,7 +44,7 @@ var mirror = &Catalog{
 		{Kind: TransportFile, Fields: map[string]string{"path": ""}},
 	},
 	Configured:    true,
-	Description:   "A store another nebu exported, read over HTTP, S3, or a directory",
+	Description:   "Exported nebu store accessed through HTTP, S3 or a local directory",
 	RepoExample:   "org/model",
 	RepoPattern:   `^[\w.-]+/[\w.-]+$`,
 	RevisionLabel: "revision",

@@ -50,15 +50,15 @@
 			{:else if trigger.kind === TriggerKind.REACTION}
 				<Text bind:value={trigger.pattern} label="Emoji" max={8} />
 			{:else if trigger.kind === TriggerKind.COMMAND}
-				<Text bind:value={trigger.command} label="Command" info="The word after the prefix" max={32} />
+				<Text bind:value={trigger.command} label="Command" info="Command name after the prefix" max={32} />
 			{/if}
 		</FieldRow>
 		{#if trigger.kind === TriggerKind.SCHEDULE && !trigger.cron}
 			<Duration bind:value={trigger.everySeconds} base="s" max={2_592_000} label="Every" emptyZero />
 		{/if}
 		<FieldRow wide>
-			<Percent value={(automation.chance || 1) * 100} max={100} label="Chance" info="Share of matches that fire" onchange={(n: number) => (automation.chance = n >= 100 ? 0 : n / 100)} />
-			<Duration bind:value={automation.cooldownMs} base="ms" max={86_400_000} label="Pause between runs" emptyZero />
+			<Percent value={(automation.chance || 1) * 100} max={100} label="Chance" info="Chance of running when a message matches" onchange={(n: number) => (automation.chance = n >= 100 ? 0 : n / 100)} />
+			<Duration bind:value={automation.cooldownMs} base="ms" max={86_400_000} label="Cooldown" emptyZero />
 		</FieldRow>
 	</FormSection>
 	<FormSection title="Do" advanced={generates ? actionAdvanced : undefined}>
@@ -80,8 +80,8 @@
 		{/if}
 		{#if guilds.length}
 			<FieldRow>
-				<Checklist bind:value={automation.guildIds} options={guildOptions(guilds)} label="Servers" info="Every server when none is checked" />
-				<ChannelTree bind:value={automation.channelIds} {guilds} label="Channels" info="Every channel when none is checked" />
+				<Checklist bind:value={automation.guildIds} options={guildOptions(guilds)} label="Servers" info="All servers if none are selected" />
+				<ChannelTree bind:value={automation.channelIds} {guilds} label="Channels" info="All channels if none are selected" />
 			</FieldRow>
 		{/if}
 	</FormSection>

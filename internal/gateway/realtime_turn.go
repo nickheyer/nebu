@@ -14,14 +14,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/pkg/audio"
 	"github.com/nickheyer/nebu/pkg/requestcontrol"
 	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/speech"
 )
 
 // A request the session makes of the gateway as its caller, named so that a search for the session finds every one
@@ -653,117 +651,30 @@ func (a *rtAnswer) think(body io.Reader, voice *rtSpeaker) ([]*rtCall, error) {
 	}
 }
 
-// Speaks an answer as it is written: cleans the words, cuts them into segments, has a few made ahead, and sends each
-// to the client in order with the words it says
+// Speaks an answer as it is written, each segment sent to the client in order with its text.
 type rtSpeaker struct {
-	a       *rtAnswer
-	route   string
-	traits  *runtimes.SpeechTraits
-	cleaner speech.Cleaner
-	split   *speech.Splitter
-	// Segments in the order they will be said, each a place its audio arrives
-	queue chan chan spoke
-	ahead chan struct{}
-	count int
-	// Closed once the first segment went out. Every answer's first segment is made alone: a runtime that batches
-	// finishes a batch together, and the first sentence would wait for the ones after it
-	first chan struct{}
-	// Closed once the segment last asked for has taken its place among those being made, nil before any was
-	taken chan struct{}
-	// When the audio sent so far will have played, were the client playing it as it came
-	playing time.Time
-	once    sync.Once
-	done    chan error
-}
-
-type spoke struct {
-	text    string
-	samples []int16
-	rate    int
-	err     error
+	*teller
+	a     *rtAnswer
+	route string
 }
 
 // The speaker of an answer. Called with the session locked
 func newRTSpeaker(a *rtAnswer, route string, traits *runtimes.SpeechTraits) *rtSpeaker {
 	width := segmentWidth
-	if traits.MaxInput > 0 {
-		width = min(width, traits.MaxInput)
-	}
-	v := &rtSpeaker{a: a, route: route, traits: traits, split: speech.NewSplitter(speech.SplitOptions{Max: width}), queue: make(chan chan spoke, 256), ahead: make(chan struct{}, speechAhead), first: make(chan struct{}), done: make(chan error, 1)}
-	go v.say()
+	v := &rtSpeaker{a: a, route: route}
+	// Audio is sent only a little ahead of playback, so an answer talked over costs a segment or two
+	v.teller = newTeller(a.ctx, a.cancel, voicing{width: width, answer: true, lead: realtimeLead, make: v.synthesize, send: v.send})
 	return v
-}
-
-// More of the model's words
-func (v *rtSpeaker) write(text string) {
-	for _, seg := range v.split.Write(v.cleaner.Write(text)) {
-		v.enqueue(seg)
-	}
 }
 
 // The end of the model's words. said is false when the model broke off, after which nothing more is started
 func (v *rtSpeaker) finish(said bool) error {
-	if said {
-		for _, seg := range append(v.split.Write(v.cleaner.Flush()), v.split.Flush()...) {
-			v.enqueue(seg)
-		}
-	}
-	close(v.queue)
-	return <-v.done
-}
-
-func (v *rtSpeaker) enqueue(text string) {
-	result := make(chan spoke, 1)
-	select {
-	case v.queue <- result:
-	case <-v.a.ctx.Done():
-		return
-	}
-	v.count++
-	index := v.count
-	before, taken := v.taken, make(chan struct{})
-	v.taken = taken
-	go func() {
-		err := v.place(index == 1, before)
-		close(taken)
-		if err != nil {
-			result <- spoke{err: err}
-			return
-		}
-		samples, rate, err := v.synthesize(text, index)
-		result <- spoke{text: text, samples: samples, rate: rate, err: err}
-	}()
-}
-
-// Waits for a segment's place among those being made: once the first has been sent, and once the segment before it
-// has taken its own. Places are taken in the order segments are said in, since one that took a place ahead of the
-// segment before it would hold it until that one was sent, which with no place to be made in it never would be
-func (v *rtSpeaker) place(first bool, before <-chan struct{}) error {
-	ctx := v.a.ctx
-	if !first {
-		select {
-		case <-v.first:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	if before != nil {
-		select {
-		case <-before:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	select {
-	case v.ahead <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	_, err := v.teller.finish(said)
+	return err
 }
 
 // One segment's audio from the route that speaks
-func (v *rtSpeaker) synthesize(text string, index int) ([]int16, int, error) {
+func (v *rtSpeaker) synthesize(ctx context.Context, text string, index int) spoke {
 	s := v.a.s
 	s.mu.Lock()
 	req := map[string]any{"model": v.route, "input": text, "response_format": formatPCM}
@@ -777,67 +688,25 @@ func (v *rtSpeaker) synthesize(text string, index int) ([]int16, int, error) {
 	s.mu.Unlock()
 	body, err := json.Marshal(req)
 	if err != nil {
-		return nil, 0, err
+		return spoke{err: err}
 	}
-	resp, err := s.leg(v.a.ctx, fmt.Sprintf("%d.speak.%d", v.a.turn, index), chat.OpenAISpeech, "application/json", body)
+	resp, err := s.leg(ctx, fmt.Sprintf("%d.speak.%d", v.a.turn, index), chat.OpenAISpeech, "application/json", body)
 	if err != nil {
-		return nil, 0, err
+		return spoke{err: err}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, 0, legFailure(resp)
+		return spoke{err: legFailure(resp)}
 	}
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, 0, err
+		return spoke{err: err}
 	}
 	rate, _ := strconv.Atoi(resp.Header.Get(headerSampleRate))
 	if rate <= 0 {
 		rate = defaultSpeechRate
 	}
-	return audio.Decode16(raw), rate, nil
-}
-
-// Sends segments to the client in order as their audio arrives
-func (v *rtSpeaker) say() {
-	a := v.a
-	var failure error
-	for result := range v.queue {
-		if failure != nil {
-			continue
-		}
-		var seg spoke
-		select {
-		case seg = <-result:
-		case <-a.ctx.Done():
-			seg.err = a.ctx.Err()
-		}
-		if seg.err != nil {
-			failure = seg.err
-			a.cancel()
-			v.once.Do(func() { close(v.first) })
-			continue
-		}
-		// Audio is made many times faster than it plays. It is sent only a little ahead of where the client's playing
-		// of it has got to, so an answer talked over has cost a segment or two and not all of itself, and a client on
-		// a slow link is never sent more than it can take
-		if wait := time.Until(v.playing.Add(-realtimeLead)); !v.playing.IsZero() && wait > 0 {
-			select {
-			case <-time.After(wait):
-			case <-a.ctx.Done():
-				failure = a.ctx.Err()
-				continue
-			}
-		}
-		if now := time.Now(); v.playing.Before(now) {
-			v.playing = now
-		}
-		v.playing = v.playing.Add(audio.Duration(len(seg.samples), seg.rate))
-		v.send(seg)
-		<-v.ahead
-		v.once.Do(func() { close(v.first) })
-	}
-	v.done <- failure
+	return spoke{samples: audio.Decode16(raw), rate: rate}
 }
 
 // Writes one segment's words and audio to the client and notes them on the answer's message

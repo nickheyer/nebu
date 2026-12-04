@@ -84,7 +84,7 @@ func TestLlamaCppVariantsSayWhatTheyRequire(t *testing.T) {
 
 // Every target is compiled unless a build names its own, each a word after one --target
 func TestCMakeRecipesCompileNamedTargets(t *testing.T) {
-	for name, steps := range map[string]func(*Build) []Step{"llamacpp": LlamaCpp{}.Steps, "sdcpp": SDCpp{}.Steps} {
+	for name, steps := range map[string]func(*Build) []Step{"llamacpp": LlamaCpp{}.Steps, "audiocpp": AudioCpp{}.Steps, "sdcpp": SDCpp{}.Steps} {
 		all := steps(&Build{Vars: map[string]string{"build_type": "Release"}, Jobs: 4})
 		if compile := all[len(all)-1]; compile.Name != "compile" || slices.Contains(compile.Command, "--target") {
 			t.Fatalf("%s compiles every target until one is named: %v", name, compile)
@@ -104,5 +104,44 @@ func TestLlamaCppLeavesTheWebPageOut(t *testing.T) {
 	off, on := slices.Index(configure, "-DLLAMA_USE_PREBUILT_UI=OFF"), slices.Index(configure, "-DLLAMA_USE_PREBUILT_UI=ON")
 	if off < 0 || on < off {
 		t.Fatalf("configure %v", configure)
+	}
+}
+
+// audiocpp_server is built from the archive of a ref as the CPU build ran here on 0.9.7: a deployment build that
+// says its version, the server alone unless a build names other targets
+func TestAudioCppSteps(t *testing.T) {
+	r := AudioCpp{}
+	vars := map[string]string{}
+	for _, v := range r.Vars() {
+		vars[v.Name] = v.Default
+	}
+	want := [][]string{
+		{"cmake", "-S", ".", "-B", "build", "-DCMAKE_BUILD_TYPE=Release", "-DAUDIOCPP_DEPLOYMENT_BUILD=ON", "-DAUDIOCPP_VERSION=0.9.7"},
+		{"cmake", "--build", "build", "--config", "Release", "-j", "16", "--target", "audiocpp_server", "audiocpp_cli"},
+	}
+	steps := r.Steps(&Build{Ref: "v0.9.7", Vars: vars, Jobs: 16})
+	for i, step := range steps {
+		if len(steps) != len(want) || !slices.Equal(step.Command, want[i]) || step.Dir != "" {
+			t.Fatalf("step %s of %d runs %v, want %v", step.Name, len(steps), step.Command, want[i])
+		}
+	}
+	// A backend is one flag of the build, and CUDA names the devices it is for
+	backends := map[string]string{}
+	for _, v := range r.Variants() {
+		if v.ID != "cpu" && v.Requires == "" {
+			t.Fatalf("variant %s needs a requires phrase", v.ID)
+		}
+		backends[v.ID] = v.Vars(nvidiaLinux())["backend"]
+	}
+	if cuda := r.Variants()[0]; !cuda.Applies(nvidiaLinux()) || cuda.Vars(nvidiaLinux())["archs"] != "-DCMAKE_CUDA_ARCHITECTURES=86" || len(backends) != 5 ||
+		backends["cuda"] != "-DENGINE_ENABLE_CUDA=ON" || backends["rocm"] != "-DENGINE_ENABLE_HIP=ON" || backends["vulkan"] != "-DENGINE_ENABLE_VULKAN=ON" || backends["metal"] != "-DENGINE_ENABLE_METAL=ON" || backends["cpu"] != "" {
+		t.Fatalf("variants set %v", backends)
+	}
+	src := r.Source()
+	if !src.Fetched() || src.String() != "github.com/0xShug0/audio.cpp" || src.Archive("v0.9.7") != "https://github.com/0xShug0/audio.cpp/archive/v0.9.7.tar.gz" {
+		t.Fatalf("source %+v", src)
+	}
+	if r.Binary() != "audiocpp_server" || r.RuntimeID() != "audiocpp" || r.Outputs()[0] != "build/bin/audiocpp_server" || !slices.ContainsFunc(All(), func(x Recipe) bool { return x.ID() == r.ID() }) {
+		t.Fatalf("recipe %s builds %s from %v", r.ID(), r.Binary(), r.Outputs())
 	}
 }

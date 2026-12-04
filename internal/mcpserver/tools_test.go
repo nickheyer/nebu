@@ -274,7 +274,7 @@ func TestRuntimeTools(t *testing.T) {
 	}
 	call(t, cs, "list_params", map[string]any{"runtime_id": "llamacpp", "search": "no such thing"}, "goes in args")
 	call(t, cs, "get_runtime", map[string]any{"id": "nope"}, "unknown runtime")
-	call(t, cs, "install_runtime", map[string]any{"runtime_id": fake.RuntimeID, "method": "adopt", "settings": map[string]string{"speed": "fast"}}, `takes no setting "speed"`)
+	call(t, cs, "install_runtime", map[string]any{"runtime_id": fake.RuntimeID, "method": "adopt", "settings": map[string]string{"speed": "fast"}}, `does not support setting "speed"`)
 }
 
 // A slot is created with its settings, changed one setting at a time, served in, read by its log, and deleted only by force while it serves

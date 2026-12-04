@@ -48,9 +48,9 @@
 	const missing = $derived.by(() => {
 		if (id.trim() === '') return 'Name the pool';
 		if (spec.model.trim() === '') return 'Name the model its endpoints serve';
-		if (portNumbers.length === 0) return 'Give it at least one port';
+		if (portNumbers.length === 0) return 'Add at least one port';
 		if (!portNumbers.every((n) => Number.isInteger(n) && n >= 1 && n <= 65535)) return 'A port is a whole number from 1 to 65535';
-		if (spec.staticEndpoints.some((e) => e.address.trim() === '')) return 'Give every static endpoint an address';
+		if (spec.staticEndpoints.some((e) => e.address.trim() === '')) return 'Enter an address for every static endpoint';
 		return '';
 	});
 
@@ -74,7 +74,7 @@
 		try {
 			spec.targetPorts = portNumbers;
 			await rpc.gateway.putPool({ id: id.trim(), spec });
-			toast.success(`Saved ${id.trim()}`);
+			toast.success(editing ? `Saved ${id.trim()}` : `Created ${id.trim()}`);
 			onclose();
 		} catch (err) {
 			error = reason(err);
@@ -99,15 +99,15 @@
 	<FormSection>
 		<FieldRow>
 			<Text bind:value={id} label="Name" required readonly={editing} max={64} />
-			<Text bind:value={spec.model} label="Model" info="The name the endpoints know the model by, sent to them as it is" required max={128} />
+			<Text bind:value={spec.model} label="Model" info="Model name sent to the endpoints without changes" required max={128} />
 		</FieldRow>
 		<FieldRow>
-			<Select value={spec.runtimeId || undefined} options={runtimes} label="Runtime" info="The server the endpoints run, which says how their metrics are read" clearable unset="not stated" onchange={(v) => (spec.runtimeId = v ?? '')} />
+			<Select value={spec.runtimeId || undefined} options={runtimes} label="Runtime" info="Runtime used by the endpoints. Determines how metrics are read." clearable unset="not stated" onchange={(v) => (spec.runtimeId = v ?? '')} />
 			<Select value={spec.schedulerConfig || undefined} options={configs} label="Scheduler" clearable unset="the gateway's own" onchange={(v) => (spec.schedulerConfig = v ?? '')} />
 		</FieldRow>
 		<FieldRow>
-			<Chips bind:value={ports} label="Ports" info="Ports of an endpoint the pool sends to" numeric max={8} />
-			<NumberField bind:value={spec.concurrency} min={0} label="Concurrency" info="Requests one endpoint runs at once when it reports no capacity" emptyZero unset="what each endpoint reports" />
+			<Chips bind:value={ports} label="Ports" info="Endpoint ports used for requests" numeric max={8} />
+			<NumberField bind:value={spec.concurrency} min={0} label="Concurrency" info="Concurrent request limit per endpoint when the endpoint does not report its capacity" emptyZero unset="Reported endpoint capacity" />
 		</FieldRow>
 		<FieldRow>
 			<Segmented bind:value={spec.appProtocol} options={protocolOptions} label="Protocol" />
@@ -117,16 +117,16 @@
 			<Switch bind:checked={spec.export} label="Export" info="Offers the pool to every mesh member" />
 			<Switch bind:checked={spec.tokensInOut} label="Send token ids" info="The gateway turns prompts into token ids before sending them" />
 		</FieldRow>
-		<KeyValues bind:value={spec.selector} label="Selector" info="Labels an endpoint must carry to join" keyLabel="Label" addLabel="Label" />
-		<Text bind:value={spec.accelerator} label="Accelerator" info="What every endpoint runs on, in words, as the models listing shows it" unset="not stated" max={64} />
+		<KeyValues bind:value={spec.selector} label="Selector" info="Required labels for endpoints to join this pool" keyLabel="Label" addLabel="Label" />
+		<Text bind:value={spec.accelerator} label="Accelerator" info="Endpoint hardware description shown in the model list" unset="not stated" max={64} />
 		{#snippet advanced()}
 			{#if spec.inventory}
 				<FieldRow>
-					<Slider bind:value={() => spec.inventory?.contextLength || undefined, (n) => (spec.inventory!.contextLength = n ?? 0)} min={256} max={1_048_576} step={256} curve="geometric" unit="tokens" label="Context length" info="Tokens one request holds, prompt and output together, as the models listing states it" resting="not listed" optional />
+					<Slider bind:value={() => spec.inventory?.contextLength || undefined, (n) => (spec.inventory!.contextLength = n ?? 0)} min={256} max={1_048_576} step={256} curve="geometric" unit="tokens" label="Context length" info="Maximum prompt and output tokens per request, shown in the model list" resting="not listed" optional />
 					<Text bind:value={spec.inventory.quantization} label="Quantization" max={32} />
 				</FieldRow>
 				<FieldRow>
-					<Text bind:value={spec.inventory.accelerator} label="Launch accelerator" info="The devices one launch runs on, when they differ from the pool's" max={64} />
+					<Text bind:value={spec.inventory.accelerator} label="Launch accelerator" info="Devices used by a launch when they differ from the pool hardware" max={64} />
 					<Segmented bind:value={() => spec.inventory?.throughputClass || undefined, (v) => (spec.inventory!.throughputClass = v ?? '')} options={[{ value: 'device', label: 'Device' }, { value: 'offload', label: 'Offload' }, { value: 'host', label: 'Host' }]} label="Throughput class" info="Whether the model runs on device, offloaded or on the host" clearable />
 				</FieldRow>
 				<MultiSelect bind:value={spec.inventory.modalities} options={modalities} label="Modalities" />
@@ -134,11 +134,11 @@
 			{#if spec.metrics}
 				<FieldRow>
 					<Text bind:value={spec.metrics.metricsPath} label="Metrics path" mono />
-					<NumberField bind:value={spec.metrics.metricsPort} min={0} max={65535} label="Metrics port" info="Port for the metrics path when apart from the endpoint port" emptyZero fallback={portNumbers[0]} />
+					<NumberField bind:value={spec.metrics.metricsPort} min={0} max={65535} label="Metrics port" info="Metrics port, if different from the request port" emptyZero fallback={portNumbers[0]} />
 				</FieldRow>
 				<FieldRow>
 					<Text bind:value={spec.metrics.healthPath} label="Health path" mono />
-					<Text bind:value={spec.metrics.slotsPath} label="Slots path" info="JSON slot listing KV use is summed from when there is no KV gauge" mono />
+					<Text bind:value={spec.metrics.slotsPath} label="Slots path" info="JSON slot list used to calculate total KV usage when no KV gauge is available" mono />
 				</FieldRow>
 				<FieldRow>
 					<Text bind:value={spec.metrics.queuedRequests} label="Queued requests gauge" mono />
@@ -154,38 +154,38 @@
 				</FieldRow>
 				<FieldRow>
 					<Text bind:value={spec.metrics.cacheConfigInfo} label="Cache config gauge" info="Info gauge carrying block size and block count" mono />
-					<Text bind:value={spec.metrics.replicaLabel} label="Replica label" info="Label naming the scheduler replica, series sharing a value counted once" mono />
+					<Text bind:value={spec.metrics.replicaLabel} label="Replica label" info="Scheduler replica label. Metric series with the same value are counted once." mono />
 				</FieldRow>
 				<FieldRow>
-					<Text bind:value={spec.metrics.blockSizeLabel} label="Block size label" info="Label on the cache config gauge holding block size" mono />
-					<Text bind:value={spec.metrics.numBlocksLabel} label="Block count label" info="Label on the cache config gauge holding total blocks" mono />
+					<Text bind:value={spec.metrics.blockSizeLabel} label="Block size label" info="Block size label on the cache config gauge" mono />
+					<Text bind:value={spec.metrics.numBlocksLabel} label="Block count label" info="Total block count label on the cache config gauge" mono />
 				</FieldRow>
 				<FieldRow>
-					<Text bind:value={spec.metrics.blockSize} label="Block size gauge" info="Gauge holding block size when there is no cache config gauge" mono />
+					<Text bind:value={spec.metrics.blockSize} label="Block size gauge" info="Block size gauge used when no cache config gauge is available" mono />
 					<KeyValues bind:value={spec.metrics.blockSizeMatch} label="Block size labels" keyLabel="Label" addLabel="Label" />
 				</FieldRow>
 				<FieldRow>
-					<Text bind:value={spec.metrics.numBlocks} label="Block count gauge" info="Gauge holding total blocks when there is no cache config gauge" mono />
+					<Text bind:value={spec.metrics.numBlocks} label="Block count gauge" info="Total block count gauge used when no cache config gauge is available" mono />
 					<KeyValues bind:value={spec.metrics.numBlocksMatch} label="Block count labels" keyLabel="Label" addLabel="Label" />
 				</FieldRow>
 				<FieldRow>
 					<Text bind:value={spec.metrics.loraInfo} label="LoRA info gauge" mono />
-					<Text bind:value={spec.metrics.maxLoraLabel} label="Max LoRA label" info="Label on the LoRA info gauge holding adapters per batch" mono />
+					<Text bind:value={spec.metrics.maxLoraLabel} label="Max LoRA label" info="Adapters per batch label on the LoRA info gauge" mono />
 				</FieldRow>
 				<FieldRow>
-					<Text bind:value={spec.metrics.runningAdaptersLabel} label="Running adapters label" info="Label on the LoRA info gauge listing running adapters" mono />
-					<Text bind:value={spec.metrics.waitingAdaptersLabel} label="Waiting adapters label" info="Label on the LoRA info gauge listing waiting adapters" mono />
+					<Text bind:value={spec.metrics.runningAdaptersLabel} label="Running adapters label" info="Running adapters label on the LoRA info gauge" mono />
+					<Text bind:value={spec.metrics.waitingAdaptersLabel} label="Waiting adapters label" info="Waiting adapters label on the LoRA info gauge" mono />
 				</FieldRow>
 				<FieldRow>
 					<Text bind:value={spec.metrics.adaptersPath} label="Adapters path" info="JSON listing of loaded adapters when there is no LoRA info gauge" mono />
 					<Segmented bind:value={() => spec.metrics?.adaptersFormat || undefined, (v) => (spec.metrics!.adaptersFormat = v ?? '')} options={[{ value: 'llamacpp', label: 'llama.cpp' }, { value: 'openai', label: 'OpenAI' }]} label="Adapters format" clearable />
 				</FieldRow>
 				<FieldRow>
-					<Text bind:value={spec.metrics.maxLoraPath} label="Max LoRA path" info="JSON document holding adapters per batch" mono />
+					<Text bind:value={spec.metrics.maxLoraPath} label="Max LoRA path" info="JSON document containing the adapters per batch limit" mono />
 					<Text bind:value={spec.metrics.maxLoraField} label="Max LoRA field" mono />
 				</FieldRow>
-				<Text bind:value={spec.metrics.workCounter} label="Work counter" info="Counter that only grows as requests are served" mono />
-				<Switch bind:checked={spec.metrics.staticCache} label="Static cache" info="Every running request holds a full length cache" />
+				<Text bind:value={spec.metrics.workCounter} label="Work counter" info="Cumulative count of requests served" mono />
+				<Switch bind:checked={spec.metrics.staticCache} label="Static cache" info="Allocate a full context cache for each running request" />
 			{/if}
 		{/snippet}
 	</FormSection>
@@ -195,7 +195,7 @@
 				{#each spec.staticEndpoints as ep, i (i)}
 					<div class="endpoint">
 						<span class="address"><Text bind:value={ep.address} label={i === 0 ? 'Address' : undefined} info={i === 0 ? 'host:port' : undefined} mono required /></span>
-						<span class="role"><Text bind:value={ep.role} label={i === 0 ? 'Role' : undefined} info={i === 0 ? 'The endpoint part, such as prefill or decode' : undefined} max={32} /></span>
+						<span class="role"><Text bind:value={ep.role} label={i === 0 ? 'Role' : undefined} info={i === 0 ? 'Endpoint role, such as prefill or decode' : undefined} max={32} /></span>
 						<span class="small"><NumberField bind:value={ep.rank} min={0} label={i === 0 ? 'Rank' : undefined} info={i === 0 ? 'Order among endpoints sharing a role' : undefined} /></span>
 						<span class="small"><NumberField bind:value={ep.kvCapacity} min={0} label={i === 0 ? 'Cache tokens' : undefined} info={i === 0 ? 'Across the whole server' : undefined} emptyZero /></span>
 						<span class="trail"><NeoButton text aria-label="Remove endpoint" title="Remove endpoint" onclick={() => (spec.staticEndpoints = spec.staticEndpoints.filter((_, j) => j !== i))}>{#snippet icon()}<XIcon size={18} />{/snippet}</NeoButton></span>

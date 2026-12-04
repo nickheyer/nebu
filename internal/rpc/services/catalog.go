@@ -372,6 +372,9 @@ func (s *SourceService) wanted(in *v1.SearchRequest) (wanted, error) {
 	}
 	var served []string
 	var serves []v1.ModelKind
+	// The task and tags the runtimes asked for file their models under, none once one of them names none
+	task, catalogued := "", true
+	var tagged []string
 	for _, id := range ids {
 		rt, err := s.runtimes.Get(id)
 		if err != nil {
@@ -383,9 +386,22 @@ func (s *SourceService) wanted(in *v1.SearchRequest) (wanted, error) {
 				served = append(served, f)
 			}
 		}
-		if !slices.Contains(serves, rt.Kind()) {
-			serves = append(serves, rt.Kind())
+		for _, kind := range runtimes.Kinds(rt) {
+			if !slices.Contains(serves, kind) {
+				serves = append(serves, kind)
+			}
 		}
+		c, ok := rt.(runtimes.Catalogued)
+		if !ok {
+			catalogued = false
+			continue
+		}
+		named, tags := c.Catalog()
+		catalogued = catalogued && (task == "" || task == named)
+		task, tagged = named, append(tagged, tags...)
+	}
+	if catalogued && sources.FilterOne(in, sources.FacetTask) == "" {
+		in.Filters[sources.FacetTask], in.Filters[sources.FacetTagged] = task, strings.Join(tagged, ",")
 	}
 	if len(w.formats) == 0 {
 		w.formats = served
@@ -416,7 +432,7 @@ func (w wanted) admits(h *v1.SearchHit) bool {
 	if len(w.formats) > 0 && !holdsAny(h.GetFormats(), w.formats) {
 		return false
 	}
-	if len(w.kinds) > 0 && !slices.Contains(w.kinds, h.GetKind()) {
+	if len(w.kinds) > 0 && !slices.ContainsFunc(sources.HitKinds(h), func(kind v1.ModelKind) bool { return slices.Contains(w.kinds, kind) }) {
 		return false
 	}
 	return true
@@ -488,9 +504,13 @@ func (s *SourceService) Search(ctx context.Context, req *connect.Request[v1.Sear
 
 // Labels a hit with model kind, formats, and compatible runtimes.
 func (s *SourceService) stamp(h *v1.SearchHit) {
-	h.Kind = sources.Kind(h)
+	kinds := sources.HitKinds(h)
+	h.Kind, h.Kinds = kinds[0], nil
+	if len(kinds) > 1 {
+		h.Kinds = kinds
+	}
 	h.Formats = sources.Formats(h, s.formatIDs(), h.GetKind())
-	h.Runtimes = s.runtimes.MaskOf(h.GetFormats(), h.GetKind())
+	h.Runtimes = s.runtimes.MaskOf(h.GetFormats(), kinds...)
 }
 
 func holdsAny(have, want []string) bool {

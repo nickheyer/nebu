@@ -217,7 +217,7 @@ func TestTokensRefusals(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 	_, err = c.Completions(context.Background(), []byte(`{"prompt":"p"}`), false, tokensCall)
-	if err == nil || !strings.Contains(err.Error(), "lacks the token ids") {
+	if err == nil || !strings.Contains(err.Error(), "is missing token IDs") {
 		t.Fatalf("err %v", err)
 	}
 }

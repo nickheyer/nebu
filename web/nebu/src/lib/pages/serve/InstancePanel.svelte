@@ -2,10 +2,12 @@
 	import { reason, rpc } from '#lib/api/transport.js';
 	import { bytes, enumLabel, num, uptime, when } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
+	import { RouteState } from '#lib/proto/nebu/v1/gateway_pb.js';
 	import { InstanceStateSchema, ToolSupportSchema, type Instance, type LoadedAdapter } from '#lib/proto/nebu/v1/instance_pb.js';
 	import type { Runtime } from '#lib/proto/nebu/v1/runtime_pb.js';
+	import type { SpeechRoute, TranscriptionRoute } from '#lib/proto/nebu/v1/voice_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
-	import { followTask } from '#lib/state/tasks.svelte.js';
+
 	import Bar from '#lib/ui/Bar.svelte';
 	import Conditions from '#lib/ui/Conditions.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -29,6 +31,7 @@
 	import { deviceLabel } from '#lib/ui/memory.js';
 	import { instanceLamp, instanceShape } from '#lib/ui/status.js';
 	import { installLabel, modelPhrase, startable, terminal } from '#lib/pages/serve/serve.js';
+	import ListenBox from '#lib/pages/serve/ListenBox.svelte';
 	import SpeakBox from '#lib/pages/serve/SpeakBox.svelte';
 
 	let { instance, tab, ontab, onclose }: { instance: Instance; tab: string; ontab: (id: string) => void; onclose: () => void } = $props();
@@ -38,13 +41,35 @@
 	const done = $derived(terminal(inst.state));
 	const install = $derived(live.installs.get(inst.installId));
 	const inv = $derived(inst.inventory);
-	// The name a speech model is asked by, its own route or its slot's, once it is serving
-	const speaks = $derived.by(() => {
-		if (done || !inst.readyAt || !inv?.modalities.includes('speech')) return '';
+	// The name the model is asked by, its own route or its slot's, once that route is ready
+	const routeName = $derived.by(() => {
+		if (done || !inst.readyAt) return '';
 		for (const r of live.routes.values()) {
+			if (r.status?.state !== RouteState.READY) continue;
 			if ((r.ownerKind === 'instance' && r.ownerId === inst.id) || (r.ownerKind === 'slot' && inst.slotId !== '' && r.ownerId === inst.slotId)) return r.name;
 		}
 		return '';
+	});
+	// How the route speaks and how it transcribes, either absent for a route that does not
+	let speaks = $state.raw<SpeechRoute>();
+	let hears = $state.raw<TranscriptionRoute>();
+
+	$effect(() => {
+		const name = routeName;
+		speaks = hears = undefined;
+		if (!name) return;
+		let stale = false;
+		rpc.voices
+			.listSpeechRoutes({})
+			.then((res) => {
+				if (stale) return;
+				speaks = res.speech.find((r) => r.name === name);
+				hears = res.transcribers.find((t) => t.name === name);
+			})
+			.catch(() => undefined);
+		return () => {
+			stale = true;
+		};
 	});
 
 	// Errors lead when any, then adapters for a running launch that switches them, processes and the formation
@@ -132,7 +157,7 @@
 		try {
 			adapters = (await rpc.instances.listAdapters({ id: target })).adapters;
 		} catch (err) {
-			toast.error('Adapters failed to list', reason(err));
+			toast.error('Could not load adapters', reason(err));
 		}
 	}
 
@@ -177,8 +202,8 @@
 	async function start() {
 		starting = true;
 		try {
-			const res = await rpc.instances.startInstance({ id: inst.id });
-			followTask(res.task, `Start ${inst.name}`);
+			await rpc.instances.startInstance({ id: inst.id });
+			toast.success(`Starting ${inst.name}`);
 		} catch (err) {
 			toast.error('Start failed', reason(err));
 		} finally {
@@ -210,7 +235,12 @@
 			<KeyRows {rows} />
 			{#if speaks}
 				<Section title="Speech" level={3}>
-					<SpeakBox model={speaks} />
+					<SpeakBox route={speaks} />
+				</Section>
+			{/if}
+			{#if hears}
+				<Section title="Transcription" level={3}>
+					<ListenBox route={hears} />
 				</Section>
 			{/if}
 			{#if poolBars.length}
@@ -257,7 +287,7 @@
 						{/each}
 					</List>
 				{/if}
-				<FormSection title="Load adapter" info="A LoRA, picked per request by its name">
+				<FormSection title="Load adapter" info="LoRA adapter selected by name in each request">
 					<FieldRow>
 						<Text bind:value={adapterName} label="Name" max={64} required />
 						<Path bind:value={adapterPath} label="File" />

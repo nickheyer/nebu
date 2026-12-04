@@ -225,7 +225,10 @@ func (d *Doctor) run(ctx context.Context, h *tasks.Handle) error {
 	}
 	wg.Wait()
 	for i, cfg := range cfgs {
-		if errs[i] != nil {
+		// A provider nobody has added a credential for yet is enabled: its models are listed to each caller under their own
+		if errors.Is(errs[i], sources.ErrNoCredential) {
+			add("source."+cfg.GetId(), ok, "enabled", "")
+		} else if errs[i] != nil {
 			add("source."+cfg.GetId(), fail, errs[i].Error(), "check network, endpoint, and token")
 		} else {
 			add("source."+cfg.GetId(), ok, "reachable", "")

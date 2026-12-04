@@ -1,8 +1,10 @@
-import { audioFormat, listModels, speak, type ModelEntry } from '#lib/api/gateway.js';
-import { isCancel, reason, rpc } from '#lib/api/transport.js';
+import { audioFormat, type ModelEntry } from '#lib/api/gateway.js';
+import { SpeechStream } from '#lib/api/speech.js';
+import { reason, rpc } from '#lib/api/transport.js';
 import { decode, PcmPlayer, setVolume, volume, wavOf } from '#lib/audio/pcm.js';
+import { speaksIn } from '#lib/pages/voices/voices.js';
 import type { ChatTurn } from '#lib/proto/nebu/v1/chat_pb.js';
-import type { SpeechRoute, Voice as KeptVoice } from '#lib/proto/nebu/v1/voice_pb.js';
+import type { SpeechRoute, TranscriptionRoute, Voice as KeptVoice } from '#lib/proto/nebu/v1/voice_pb.js';
 import { toast } from '#lib/shell/notify.svelte.js';
 
 export const browserVoice = 'browser';
@@ -26,10 +28,6 @@ function write(key: string, value: unknown): void {
 	} catch {
 		return;
 	}
-}
-
-export function speaks(m: ModelEntry): boolean {
-	return m.ready && m.capabilities.includes('speech');
 }
 
 export function transcribes(m: ModelEntry): boolean {
@@ -105,18 +103,18 @@ function sentences(words: string): string[] {
 	return out.map((s) => s.trim()).filter(Boolean);
 }
 
-// The sentences of a text still being written that are whole, each ending where the next one has begun. A sentence
-// too short to say alone waits for the one after it
-function whole(words: string): string[] {
-	const out: string[] = [];
-	let cur = '';
-	for (const m of words.matchAll(/[^.!?。！？\n]+(?:[.!?。！？]+["')\]”’]*(?=\s)|[。！？]+|\n)/g)) {
-		cur += (cur ? ' ' : '') + m[0].trim();
-		if (cur.length < 12) continue;
-		out.push(cur);
-		cur = '';
+// Words that end in a period without ending a sentence, as the text just before one reads
+const abbreviation = /(?:^|[\s("'])(?:mr|mrs|ms|dr|prof|sr|jr|st|mt|vs|etc|no|fig|e\.g|i\.e|[a-z])\.$/i;
+
+// How much of a text still being written is settled: up to the end of its last sentence that something follows.
+// Only the browser voice is fed this way, since the gateway cuts text for a speech route
+function settled(words: string): number {
+	let end = 0;
+	for (const m of words.matchAll(/[.!?]+["')\]”’]*(?=\s)|[。！？]+|\n/g)) {
+		if (m[0] === '.' && abbreviation.test(words.slice(Math.max(0, m.index - 6), m.index + 1))) continue;
+		end = m.index + m[0].length;
 	}
-	return out;
+	return end;
 }
 
 export class Recorder {
@@ -166,47 +164,47 @@ export class Recorder {
 	}
 }
 
-// The names a route with no voices of its own to list is asked for, OpenAI's, the first when none is typed
-export const defaultVoice = 'alloy';
-
-// How many sentences of an answer being written are spoken ahead of the one playing
-const ahead = 2;
+// What is playing while the answer being read has no turn yet
+export const writing = 'writing';
 
 class Voice {
 	source = $state(read('source', ''));
-	voice = $state(read('voice', ''));
+	// The voice picked for each speech route, by route name
+	picks = $state<Record<string, string>>(read('voices', {}));
 	browser = $state(read('browser', ''));
 	auto = $state(read('auto', false));
 	// How loud speech is played, from nothing to one
 	volume = $state(volume());
-	// The route that writes out what is said in a call, the gateway's own pick when empty
+	// The route that transcribes a call, the gateway default when empty
 	listen = $state(read('listen', ''));
-	routes = $state<string[]>();
-	// The routes that speak with what each takes, the ones that transcribe, the voices kept, and what a request naming
-	// none is served by
+	// The routes that speak, the ones that transcribe, the voices kept, and what a request naming none is served by
 	speech = $state.raw<SpeechRoute[]>([]);
-	transcription = $state.raw<string[]>([]);
+	transcribers = $state.raw<TranscriptionRoute[]>([]);
 	kept = $state.raw<KeptVoice[]>([]);
 	defaults = $state.raw({ speech: '', transcription: '', voice: '' });
+	// Whether the routes and voices were ever listed
+	loaded = $state(false);
 	voices = $state.raw<SpeechSynthesisVoice[]>([]);
 	playing = $state('');
 	#run = 0;
-	#abort: AbortController | undefined;
+	#loading: Promise<void> | undefined;
+	// The stream and player of the reading under way
+	#stream: SpeechStream | undefined;
 	#player: PcmPlayer | undefined;
-	// An answer being read as it is written: whether one is, how many of its sentences were taken, whether the person
-	// stopped its reading, whether the last one's final words are still sounding, and the clips asked for in order
+	// An answer being read as it is written: whether one is, how much was sent, and whether it was stopped
 	#following = false;
-	#taken = 0;
+	#sent = 0;
 	#dropped = false;
+	// Answers sent whole whose audio has not all arrived, and whether one was read as it was written
+	#owed = 0;
 	#draining = false;
-	#line: Promise<void> = Promise.resolve();
-	#slots = 0;
-	#waiting: (() => void)[] = [];
+	// The last thing the browser's own voice was asked to say
+	#tail: SpeechSynthesisUtterance | undefined;
 
 	constructor() {
 		$effect.root(() => {
 			$effect(() => write('source', this.source));
-			$effect(() => write('voice', this.voice));
+			$effect(() => write('voices', this.picks));
 			$effect(() => write('browser', this.browser));
 			$effect(() => write('auto', this.auto));
 			$effect(() => setVolume(this.volume));
@@ -219,8 +217,13 @@ class Voice {
 		}
 	}
 
+	// The names of the routes that speak
+	get routes(): string[] {
+		return this.speech.map((r) => r.name);
+	}
+
 	get chosen(): string {
-		return this.source || this.defaults.speech || this.routes?.[0] || browserVoice;
+		return this.source || this.defaults.speech || this.routes[0] || browserVoice;
 	}
 
 	get can(): boolean {
@@ -232,35 +235,46 @@ class Voice {
 		return this.speech.find((r) => r.name === this.chosen);
 	}
 
-	// Whether the route speaks in whatever name it is given, as a provider's does, having no voices to list
-	get named(): boolean {
-		const r = this.route;
-		return this.chosen !== browserVoice && !r?.family?.id && !r?.presets.length;
+	// The voice picked for the chosen route
+	get voice(): string {
+		return this.picks[this.chosen] ?? '';
+	}
+
+	set voice(name: string) {
+		const next = { ...this.picks };
+		if (name) next[this.chosen] = name;
+		else delete next[this.chosen];
+		this.picks = next;
 	}
 
 	// The voice a request to the chosen route names: the one picked while the route can speak it, else none, which
-	// the gateway answers in its default voice or the one it holds for this account
+	// the gateway answers in its default voice, the route's own first, or the one it holds for this account
 	get spoken(): string {
 		const picked = this.voice.trim();
-		if (this.named) return picked || defaultVoice;
-		if (!picked) return '';
 		const route = this.route;
-		if (route?.presets.includes(picked)) return picked;
+		if (!picked || !route) return '';
+		if (route.voices.some((v) => v.name === picked)) return picked;
 		const held = this.kept.find((v) => v.name === picked);
-		return held && !held.error && (!held.model || held.model === this.chosen) ? picked : '';
+		return held && !held.error && speaksIn(route, held) ? picked : '';
 	}
 
 	// Lists what speaks, what transcribes and the voices kept, quietly: the page works without them
-	async load(): Promise<void> {
-		try {
-			const [routes, voices] = await Promise.all([rpc.voices.listSpeechRoutes({}), rpc.voices.listVoices({})]);
-			this.speech = routes.speech;
-			this.transcription = routes.transcription;
-			this.defaults = { speech: routes.defaultSpeech, transcription: routes.defaultTranscription, voice: routes.defaultVoice };
-			this.kept = voices.voices;
-		} catch {
-			return;
-		}
+	load(): Promise<void> {
+		this.#loading ??= (async () => {
+			try {
+				const [routes, voices] = await Promise.all([rpc.voices.listSpeechRoutes({}), rpc.voices.listVoices({})]);
+				this.speech = routes.speech;
+				this.transcribers = routes.transcribers;
+				this.defaults = { speech: routes.defaultSpeech, transcription: routes.defaultTranscription, voice: routes.defaultVoice };
+				this.kept = voices.voices;
+				this.loaded = true;
+			} catch {
+				return;
+			} finally {
+				this.#loading = undefined;
+			}
+		})();
+		return this.#loading;
 	}
 
 	toggle(turn: ChatTurn): void {
@@ -268,181 +282,159 @@ class Voice {
 		else void this.read(turn);
 	}
 
+	// Reads a finished answer aloud from its start
 	async read(turn: ChatTurn): Promise<void> {
 		this.stop();
 		const run = this.#run;
-		try {
-			await this.#read(turn, run);
-		} catch (err) {
-			if (run !== this.#run || isCancel(err)) return;
-			this.stop();
-			toast.error('Reading aloud failed', reason(err));
-		}
+		if (!this.loaded) await this.load();
+		if (run !== this.#run || !speakable(turn.text)) return;
+		this.playing = turn.id;
+		if (this.chosen === browserVoice) return this.#say(sentences(speakable(turn.text)), run, true);
+		this.#speaker().write(turn.text);
+		this.#flush();
 	}
 
 	stop(): void {
 		this.#run++;
-		this.#abort?.abort();
-		this.#abort = undefined;
+		this.#stream?.close();
+		this.#stream = undefined;
 		this.#player?.stop();
 		this.#player = undefined;
 		// Stopped part way through an answer still being written, the rest of that answer stays unread
 		if (this.#following) this.#dropped = true;
 		this.#following = false;
 		this.#draining = false;
-		this.#taken = 0;
-		this.#line = Promise.resolve();
-		this.#slots = 0;
-		this.#waiting.splice(0).forEach((go) => go());
+		this.#sent = 0;
+		this.#owed = 0;
+		this.#tail = undefined;
 		if (typeof speechSynthesis !== 'undefined') speechSynthesis.cancel();
 		this.playing = '';
 	}
 
-	async #read(turn: ChatTurn, run: number): Promise<void> {
-		const words = speakable(turn.text);
-		if (!words) return;
-		this.playing = turn.id;
-		if (!this.source && this.routes === undefined) this.routes = (await listModels()).filter(speaks).map((m) => m.id);
-		if (run !== this.#run) return;
-		const route = this.chosen;
-		if (route === browserVoice) return this.#say(sentences(words), run, true);
-		// One request for the whole answer: the gateway speaks it a few sentences at a time and each plays as it lands
-		const abort = new AbortController();
-		this.#abort = abort;
-		const player = new PcmPlayer();
-		this.#player = player;
-		for await (const { samples, rate } of speak({ model: route, input: words, voice: this.spoken }, abort.signal)) {
-			if (run !== this.#run) return;
-			player.push(samples, rate);
-		}
-		player.end();
-		await player.done;
-		if (run === this.#run) this.stop();
-	}
-
-	// A new answer is starting: whatever was said of the last one's reading being stopped no longer holds
+	// A new answer is starting, so an earlier stop no longer holds
 	begin(): void {
 		this.#dropped = false;
-		if (!this.#following) this.#taken = 0;
+		this.end();
 	}
 
-	// Reads an answer aloud while it is being written. Called with the answer so far each time it grows, and with
-	// the turn it became once it is whole. Each sentence is spoken as soon as the next one has begun
+	// The answer being followed will grow no further: what was sent is spoken to its end
+	end(): void {
+		if (!this.#following) return;
+		this.#following = false;
+		this.#sent = 0;
+		if (this.chosen === browserVoice) return this.#say([], this.#run, true);
+		this.#draining = true;
+		this.#flush();
+	}
+
+	// Reads an answer aloud while it is written. Called with the answer so far each time it grows, and with its turn
+	// once it is whole
 	follow(text: string, turn?: ChatTurn): void {
 		if (this.#dropped) {
 			if (turn) this.#dropped = false;
 			return;
 		}
-		// An answer that came whole is read as any turn is, in one request
-		if (turn && !this.#following) {
-			if (this.#draining) this.#line = this.#line.then(() => this.read(turn));
-			else void this.read(turn);
+		if (!this.loaded) {
+			// Asked before the routes were listed, the answer is taken up from its start the next time it grows
+			void this.load().then(() => {
+				if (turn && this.loaded) this.follow(text, turn);
+			});
 			return;
 		}
-		const words = speakable(text);
-		const sofar = whole(words);
+		const browser = this.chosen === browserVoice;
 		if (!this.#following) {
-			if (sofar.length === 0) return;
+			if (!speakable(text)) return;
 			// The answer before this one, when its last words are still sounding, is let finish
-			if (!this.#draining) this.stop();
+			if (!this.#draining || browser) this.stop();
 			this.#following = true;
+			this.#sent = 0;
 			this.playing = writing;
 		}
-		// An answer that starts over, as after a tool ran, is read from its new start
-		if (sofar.length < this.#taken) this.#taken = 0;
-		const fresh = turn ? sentences(words.slice(sofar.slice(0, this.#taken).join(' ').length).replace(/^[\s.!?]+/, '')) : sofar.slice(this.#taken);
-		this.#taken = sofar.length;
 		if (turn) this.playing = turn.id;
-		const run = this.#run;
-		if (this.chosen === browserVoice) {
-			try {
-				this.#say(fresh, run, !!turn);
-			} catch (err) {
-				this.stop();
-				toast.error('Reading aloud failed', reason(err));
-				return;
-			}
-		} else {
-			for (const sentence of fresh) this.#queue(sentence, run);
+		if (browser) {
+			const words = speakable(text);
+			const from = Math.min(this.#sent, words.length);
+			const to = turn ? words.length : from + settled(words.slice(from));
+			this.#sent = to;
+			if (turn) this.#following = false;
+			this.#say(sentences(words.slice(from, to)), this.#run, !!turn);
+			return;
 		}
-		if (!turn) return;
-		this.#following = false;
-		this.#taken = 0;
-		if (this.chosen === browserVoice) return;
-		// The end of the answer is the end of the reading once the last of it has sounded, unless another answer took
-		// up where this one ended
-		this.#draining = true;
-		this.#line = this.#line.then(async () => {
-			if (run !== this.#run) return;
-			await this.#player?.idle();
-			if (run !== this.#run) return;
-			this.#draining = false;
-			if (!this.#following) this.stop();
-		});
+		// An answer that starts over is spoken from its new start
+		const from = Math.min(this.#sent, text.length);
+		this.#sent = text.length;
+		this.#speaker().write(text.slice(from));
+		if (turn) this.end();
 	}
 
-	// Asks for one sentence's audio now, a few at a time, and plays it after the ones asked for before it
-	#queue(sentence: string, run: number): void {
-		const route = this.chosen;
-		const voice = this.spoken;
-		this.#abort ??= new AbortController();
-		const signal = this.#abort.signal;
-		const clip = (async () => {
-			if (this.#slots >= ahead) await new Promise<void>((go) => this.#waiting.push(go));
-			this.#slots++;
-			const chunks: { samples: Float32Array; rate: number }[] = [];
-			try {
-				if (run !== this.#run) return chunks;
-				for await (const chunk of speak({ model: route, input: sentence, voice }, signal)) chunks.push(chunk);
-				return chunks;
-			} finally {
-				this.#slots--;
-				this.#waiting.shift()?.();
+	// The stream the reading under way is spoken by, opened at its first words
+	#speaker(): SpeechStream {
+		if (this.#stream) return this.#stream;
+		const run = this.#run;
+		const player = (this.#player ??= new PcmPlayer());
+		this.#stream = new SpeechStream(
+			{ model: this.chosen, voice: this.spoken, markdown: true },
+			{
+				audio: (samples, rate) => {
+					if (run === this.#run) player.push(samples, rate);
+				},
+				done: () => {
+					if (run !== this.#run) return;
+					this.#owed--;
+					void this.#settle(run);
+				},
+				failed: (why) => {
+					if (run !== this.#run) return;
+					this.stop();
+					toast.error('Reading aloud failed', why);
+				}
 			}
-		})();
-		clip.catch(() => undefined);
-		this.#line = this.#line.then(async () => {
-			if (run !== this.#run) return;
-			try {
-				const chunks = await clip;
-				if (run !== this.#run) return;
-				this.#player ??= new PcmPlayer();
-				for (const c of chunks) this.#player.push(c.samples, c.rate);
-			} catch (err) {
-				if (run !== this.#run || isCancel(err)) return;
-				this.stop();
-				toast.error('Reading aloud failed', reason(err));
-			}
-		});
+		);
+		return this.#stream;
 	}
 
+	#flush(): void {
+		this.#owed++;
+		this.#speaker().flush();
+	}
+
+	// The reading is over once everything sent has arrived and played
+	async #settle(run: number): Promise<void> {
+		if (this.#owed > 0 || this.#following) return;
+		await this.#player?.idle();
+		if (run === this.#run && this.#owed === 0 && !this.#following) this.stop();
+	}
+
+	// Has the browser voice say the sentences after the ones it was given before
 	#say(parts: string[], run: number, last: boolean): void {
-		if (typeof speechSynthesis === 'undefined') throw new Error('this browser has no voices of its own and no speech route is running');
+		if (typeof speechSynthesis === 'undefined') {
+			this.stop();
+			toast.error('Reading aloud failed', 'no browser voices or running speech routes are available');
+			return;
+		}
 		const voice = this.voices.find((v) => v.voiceURI === this.browser);
-		for (const [i, part] of parts.entries()) {
+		for (const part of parts) {
 			const u = new SpeechSynthesisUtterance(part);
 			u.volume = this.volume;
 			if (voice) {
 				u.voice = voice;
 				u.lang = voice.lang;
 			}
-			if (last && i === parts.length - 1) {
-				u.onend = () => {
-					if (run === this.#run) this.stop();
-				};
-			}
 			u.onerror = (e) => {
 				if (run !== this.#run || e.error === 'interrupted' || e.error === 'canceled') return;
 				this.stop();
-				toast.error('Reading aloud failed', `the browser's voice answered ${e.error}`);
+				toast.error('Reading aloud failed', `browser speech error ${e.error}`);
 			};
+			this.#tail = u;
 			speechSynthesis.speak(u);
 		}
-		if (last && parts.length === 0 && !speechSynthesis.speaking && !speechSynthesis.pending) this.stop();
+		if (!last) return;
+		const over = () => {
+			if (run === this.#run) this.stop();
+		};
+		if (this.#tail && (speechSynthesis.speaking || speechSynthesis.pending)) this.#tail.onend = over;
+		else over();
 	}
 }
-
-// What is playing while the answer being read has no turn yet
-export const writing = 'writing';
 
 export const voice = new Voice();

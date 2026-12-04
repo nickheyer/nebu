@@ -29,7 +29,7 @@ enum NodeState {
   NODE_STATE_GONE = 3;
 }
 
-// One part of a node record, each carrying the sequence it last changed at so a sync sends deltas
+// Part of a node record with the sequence number of its last change. Used to sync only changed parts.
 enum RecordPart {
   RECORD_PART_UNSPECIFIED = 0;
   // Name, version, addresses, platform, certificate and issuer flag
@@ -46,7 +46,7 @@ enum RecordPart {
   RECORD_PART_SLOTS = 11;
   // Formations conducted on the node with their ids
   RECORD_PART_FORMATIONS = 12;
-  // Admissions the node holds for nodes outside
+  // Admission records for nodes outside the mesh.
   RECORD_PART_ADMISSIONS = 13;
   // Objectives the node's shared routes name
   RECORD_PART_OBJECTIVES = 14;
@@ -57,7 +57,7 @@ enum FormationState {
   FORMATION_STATE_UNSPECIFIED = 0;
   FORMATION_STATE_STARTING = 1;
   FORMATION_STATE_READY = 2;
-  // A seat left ready, the rest are being stopped
+  // One seat remains ready while the others stop.
   FORMATION_STATE_DEGRADED = 3;
   FORMATION_STATE_STOPPING = 4;
   FORMATION_STATE_STOPPED = 5;
@@ -80,16 +80,16 @@ message Mesh {
   string address = 7;
   // Whether multicast beacons are on
   bool announce = 8;
-  // guard or direct, how seats other seats connect to are exposed
+  // Seat exposure mode for peer connections: guard or direct.
   string exposure = 9;
   uint32 members = 10;
   // The member holding the certificate authority key, the only one signing certificates and grants
   string issuer = 11;
-  // Handoffs of the issuer role so far, the higher count winning when views differ
+  // Issuer handoff count. Higher values take precedence when node views differ.
   uint64 issuer_epoch = 12;
   // sha256 of the mesh certificate authority in hex
   string ca_fingerprint = 13;
-  // When this node's certificate expires, renewed by the issuer within thirty days of it
+  // Node certificate expiration time. The issuer renews it within 30 days before expiration.
   google.protobuf.Timestamp certificate_expires_at = 14;
   // Certificates refused at every handshake until they expire
   repeated Revocation revocations = 15;
@@ -102,7 +102,7 @@ message Revocation {
   string node_id = 2;
   google.protobuf.Timestamp not_after = 3;
   google.protobuf.Timestamp revoked_at = 4;
-  // The certificate was replaced by renewal, its node staying a member
+  // Certificate replaced during renewal. The node remains a member.
   bool renewed = 5;
 }
 
@@ -121,7 +121,7 @@ message StoredSummary {
   string group = 5;
   string format_id = 6;
   uint64 bytes = 7;
-  // sha256 of the descriptor, so a puller knows the model the moment the pull ends
+  // Descriptor SHA-256, used to identify the model immediately after download.
   string descriptor_digest = 8;
   google.protobuf.Timestamp pulled_at = 9;
   google.protobuf.Timestamp used_at = 10;
@@ -141,7 +141,7 @@ message Link {
   uint64 stream_bytes_per_second = 5;
   // Four connections at once
   uint64 aggregate_bytes_per_second = 6;
-  // The local interface the route to the peer leaves through
+  // Local network interface used to reach the peer.
   string interface = 7;
   uint64 interface_bits_per_second = 8;
   string rdma_device = 9;
@@ -167,21 +167,22 @@ message Throughput {
   double fixed_seconds = 4;
   // Draft tokens accepted per offered
   double acceptance = 5;
-  // Requests learned from in all, decode and prefill together
+  // Total requests used for calibration, including decode and prefill.
   uint32 samples = 6;
-  // learned, or the device profile pattern the numbers came from
+  // Performance data source: learned, or the matching device profile pattern.
   string source = 7;
   google.protobuf.Timestamp updated_at = 8;
-  // Decode requests the streaming bandwidth and fixed cost were learned from, and prefill requests the compute was
+  // Decode request count used to learn bandwidth and fixed cost, and prefill request count used to learn compute
+  // performance.
   uint32 stream_samples = 9;
   uint32 compute_samples = 10;
-  // Requests the draft acceptance was learned from
+  // Requests used to learn draft acceptance rate.
   uint32 acceptance_samples = 11;
-  // Completion tokens per second at the mean time per token of the decode requests learned from
+  // Completion throughput calculated from the mean token time of measured decode requests.
   double tokens_per_second = 12;
 }
 
-// The shapes one runtime install supports, from its facts
+// Distribution shapes supported by a runtime install.
 message Capability {
   string runtime_id = 1;
   string install_id = 2;
@@ -198,7 +199,7 @@ message SeatRef {
   InstanceState state = 5;
   string transport = 6;
   string error = 7;
-  // The triage hits of a seat that failed, until its conductor has taken them
+  // Failure diagnostics retained until the conductor collects them.
   repeated TriageHit triage = 8;
   // The seat instance's conditions as its node observes them
   repeated Condition conditions = 9;
@@ -246,15 +247,15 @@ message Node {
   repeated Condition conditions = 25;
   // Pools the node exports to the mesh, with the endpoints it serves
   repeated Pool pools = 26;
-  // The sequence the parts this copy carries are relative to, zero for a full snapshot
+  // Base sequence number for the included record parts. Zero indicates a full snapshot.
   uint64 delta_base = 27;
-  // The parts this copy carries with the sequence each last changed at
+  // Included record parts and their last change sequence numbers.
   repeated NodePart parts = 28;
   // The node's mesh certificate in DER
   bytes certificate = 29;
   // Whether the node holds the issuer role
   bool issuer = 30;
-  // Objectives the node's shared routes name, so an importer holds them before naming the routes
+  // Objectives referenced by shared routes, imported before those routes are registered.
   repeated Objective objectives = 31;
   // Set on a node of another mesh this node exports to or imports from
   Federation federation = 32;
@@ -269,12 +270,12 @@ enum FederationRole {
   FEDERATION_ROLE_IMPORTER = 2;
 }
 
-// A node of another mesh pools are exported to or imported from, known by its identity certificate
+// Node in another mesh that imports or exports pools, identified by its identity certificate.
 message Federation {
   // The hash of the other node's mesh
   string mesh_hash = 1;
   string mesh_name = 2;
-  // sha256 of the other node's identity certificate in hex, pinned at every dial
+  // Hex SHA-256 of the remote node's identity certificate, pinned on every connection.
   string fingerprint = 3;
   FederationRole role = 4;
   // The other node's mesh address
@@ -294,7 +295,7 @@ message Seat {
   string endpoint = 8;
   string transport = 9;
   string node_name = 10;
-  // Layer range the seat holds from inclusive to exclusive, every layer when both are zero
+  // Seat's layer range, inclusive start and exclusive end. Both zero means all layers.
   uint32 layer_from = 11;
   uint32 layer_to = 12;
   // Bytes a token reads on the seat, and the cache it holds at the planned context
@@ -309,16 +310,16 @@ message Seat {
   bool exposed = 18;
   // Launch phase, lower first
   uint32 phase = 19;
-  // Devices in tensor order, a chain head listing stage devices as node slash device before its own
+  // Devices in tensor order. A chain head lists stage devices as node/device before its own devices.
   repeated string device_ids = 20;
   repeated uint64 device_bytes = 21;
   uint32 gpu_layers = 22;
-  // Layers each device in device_ids holds, summing to the layers the seat keeps on devices
+  // Layer count per entry in device_ids. The sum equals the seat's total layers on devices.
   repeated uint32 device_layers = 27;
-  // The seat's mesh host and the port its own protocol takes there
+  // Seat's mesh host and protocol port.
   string address = 23;
   uint32 aux_port = 24;
-  // What the seat's runtime parsed from its log, and the triage hits when it failed
+  // Runtime measurements parsed from logs, plus diagnostics for any failure.
   repeated Measurement measurements = 25;
   repeated TriageHit triage = 26;
   // The seat instance conditions as its node last reported them
@@ -334,7 +335,7 @@ message NodeMeasurements {
   repeated Measurement measurements = 3;
 }
 
-// One shape and node set the planner priced
+// Candidate distribution shape and node set evaluated by the planner.
 message Candidate {
   Shape shape = 1;
   repeated string node_ids = 2;
@@ -349,7 +350,7 @@ message Candidate {
   // Predicted tokens per second and the gain over the best solo candidate
   double tokens_per_second = 10;
   double speedup = 11;
-  // Draft tokens per round when the candidate drafts, beside the head or on a stage, zero otherwise
+  // Draft tokens per round for speculative decoding on the head or a stage. Zero when disabled.
   uint32 draft_tokens = 12;
 }
 
@@ -359,7 +360,7 @@ message PrefillCost {
   double seconds_per_prompt_token = 2;
 }
 
-// What the planner chose, with everything it rejected
+// Selected plan and rejected candidates.
 message FormationPlan {
   Shape shape = 1;
   repeated Seat seats = 2;
@@ -385,18 +386,20 @@ message FormationPlan {
   // The ratio applied from earlier formations of this shape, runtime, and link class
   double ttft_ratio = 20;
   double tpt_ratio = 21;
-  // A note per number source, such as which devices planned from the profile table
+  // Notes on performance data sources, including devices using profile estimates.
   repeated string sources = 22;
-  // The slowest link class among the seats, what the ratio table is keyed by
+  // Slowest link class between seats, used to select correction ratios.
   LinkClass link_class = 23;
-  // The best fitting solo candidate's seconds per token over the plan's, zero when none fits
+  // Ratio of the best fitting solo candidate's token time to the plan's token time. Zero when no solo candidate
+  // fits.
   double speedup = 24;
-  // The scheduler configuration the gateway runs a replicas route through, by name
+  // Scheduler configuration name used for a replicas route.
   string scheduler_config = 25;
-  // The cost model's prefill and decode prices before the learned ratio, re-priced per trace prompt length
+  // Base prefill and decode cost estimates before learned corrections. Recalculated using each trace's prompt
+  // length.
   repeated PrefillCost prefill_cost = 26;
   double model_decode_seconds_per_token = 27;
-  // Formation runs the applied ratios were learned from
+  // Formation runs used to learn the applied correction ratios.
   uint32 ratio_samples = 28;
 }
 
@@ -428,13 +431,14 @@ message Formation {
   string source_id = 22;
   string repo = 23;
   string group = 24;
-  // The address rendezvous ranks met at, kept so a relaunch meets at the same one
+  // Rendezvous address, retained across relaunches.
   string rendezvous = 25;
   // The key stages keep the model's tensor cache under, stable across relaunches
   string cache_key = 26;
   // Every seat's measurements summed by node
   repeated NodeMeasurements measurements = 27;
-  // Relaunches in a row whose predecessor ended before serving a stretch, past the limit staying failed
+  // Consecutive relaunches after runs that failed before serving for a sustained period. The formation stays
+  // failed after the limit is exceeded.
   uint32 relaunches = 28;
   repeated Condition conditions = 29;
   uint64 observed_generation = 30;
@@ -453,13 +457,13 @@ message FormationRatio {
   google.protobuf.Timestamp updated_at = 7;
 }
 
-// Declared numbers for devices matching a name pattern, used before anything is learned
+// Performance estimates for devices matching a name pattern, used until measurements are available.
 message DeviceProfile {
   string pattern = 1;
   double stream_bytes_per_second = 2;
   double compute_flops = 3;
   double fixed_seconds = 4;
-  // Whether nebu shipped it or a person set it
+  // Whether the profile is built in or user-defined.
   bool builtin = 5;
   google.protobuf.Timestamp updated_at = 6;
 }
@@ -474,13 +478,13 @@ message Member {
   string address = 4;
   // The latest sequence of the member's record the sender knows of
   uint64 sequence = 8;
-  // Rounds the member has run as counted by itself, a higher count anywhere proving it alive
+  // Member's own gossip round count. A higher count reported by any peer confirms it is alive.
   uint64 heartbeat = 10;
   // The serial of the member's certificate in hex, so gossip never revives a revoked member
   string serial = 11;
 }
 
-// Makes a mesh on this node, with a certificate authority it holds as issuer
+// Creates a mesh with this node as its certificate authority issuer.
 message InitRequest {
   reserved 2;
   reserved "tls";
@@ -495,17 +499,17 @@ message InitResponse {
 
 // Asks the issuer for a join token
 message TokenRequest {
-  // Lifetime of the token, an hour when zero, at most a month
+  // Token lifetime. Zero defaults to one hour. Maximum: one month.
   uint32 ttl_seconds = 1 [(buf.validate.field).uint32.lte = 2678400];
 }
 
-// Returns a single use join token the issuer signed
+// Returns a single-use join token signed by the issuer.
 message TokenResponse {
   string token = 1;
   google.protobuf.Timestamp expires_at = 2;
 }
 
-// Joins the mesh a token names
+// Joins the mesh identified by a token.
 message JoinRequest {
   string token = 1 [(buf.validate.field).string.min_len = 1];
 }
@@ -526,10 +530,10 @@ message LeaveResponse {
   Mesh mesh = 1;
 }
 
-// Makes a new certificate authority on the issuer and reissues every reachable member's certificate
+// Creates a certificate authority on the issuer and replaces every reachable member's certificate.
 message RotateRequest {}
 
-// Returns which members took a certificate under the new authority and which must join again
+// Lists members that received new certificates and members that must rejoin.
 message RotateResponse {
   Mesh mesh = 1;
   repeated string rotated = 2;
@@ -548,7 +552,7 @@ message GetMeshResponse {
   repeated DeviceProfile profiles = 5;
 }
 
-// Lists members, the ones whose name, id, version, or address holds every word of the query
+// Lists members matching every query word in their name, ID, version, or address.
 message ListNodesRequest {
   string query = 1 [(buf.validate.field).string.max_len = 256];
   NodeState state = 2 [(buf.validate.field).enum.defined_only = true];
@@ -574,7 +578,7 @@ message ProbeResponse {
   repeated Link links = 1;
 }
 
-// Sets declared numbers for devices matching a pattern
+// Sets performance estimates for devices matching a pattern.
 message SetDeviceProfileRequest {
   DeviceProfile profile = 1 [(buf.validate.field).required = true];
 }
@@ -584,7 +588,7 @@ message SetDeviceProfileResponse {
   repeated DeviceProfile profiles = 1;
 }
 
-// Removes numbers a person set for a pattern, its devices falling back to the shipped table
+// Deletes custom performance estimates for a device pattern. Matching devices use the built-in profiles.
 message DeleteDeviceProfileRequest {
   string pattern = 1 [(buf.validate.field).string.min_len = 1];
 }
@@ -594,7 +598,7 @@ message DeleteDeviceProfileResponse {
   repeated DeviceProfile profiles = 1;
 }
 
-// Plans a formation without launching it, the model coming from a source or the store
+// Plans a formation without launching it. Accepts a model from a source or the local store.
 message PlanFormationRequest {
   RunRequest run = 1 [(buf.validate.field).required = true];
   string revision = 2;
@@ -617,7 +621,7 @@ message RunFormationResponse {
   Task task = 2;
 }
 
-// Lists formations known to this node, the ones whose name, repository, conductor, or error holds every word of the query
+// Lists known formations matching every query word in their name, repository, conductor, or error.
 message ListFormationsRequest {
   bool running_only = 1;
   string query = 2 [(buf.validate.field).string.max_len = 256];
@@ -662,7 +666,7 @@ message DeleteFormationResponse {
   Formation formation = 1;
 }
 
-// Revokes a member's certificate, the revocation reaching every member in gossip
+// Revokes a member's certificate and distributes the revocation through gossip.
 message ForgetNodeRequest {
   reserved 2;
   reserved "tell";
@@ -684,7 +688,7 @@ message HandOffIssuerResponse {
   Mesh mesh = 1;
 }
 
-// Leaves any mesh and clears every trace of it, formations included
+// Leaves the current mesh and clears all mesh state, including formations.
 message ResetMeshRequest {}
 
 // Returns the mesh left, when there was one
@@ -692,7 +696,7 @@ message ResetMeshResponse {
   Mesh mesh = 1;
 }
 
-// Streams one seat's output, the head when no role is named
+// Streams a seat's output. Defaults to the head when no role is specified.
 message FormationLogsRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
   string node_id = 2;
@@ -729,14 +733,14 @@ message RenewRequest {
   bytes csr = 1 [(buf.validate.field).bytes.min_len = 1];
 }
 
-// Returns the renewed certificate, the one it replaces revoked
+// Returns the renewed certificate and revokes the previous one.
 message RenewResponse {
   bytes certificate = 1;
 }
 
 // A member asks the issuer for a join token to hand a node outside
 message GrantRequest {
-  // Lifetime of the token, an hour when zero, at most a month
+  // Token lifetime. Zero defaults to one hour. Maximum: one month.
   uint32 ttl_seconds = 1 [(buf.validate.field).uint32.lte = 2678400];
 }
 
@@ -767,16 +771,16 @@ message TakeIssuerRequest {
 // Acknowledges the role
 message TakeIssuerResponse {}
 
-// The caller's record parts changed since the callee last held it, the members it knows, and its mesh state
+// Caller record changes since the callee's last copy, plus known members and mesh state.
 message SyncRequest {
-  // The caller's record carrying the parts its parts list names
+  // Caller record containing the parts listed in parts.
   Node node = 1 [(buf.validate.field).required = true];
   repeated Member members = 2;
   // Present when the record's parts list names formations
   repeated Formation formations = 3;
   // Present when the record's parts list names admissions
   repeated Admission admissions = 4;
-  // The sequence of the callee's record the caller holds whole, zero when it holds none
+  // Sequence number of the caller's complete copy of the callee's record. Zero when no copy exists.
   uint64 delta_base = 5;
   // sha256 of the caller's issuer, issuer epoch, authority and revocations
   bytes mesh_digest = 6;
@@ -784,7 +788,7 @@ message SyncRequest {
   Mesh mesh = 7;
 }
 
-// The callee's record parts changed since the caller's delta base, its members, mesh state and the caller's session
+// Callee record changes since the caller's base sequence, plus members, mesh state, and the caller's session.
 message SyncResponse {
   Node node = 1;
   repeated Member members = 2;
@@ -794,7 +798,7 @@ message SyncResponse {
   repeated Admission admissions = 5;
   // The bearer the caller sends on HTTP calls to the callee, renewed on every sync
   string session_token = 6;
-  // The sequence of the caller's record the callee now holds whole
+  // Sequence number of the callee's complete copy of the caller's record.
   uint64 held = 7;
   bytes mesh_digest = 8;
   Mesh mesh = 9;
@@ -874,9 +878,9 @@ message PullSeatRequest {
   string revision = 3;
   string group = 4;
   bool alone = 5;
-  // Files of the repository to download on their own, each joining the stored group it belongs to
+  // Individual repository files to download. Each is added to its stored group.
   repeated string paths = 6;
-  // The blueprint slot the files fill, the stored group then carrying that component's descriptor
+  // Blueprint slot filled by these files. The stored group receives the component's descriptor.
   string slot = 7;
 }
 
@@ -920,7 +924,7 @@ message GetStoredResponse {
   StoredModel model = 1;
 }
 
-// Tells members this node left, its certificate revoked by each
+// Notifies members that this node left. Each member revokes its certificate.
 message ByeRequest {}
 
 // Acknowledges the departure
@@ -935,10 +939,10 @@ enum AdmissionSide {
   ADMISSION_SIDE_CANDIDATE = 2;
 }
 
-// Where an admission stands, later states winning when members' copies differ
+// Admission status. Later states take precedence when members disagree.
 enum AdmissionState {
   ADMISSION_STATE_UNSPECIFIED = 0;
-  // Waiting on a member's decision when the candidate asked, the candidate's when a member invited
+  // Awaiting a member's approval of a join request or the candidate's acceptance of an invitation.
   ADMISSION_STATE_PENDING = 1;
   // A member refused the candidate
   ADMISSION_STATE_DENIED = 2;
@@ -946,7 +950,7 @@ enum AdmissionState {
   ADMISSION_STATE_DECLINED = 3;
   // Nobody decided in time
   ADMISSION_STATE_EXPIRED = 4;
-  // The token could not be delivered, detail says why
+  // Token delivery failed. See detail for the reason.
   ADMISSION_STATE_FAILED = 5;
   // A member sent the candidate a join grant
   ADMISSION_STATE_ADMITTED = 6;
@@ -956,13 +960,13 @@ enum AdmissionState {
   ADMISSION_STATE_DISMISSED = 8;
 }
 
-// A node heard on the network by beacon, in this mesh, another, or none
+// Node discovered through a network beacon. May belong to this mesh, another mesh, or no mesh.
 message NearbyNode {
   reserved 4, 12;
   reserved "tls", "mesh_tls";
   string id = 1;
   string name = 2;
-  // The address the node listens on for node traffic, empty when it listens on loopback alone
+  // Listener address for node traffic. Empty when bound only to loopback.
   string address = 3;
   // sha256 of the self signed identity certificate the node answers admissions with
   string tls_fingerprint = 5;
@@ -992,32 +996,33 @@ message NearbyMesh {
   google.protobuf.Timestamp heard_at = 6;
 }
 
-// One node's standing with one mesh while admission is decided, kept per node or per mesh
+// Node admission status for a mesh, stored per node or per mesh.
 message Admission {
   reserved 8;
   reserved "mesh_tls";
   string id = 1;
   AdmissionSide side = 2;
   AdmissionState state = 3;
-  // The node across, the candidate on a member and the member spoken to on a candidate
+  // Remote node: the candidate when viewed by a member, or the contacted member when viewed by a candidate.
   NearbyNode node = 4;
   string mesh_hash = 5;
   string mesh_name = 6;
   uint32 mesh_members = 7;
-  // Whether a member invited the candidate, and whether the candidate asked
+  // Invitation and join-request flags: invited records a member's invitation, and asked records the candidate's
+  // request.
   bool invited = 9;
   bool asked = 10;
-  // The member that invited, admitted, or denied, as its name
+  // Name of the member that invited, admitted, or denied the candidate.
   string by = 11;
   string detail = 12;
   google.protobuf.Timestamp created_at = 13;
   google.protobuf.Timestamp updated_at = 14;
   google.protobuf.Timestamp expires_at = 15;
-  // Whether the node across answered at the address on record by beacon or call
+  // Whether a beacon or call confirmed the remote node is reachable at its recorded address.
   bool reached = 16;
 }
 
-// The mesh this node belongs to, the nodes and meshes heard nearby, and admissions under way
+// Current mesh, nearby nodes and meshes, and pending admissions.
 message MeshStatus {
   // Nil when the node belongs to no mesh
   Mesh mesh = 1;
@@ -1059,7 +1064,7 @@ message InviteResponse {
   Admission admission = 1;
 }
 
-// A node outside asks to join a mesh heard nearby or the mesh of a member named by address
+// Requests to join a discovered mesh or the mesh of a member specified by address.
 message AskRequest {
   string mesh_hash = 1 [(buf.validate.field).string.min_len = 1];
   string node_id = 2;
@@ -1110,7 +1115,7 @@ message KnockResponse {
   NearbyNode member = 2;
 }
 
-// Node to node, a member invites a node outside with the grant it joins with on accepting
+// Invites a node to the mesh and supplies the join grant it can use after accepting.
 message OfferRequest {
   reserved 5;
   reserved "mesh_tls";
@@ -1127,7 +1132,7 @@ message OfferResponse {
   NearbyNode node = 2;
 }
 
-// Node to node, a member hands a candidate a join grant or tells it no
+// Sends a candidate a join grant or denial.
 message WelcomeRequest {
   NearbyNode member = 1 [(buf.validate.field).required = true];
   string mesh_hash = 2 [(buf.validate.field).string.min_len = 1];
@@ -1136,7 +1141,7 @@ message WelcomeRequest {
   string detail = 5;
 }
 
-// The candidate's answer, with the certificate the issuer signed for it once it joined
+// Candidate's response, including its issuer-signed certificate after joining.
 message WelcomeResponse {
   bool joined = 1;
   string node_id = 2;
@@ -1159,10 +1164,10 @@ message FederateResponse {
   google.protobuf.Timestamp expires_at = 5;
 }
 
-// An importer of another mesh asks for the exporter's exported record
+// Requests the exported record from a node in another mesh.
 message ExportsRequest {}
 
-// The exporter's exported pools, routes and objectives with a renewed session
+// Exported pools, routes, and objectives, plus a renewed session.
 message ExportsResponse {
   Node node = 1;
   string mesh_hash = 2;
@@ -1170,7 +1175,7 @@ message ExportsResponse {
   google.protobuf.Timestamp expires_at = 4;
 }
 
-// Mints a token a node of another mesh imports this node's pools with
+// Creates a token that lets a node in another mesh import this node's pools.
 message ExportTokenRequest {
   uint32 ttl_seconds = 1;
 }
@@ -1180,7 +1185,7 @@ message ExportTokenResponse {
   google.protobuf.Timestamp expires_at = 2;
 }
 
-// Imports the pools of the node of another mesh an export token names
+// Imports pools from the node identified by an export token.
 message ImportMeshRequest {
   string token = 1 [(buf.validate.field).string.min_len = 1];
 }
@@ -1200,17 +1205,17 @@ message DropFederationResponse {
 
 // Membership, links, planning, and formations across nodes
 service MeshService {
-  // Makes a mesh on this node, which holds its certificate authority as issuer
+  // Creates a mesh with this node as its certificate authority issuer.
   rpc Init(InitRequest) returns (InitResponse);
-  // Joins the mesh a token names
+  // Joins the mesh identified by a token.
   rpc Join(JoinRequest) returns (JoinResponse);
-  // Leaves the mesh, its certificate revoked by every member
+  // Leaves the mesh. Every member revokes this node's certificate.
   rpc Leave(LeaveRequest) returns (LeaveResponse);
   // Revokes a member's certificate everywhere
   rpc ForgetNode(ForgetNodeRequest) returns (ForgetNodeResponse);
-  // Leaves any mesh and clears every trace of it
+  // Leaves the current mesh and clears its local state.
   rpc ResetMesh(ResetMeshRequest) returns (ResetMeshResponse);
-  // Makes a new certificate authority and reissues every reachable member's certificate
+  // Creates a certificate authority and replaces every reachable member's certificate.
   rpc Rotate(RotateRequest) returns (RotateResponse);
   // Hands the issuer role to another member
   rpc HandOffIssuer(HandOffIssuerRequest) returns (HandOffIssuerResponse);
@@ -1218,19 +1223,19 @@ service MeshService {
   rpc GetMesh(GetMeshRequest) returns (GetMeshResponse);
   // Lists members
   rpc ListNodes(ListNodesRequest) returns (ListNodesResponse);
-  // Prints a single use join token the issuer signed
+  // Returns a single-use join token signed by the issuer.
   rpc Token(TokenRequest) returns (TokenResponse);
   // Measures links now
   rpc Probe(ProbeRequest) returns (ProbeResponse);
-  // Sets declared numbers for a device pattern
+  // Sets performance estimates for a device pattern.
   rpc SetDeviceProfile(SetDeviceProfileRequest) returns (SetDeviceProfileResponse);
-  // Removes declared numbers a person set for a device pattern
+  // Deletes custom performance estimates for a device pattern.
   rpc DeleteDeviceProfile(DeleteDeviceProfileRequest) returns (DeleteDeviceProfileResponse);
-  // The mesh status with membership, what is nearby, and admissions under way
+  // Returns mesh membership, nearby nodes and meshes, and pending admissions.
   rpc Discover(DiscoverRequest) returns (DiscoverResponse);
   // Invites a node heard on the network
   rpc Invite(InviteRequest) returns (InviteResponse);
-  // Asks to join a mesh heard on the network, or accepts its invitation
+  // Requests to join a discovered mesh or accepts its invitation.
   rpc Ask(AskRequest) returns (AskResponse);
   // Admits a candidate that asked
   rpc Admit(AdmitRequest) returns (AdmitResponse);
@@ -1260,9 +1265,9 @@ service MeshService {
   rpc MoveSlot(MoveSlotRequest) returns (MoveSlotResponse);
   // Node to node, removes a relay's slot file after its move
   rpc DropSlot(DropSlotRequest) returns (DropSlotResponse);
-  // Mints a token a node of another mesh imports this node's pools with
+  // Creates a token that lets a node in another mesh import this node's pools.
   rpc ExportToken(ExportTokenRequest) returns (ExportTokenResponse);
-  // Imports the pools of the node of another mesh a token names
+  // Imports pools from the node identified by a token.
   rpc ImportMesh(ImportMeshRequest) returns (ImportMeshResponse);
   // Ends a cross mesh export or import with a node
   rpc DropFederation(DropFederationRequest) returns (DropFederationResponse);
@@ -1304,6 +1309,6 @@ service MeshPeerService {
   rpc Welcome(WelcomeRequest) returns (WelcomeResponse);
   // A node of another mesh presents an export token and becomes an importer
   rpc Federate(FederateRequest) returns (FederateResponse);
-  // An importer of another mesh takes the exported record
+  // Returns the exported record to a node in another mesh.
   rpc Exports(ExportsRequest) returns (ExportsResponse);
 }

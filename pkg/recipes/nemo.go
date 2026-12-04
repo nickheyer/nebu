@@ -32,7 +32,7 @@ func (NeMo) Facts() []string { return []string{"device.vendor", "device.compute_
 func (NeMo) Vars() []Var {
 	return []Var{
 		{Name: "version", Label: "Version", Description: "PyPI version, release tag when empty"},
-		{Name: "converter", Label: "Converter version", Default: "2.4.1", Description: "nemo_toolkit version carrying the NeMo 1 converter, the last being 2.4.1"},
+		{Name: "converter", Label: "Converter version", Default: "2.4.1", Description: "nemo_toolkit version with the NeMo 1 converter. The last supported version is 2.4.1."},
 	}
 }
 
@@ -40,7 +40,7 @@ func (NeMo) Variants() []Variant {
 	return []Variant{
 		{
 			ID:          "py312",
-			Description: "Python 3.12, the one version Export-Deploy's wheels take",
+			Description: "Python 3.12, required by the Export-Deploy wheels",
 			Tools:       []string{"python3.12"},
 			Applies:     func(*v1.HostProfile) bool { return true },
 			Vars:        func(*v1.HostProfile) map[string]string { return map[string]string{"python": "python3.12"} },

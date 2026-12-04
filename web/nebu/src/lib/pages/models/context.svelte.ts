@@ -17,7 +17,7 @@ export type ContextState = { fit?: ContextFit; what: string; error?: string; war
 const tones: { lamp: Lamp; where: string; label: string }[] = [
 	{ lamp: 'success', where: 'Device', label: 'Fits in device memory' },
 	{ lamp: 'warning', where: 'Device + system', label: 'Fits in device and system memory together' },
-	{ lamp: 'error', where: 'No fit', label: 'Fits in no memory this host has' }
+	{ lamp: 'error', where: 'No fit', label: 'Exceeds available device and system memory' }
 ];
 
 function rank(v: FitVerdict | undefined): number {
@@ -29,7 +29,7 @@ export function contextFit(rows: FitRow[]): ContextFit | undefined {
 	const served = rows.find((r) => r.plan?.remote);
 	if (served) {
 		const context = served.context > 0 ? contextLabel(served.context) : '';
-		return { lamp: 'success', where: 'Provider', context, tip: ['Runs at its provider, nothing loads on this host', context ? `${context} context` : ''].filter(Boolean).join(', '), remote: true };
+		return { lamp: 'success', where: 'Provider', context, tip: ['Runs at the provider. No model is loaded on this host.', context ? `${context} context` : ''].filter(Boolean).join(', '), remote: true };
 	}
 	const plans = rows.filter((r) => r.plan).map((r) => ({ context: r.context || Number(r.plan?.params['n_ctx'] ?? 0), verdict: r.plan?.verdict }));
 	if (plans.length === 0) return undefined;
@@ -44,7 +44,10 @@ export function contextFit(rows: FitRow[]): ContextFit | undefined {
 // What a weight group is in a few words, its architecture, size and precision, and its kind when it is no language model
 export function describe(d: Descriptor | undefined): string {
 	if (!d) return '';
-	const kind = d.kind === ModelKind.UNSPECIFIED || d.kind === ModelKind.LANGUAGE ? '' : enumLabel(ModelKindSchema, d.kind);
+	const kind = (d.kinds.length ? d.kinds : [d.kind])
+		.filter((k) => k !== ModelKind.UNSPECIFIED && k !== ModelKind.LANGUAGE)
+		.map((k) => enumLabel(ModelKindSchema, k))
+		.join(' and ');
 	return [d.architecture, paramLabel(d.parameterCount), d.bitsPerWeight > 0 ? `${d.bitsPerWeight.toFixed(1)} bits per weight` : '', kind].filter(Boolean).join(', ');
 }
 

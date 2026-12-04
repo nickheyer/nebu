@@ -205,7 +205,7 @@ func (SDCpp) Params() []*v1.Param {
 
 		// Memory placement.
 		{Name: "on_device", Label: "Parts on device", Type: v1.ParamType_PARAM_TYPE_INT, Default: Auto, Solved: true, Unit: "parts", Min: 0, Step: 1, Group: groupPlacement,
-			Rule: "sd-server's own fit, reckoned as components on device while they fit in order: denoiser, VAE, text encoders"},
+			Rule: "sd-server fits components in device memory in this order: denoiser, VAE, then text encoders."},
 		placeholder("runtime's own fit", strParam("offload", "Offload to system memory", groupPlacement, "", "", "keep components in system memory and move each to the device as it runs", sdOnOff, false)),
 		strParam("backend", "Compute backend", groupPlacement, "--backend", "", "cpu, cuda0, or diffusion=cuda0,te=cpu", nil, true),
 		strParam("params_backend", "Weights backend", groupPlacement, "--params-backend", "", "disk, cpu, or diffusion=disk,te=cpu", nil, true),
@@ -230,23 +230,23 @@ func (SDCpp) Params() []*v1.Param {
 		placeholder("on", strParam("batched_cfg", "Batched CFG", groupCompute, "--batched-cfg", "", "run the conditional and unconditional branches in one forward pass", sdOnOff, true)),
 		boolParam("force_sdxl_vae_conv_scale", "Force SDXL VAE conv scale", groupCompute, "--force-sdxl-vae-conv-scale", true),
 		strParam("model_args", "Model arguments", groupCompute, "--model-args", "", pairs, nil, true),
-		placeholder("auto", strParam("lora_apply_mode", "LoRA apply mode", groupCompute, "--lora-apply-mode", "", "auto takes at_runtime for quantized weights and immediately otherwise", []string{"", "auto", "immediately", "at_runtime"}, true)),
-		placeholder("cuda", strParam("rng", "Random number generator", groupCompute, "--rng", "", "cuda for the noise sd-webui makes, cpu for comfyui's", append([]string{""}, sdRNG...), true)),
+		placeholder("auto", strParam("lora_apply_mode", "LoRA apply mode", groupCompute, "--lora-apply-mode", "", "auto uses at_runtime for quantized weights and immediately for other weights", []string{"", "auto", "immediately", "at_runtime"}, true)),
+		placeholder("cuda", strParam("rng", "Random number generator", groupCompute, "--rng", "", "cuda matches sd-webui noise generation. cpu matches ComfyUI.", append([]string{""}, sdRNG...), true)),
 		strParam("sampler_rng", "Sampler random number generator", groupCompute, "--sampler-rng", "", "", append([]string{""}, sdRNG...), true),
 		strParam("prediction", "Prediction type", groupCompute, "--prediction", "", "", sdPrediction, true),
 		floatParam("linear_scale", "Linear input scale", groupCompute, "--linear-scale", "0", "0 uses the model default", 0, 0, 0.05, true),
 		floatParam("attn_scale", "Attention K/V scale", groupCompute, "--attn-scale", "0", "0 uses the model default", 0, 0, 0.05, true),
 
 		// Generation defaults.
-		intParam("width", "Width", groupDefaults, "--width", "512", "px", "width of a request that names none", 64, 4096, 16, false),
-		intParam("height", "Height", groupDefaults, "--height", "512", "px", "height of a request that names none", 64, 4096, 16, false),
+		intParam("width", "Width", groupDefaults, "--width", "512", "px", "Default width when the request does not specify one", 64, 4096, 16, false),
+		intParam("height", "Height", groupDefaults, "--height", "512", "px", "Default height when the request does not specify one", 64, 4096, 16, false),
 		sampling("steps", "Steps", groupDefaults, "--steps", v1.ParamType_PARAM_TYPE_INT, "steps", nil, 1, 150, 1,
 			"family step count, reduced for distilled variants such as Turbo, schnell, and Lightning"),
 		sampling("sampling_method", "Sampler", groupDefaults, "--sampling-method", v1.ParamType_PARAM_TYPE_STRING, "", sdSamplers, 0, 0, 0,
 			"euler for transformers, lcm for PiD, euler_a for UNets"),
 		sampling("scheduler", "Scheduler", groupDefaults, "--scheduler", v1.ParamType_PARAM_TYPE_STRING, "", sdSchedulers, 0, 0, 0,
 			"family scheduler: flux, flux2, ltx2, logit_normal, lcm, or discrete"),
-		named("-1", "random", intParam("seed", "Seed", groupDefaults, "--seed", "42", "", "seed of a request that names none, -1 for random", 0, 0, 1, true)),
+		named("-1", "random", intParam("seed", "Seed", groupDefaults, "--seed", "42", "", "Default seed when the request does not specify one. Set -1 for a random seed.", 0, 0, 1, true)),
 		intParam("batch_count", "Images per request", groupDefaults, "--batch-count", "1", "images", "", 1, 64, 1, true),
 		named("-1", "the family's", intParam("clip_skip", "CLIP skip", groupDefaults, "--clip-skip", "-1", "", "-1 uses the family default", 1, 12, 1, true)),
 		floatParam("strength", "Strength", groupDefaults, "--strength", "0.75", "", 0, 1, 0.05, true),
@@ -324,7 +324,7 @@ func (SDCpp) Params() []*v1.Param {
 		intParam("upscale_tile_size", "Upscale tile size", groupUpscale, "--upscale-tile-size", "128", "px", "", 32, 1024, 32, true),
 
 		// Caching across steps
-		placeholder("off", strParam("cache_mode", "Cache mode", groupCache, "--cache-mode", "", "skip denoiser work across steps, easycache for DiT, ucache for UNet, the rest block level", sdCacheModes, false)),
+		placeholder("off", strParam("cache_mode", "Cache mode", groupCache, "--cache-mode", "", "Reuse denoiser calculations across steps. Use easycache for DiT or ucache for UNet. Other modes cache individual blocks.", sdCacheModes, false)),
 		strParam("cache_option", "Cache options", groupCache, "--cache-option", "", pairs, nil, true),
 		strParam("scm_mask", "SCM steps mask", groupCache, "--scm-mask", "", "1,1,0,1,0", nil, true),
 		strParam("scm_policy", "SCM policy", groupCache, "--scm-policy", "dynamic", "", []string{"dynamic", "static"}, true),
@@ -362,15 +362,15 @@ func sdPartCount(d *v1.Descriptor) int {
 func (r SDCpp) Launch(in Launch) (*Command, error) {
 	weights := in.Artifacts["weights"]
 	if weights == "" {
-		return nil, fmt.Errorf("%w: the stored group has no weights file", ErrParam)
+		weights = in.Model.GetPath()
 	}
 	p := in.Params.Clone()
 	args := []string{"--listen-ip", in.Host, "--listen-port", strconv.Itoa(in.Port)}
 	if diffusers.Pipeline(in.Descriptor) {
 		// Resolve auto file parameters from declared pipeline subfolders.
-		denoiser, err := sdPipeline(in, p)
-		if err != nil {
-			return nil, err
+		denoiser := sdPipeline(in, p)
+		if denoiser == "" {
+			denoiser = weights
 		}
 		args = append(args, "--diffusion-model", denoiser)
 	} else {
@@ -388,7 +388,7 @@ func (r SDCpp) Launch(in Launch) (*Command, error) {
 	}
 	// Create adapter links under the prepared directory.
 	for name, d := range sdDirs {
-		if p[name] != nil {
+		if p[name] != nil || in.Artifacts["prepared_dir"] == "" {
 			continue
 		}
 		dir, err := linkDir(in.Artifacts["prepared_dir"], d.sub, in.Stored, d.picks)
@@ -411,13 +411,9 @@ func (r SDCpp) Launch(in Launch) (*Command, error) {
 	flags, env, emitted := Flags(r.Params(), p)
 	for _, m := range []struct {
 		fact, flag, param string
-		legacy            func(string) ([]string, error)
+		legacy            func(string) []string
 	}{{factSDFlashAttn, "--flash-attn", "flash_attn", sdLegacyFlashAttn}, {factSDConvDirect, "--conv-direct", "conv_direct", sdLegacyConvDirect}} {
-		rendered, err := sdModuleFlags(in.InstallRecord, m.fact, m.flag, p.Str(m.param), m.legacy)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %s: %v", ErrParam, m.param, err)
-		}
-		flags = append(flags, rendered...)
+		flags = append(flags, sdModuleFlags(in.InstallRecord, m.fact, m.flag, p.Str(m.param), m.legacy)...)
 	}
 	if offload {
 		flags = append(flags, "--offload-to-cpu")
@@ -438,13 +434,13 @@ func (r SDCpp) Launch(in Launch) (*Command, error) {
 
 // A module assignment flag as this build spells it, the flag with its value on a build whose help
 // lists it, the older per module flags the legacy table maps the value to on one that does not
-func sdModuleFlags(in *v1.Install, fact, flag, value string, legacy func(string) ([]string, error)) ([]string, error) {
+func sdModuleFlags(in *v1.Install, fact, flag, value string, legacy func(string) []string) []string {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return nil, nil
+		return nil
 	}
 	if has(in, fact) {
-		return []string{flag, value}, nil
+		return []string{flag, value}
 	}
 	return legacy(value)
 }
@@ -465,30 +461,31 @@ func sdModuleStates(value string) (base string, modules map[string]string) {
 }
 
 // The flash attention flags of a build before --flash-attn, which had --fa for every module and
-// --diffusion-fa for the denoiser alone and no way to name any other module
-func sdLegacyFlashAttn(value string) ([]string, error) {
+// --diffusion-fa for the denoiser alone and no way to name any other module. An assignment naming another module
+// goes as --flash-attn takes it
+func sdLegacyFlashAttn(value string) []string {
 	base, modules := sdModuleStates(value)
 	for name := range modules {
 		if name != "diffusion" {
-			return nil, fmt.Errorf("this build lists no --flash-attn, so it takes on, off, auto, or a diffusion assignment, not %q", value)
+			return []string{"--flash-attn", value}
 		}
 	}
 	if base == "on" && modules["diffusion"] != "off" {
-		return []string{"--fa"}, nil
+		return []string{"--fa"}
 	}
 	if modules["diffusion"] == "on" {
-		return []string{"--diffusion-fa"}, nil
+		return []string{"--diffusion-fa"}
 	}
-	return nil, nil
+	return nil
 }
 
 // The direct convolution flags of a build before --conv-direct, one each for the denoiser and
-// the VAE, which could name no other module
-func sdLegacyConvDirect(value string) ([]string, error) {
+// the VAE, which could name no other module. An assignment naming another module goes as --conv-direct takes it
+func sdLegacyConvDirect(value string) []string {
 	base, modules := sdModuleStates(value)
 	for name := range modules {
 		if name != "diffusion" && name != "vae" {
-			return nil, fmt.Errorf("this build lists no --conv-direct, so it takes on, off, auto, or diffusion and vae assignments, not %q", value)
+			return []string{"--conv-direct", value}
 		}
 	}
 	on := func(module string) bool {
@@ -504,7 +501,7 @@ func sdLegacyConvDirect(value string) ([]string, error) {
 	if on("vae") {
 		out = append(out, "--vae-conv-direct")
 	}
-	return out, nil
+	return out
 }
 
 // Whether the denoiser runs with flash attention under a module assignment, as it does unless
@@ -518,29 +515,20 @@ func sdFlashAttn(value string) bool {
 }
 
 // Resolves pipeline component paths and returns the denoiser path. Sharded components use index
-// files. Embedded vision towers load with their text encoder.
-func sdPipeline(in Launch, p estimate.Params) (string, error) {
-	if in.Model == nil {
-		return "", fmt.Errorf("%w: the run has no stored model to read the pipeline's files from", ErrParam)
-	}
+// files. Embedded vision towers load with their text encoder. A component with no one file to load is left unset.
+func sdPipeline(in Launch, p estimate.Params) string {
 	d := in.Descriptor
 	fills := map[string]bool{}
 	for _, fill := range blueprint.Fills(diffusion.ProfileOf(d), d.GetGroup()) {
 		fills[fill.Slot] = true
 	}
-	file := func(slot, sub string) (string, error) {
+	file := func(slot, sub string) string {
 		weights, index, tokenizer := diffusers.Files(in.Model, sub)
 		if slot == blueprint.SlotTokenizer {
-			if tokenizer == "" {
-				return "", fmt.Errorf("%w: %s holds no tokenizer.json", ErrParam, sub)
-			}
-			return tokenizer, nil
+			return tokenizer
 		}
-		loaded, err := loadable(sub, weights, index)
-		if err != nil {
-			return "", fmt.Errorf("%w: %v", ErrParam, err)
-		}
-		return loaded, nil
+		loaded, _ := loadable(sub, weights, index)
+		return loaded
 	}
 	declared := diffusers.Slots(d)
 	slots := make([]string, 0, len(declared))
@@ -553,10 +541,7 @@ func sdPipeline(in Launch, p estimate.Params) (string, error) {
 		sub := declared[slot]
 		switch slot {
 		case blueprint.SlotDenoiser:
-			var err error
-			if denoiser, err = file(slot, sub); err != nil {
-				return "", err
-			}
+			denoiser = file(slot, sub)
 			continue
 		case blueprint.SlotDenoiserHighNoise, blueprint.SlotDenoiserUncond:
 		case blueprint.SlotTextEncoderVision:
@@ -572,23 +557,15 @@ func sdPipeline(in Launch, p estimate.Params) (string, error) {
 		if param == "" || p[param] != nil {
 			continue
 		}
-		path, err := file(slot, sub)
-		if err != nil {
-			return "", err
+		if path := file(slot, sub); path != "" {
+			p[param] = path
 		}
-		p[param] = path
 	}
-	if denoiser == "" {
-		return "", fmt.Errorf("%w: the pipeline declares no denoiser", ErrParam)
-	}
-	return denoiser, nil
+	return denoiser
 }
 
 // Rebuilds links to stored adapters, named for request lookup.
 func linkDir(prepared, sub string, stored []*v1.StoredModel, picks string) (string, error) {
-	if prepared == "" {
-		return "", fmt.Errorf("%w: the store gave no prepared directory to lay the %s links out in", ErrParam, sub)
-	}
 	dir := filepath.Join(prepared, sub)
 	if err := os.RemoveAll(dir); err != nil {
 		return "", err

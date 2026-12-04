@@ -30,7 +30,7 @@
 			{ kind: 'reservation', label: 'Unfinished downloads', bytes: Number(store.partialBytes) },
 			{ kind: 'planned', label: 'Caches and index', bytes: Number(store.cacheBytes) + (used - files) }
 		];
-		if (limit > 0) return [...own, { kind: 'free', label: 'Left under the limit', bytes: limit - used }];
+		if (limit > 0) return [...own, { kind: 'free', label: 'Remaining storage allowance', bytes: limit - used }];
 		if (!disk) return own;
 		return [...own, { kind: 'other', label: 'Other files on the disk', bytes: Math.max(0, Number(disk.totalBytes - disk.freeBytes) - used) }, { kind: 'free', label: 'Free on the disk', bytes: Number(disk.freeBytes) }];
 	});
@@ -45,7 +45,7 @@
 		cleaning = true;
 		try {
 			const res = await rpc.store.gc({});
-			toast.success('Cleaned up', `${plural(Number(res.removed), 'file')}, ${bytes(res.freedBytes)} freed`);
+			toast.success('Cleaned up store');
 		} catch (err) {
 			toast.error('Clean up failed', reason(err));
 		} finally {

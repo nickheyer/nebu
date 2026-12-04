@@ -38,17 +38,17 @@ func (r *chatRequest) refuse() error {
 	case len(r.Messages) == 0:
 		return transcode.BadRequest("messages must not be empty")
 	case r.ContinueFinalMessage:
-		return transcode.BadRequest("continue_final_message is refused, the host template renders whole turns")
+		return transcode.BadRequest("continue_final_message is unsupported. The host template renders complete turns")
 	case r.ChatTemplate != nil:
-		return transcode.BadRequest("chat_template is refused, the host owns the model chat template")
+		return transcode.BadRequest("chat_template cannot be overridden. The host manages the model template")
 	case len(r.ChatTemplateKwargs) > 0:
-		return transcode.BadRequest("chat_template_kwargs is refused, the host renderer takes no template arguments")
+		return transcode.BadRequest("chat_template_kwargs is unsupported. The host renderer does not accept template arguments")
 	case len(r.Documents) > 0 && string(r.Documents) != "null":
-		return transcode.BadRequest("documents is refused, the host renderer takes no documents")
+		return transcode.BadRequest("documents is unsupported. The host renderer does not accept documents")
 	case r.Echo:
 		return transcode.BadRequest("echo is refused on chat completions")
 	case r.ReasoningEffort != nil:
-		return transcode.BadRequest("reasoning_effort is refused, the host renderer takes no template arguments")
+		return transcode.BadRequest("reasoning_effort is unsupported. The host renderer does not accept template arguments")
 	case r.IncludeReasoning != nil && !*r.IncludeReasoning:
 		return transcode.BadRequest("include_reasoning false is refused, the transcoder runs no reasoning parser")
 	case r.TopLogprobs != nil && !r.Logprobs:
@@ -250,7 +250,7 @@ func (a *chat) whole(resp *vllmpb.GenerateResponse) ([]byte, error) {
 	seq := resp.GetOutputs()
 	fi := seq.GetFinishInfo()
 	if fi == nil || resp.GetPromptInfo() == nil {
-		return nil, transcode.BadGateway("backend answer lacks prompt or finish info")
+		return nil, transcode.BadGateway("backend response is missing prompt or finish information")
 	}
 	reason, stop, err := finishReason(fi)
 	if err != nil {

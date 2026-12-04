@@ -35,7 +35,7 @@
 			error = '';
 		} catch (err) {
 			error = reason(err);
-			toast.error('Runtimes failed to list', error);
+			toast.error('Could not load runtimes', error);
 		} finally {
 			loaded = true;
 		}
@@ -64,7 +64,7 @@
 
 	function about(r: RuntimeStatus): string {
 		const rt = r.runtime;
-		return [rt?.description ?? '', rt?.formats.length ? `formats ${rt.formats.join(', ')}` : '', `api ${enumLabel(ApiFlavorSchema, rt?.api ?? 0)}`, `model kind ${enumLabel(ModelKindSchema, rt?.kind ?? 0)}`].filter(Boolean).join('\n');
+		return [rt?.description ?? '', rt?.formats.length ? `formats ${rt.formats.join(', ')}` : '', `api ${enumLabel(ApiFlavorSchema, rt?.api ?? 0)}`, `model kind ${(rt?.kinds.length ? rt.kinds : [rt?.kind ?? 0]).map((k) => enumLabel(ModelKindSchema, k)).join(', ')}`].filter(Boolean).join('\n');
 	}
 
 	function href(runtimeId: string, t: string): string {
@@ -86,7 +86,7 @@
 			{#if !loaded}
 				<Skeleton rows={5} secondary={false} facts={1} action={false} menu={false} />
 			{:else if error && runtimes.length === 0}
-				<Empty text="Runtimes failed to list" hint={error} action="Retry" onclick={() => void load()} />
+				<Empty text="Could not load runtimes" hint={error} action="Retry" onclick={() => void load()} />
 			{:else if sorted.length === 0}
 				<Empty icon={EngineIcon} text="No runtimes" />
 			{:else}

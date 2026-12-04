@@ -82,107 +82,57 @@ A realtime session makes no upstream call of its own. Each leg is a request the 
 
 ### The kind
 
-`MODEL_KIND_SPEECH`: a model that answers in audio. Synthesis models, and omni models that talk. A model that only listens (Whisper, Parakeet) stays a language model, served as it is today.
+`MODEL_KIND_SPEECH`: a model that answers in audio. `MODEL_KIND_TRANSCRIPTION`: a model that transcribes audio to text. They are kinds apart: a runtime says which of them it serves (`runtimes.Kinds`), a model is listed with the runtimes of its kind, and a model that is both names both (`Descriptor.kinds`) and is listed with the runtimes of either. A language model that hears as it chats stays a language model.
 
-- **In search**, a hit is speech by its task (`text-to-speech`, `text-to-audio`, `audio-to-audio`), by its library (`omnivoice`, `qwen-tts`, `cosyvoice`, `chatterbox`, `f5-tts`, `fish-speech`, `kokoro`, `coqui`, `espnet` with a speech tag), or as an `any-to-any` model tagged with what it answers in. `sources.Kind`.
-- **In a descriptor**, a safetensors checkpoint is speech when its config says so, read where the format reads its headers (`pkg/speech/detect.go`):
-  - its `model_type` or first architecture is a family the table below knows, or
-  - it holds a key no text model has: `num_audio_codebook`, `audio_vocab_size`, `talker_config`, `code2wav_config`, `vocoder_config` and their like.
+- **In search**, a hit is speech by its task (`text-to-speech`, `text-to-audio`, `audio-to-audio`), or as an `any-to-any` model tagged with one, and transcription by its task (`automatic-speech-recognition`). One filed under both is both. `sources.Kind`, `sources.HitKinds`.
+- **In a descriptor**, a checkpoint is speech when its config holds a key only a model that answers in audio has (`num_audio_codebook`, `talker_config`, `vocoder_config` and their like), or its type or class says text to speech (`pkg/speech/detect.go`). A type that says speech to text, CTC or Whisper is never speech: it is a transcription model.
+- **By its repository**, weights that say nothing of themselves (torch checkpoints, bare graphs) are speech when their source files the repository under a speech task, and a transcription model when it files the repository under transcription.
+- **By its header**, a file whose architecture a runtime names as its own is what that runtime reads of the header (`runtimes.HeaderKinder`: audio.cpp reads the tasks of the spec a GGUF carries), else that runtime's kind (`runtimes.ArchLoader`, `Registry.ArchKinds`).
 
-  A config whose type or class says speech to text, CTC or Whisper is never speech, whatever keys it holds: a model that only listens carries a codec too. The real configs of Qwen2-Audio, Gemma 3n, Voxtral, Whisper and Kyutai's speech to text are fixtures that must stay language.
+There is no table of models. The descriptor keeps the config's model type as a label.
 
-  The descriptor keeps the family, the rate, the voices the config lists and the parts the checkpoint loads in its metadata. `descriptor.Revision` is 4, so stored descriptors are rebuilt.
-- The kind facet, the Kind column and `--kind speech` take the new name. Nothing else in the catalog changes.
+### Asking a catalog for a kind
 
-### Families
-
-A table in `pkg/speech/families.go`, read by the runtime, the gateway and the Voices page. It refines. A family it does not know still runs, as the last row.
-
-| Family | Clones | Designs | Presets | Streams itself | Most text at once |
-|---|---|---|---|---|---|
-| `omnivoice` | from a clip and its transcript | attributes, English and Chinese | none | no | 500 |
-| `qwen3_tts_base`, `_voice_design`, `_custom_voice` | Base | VoiceDesign | CustomVoice | yes | its own |
-| `cosyvoice3`, `chatterbox`, `higgs_audio`, `voxcpm2`, `index_tts` | from a clip | no | some | not measured | not measured |
-| anything else | tried, the runtime's refusal shown | passed as `instructions` | passed by name | no | not bounded |
-
-- For `omnivoice` the table also holds what a design may say (gender, age, pitch, whisper, ten English accents, twelve Chinese dialects), the thirteen sounds a text may hold (`[laughter]`, `[sigh]` and the rest), and that a clip is best at 3 to 10 seconds.
-- A Qwen3-TTS checkpoint does one task of its family, which its config names and its server demands in every request. So each is a family of its own, and its `task_type` rides every request.
-- A server nebu did not launch is known by its model's name alone. `speech.Named` finds the family a name holds, so a vLLM-Omni joined by address as `--runtime vllm-omni --model OmniVoice` is cut and cloned for as one nebu launched.
-- Only OmniVoice was run. The other rows were read from their published configs and from vLLM-Omni's source.
+A runtime filter becomes the formats and kind the runtime serves. A catalog that filters by task is asked by the kind's tasks (`sources.KindTasks`), one listing per task merged by the sort (`hubStreams`). A runtime may also name the task and tags its models carry (`runtimes.Catalogued`), which is how the catalog lists only what nebu's own transcription decodes. The Library facet is sent as a tag, since the hub reads no `library` parameter.
 
 ### Parts
 
-A speech checkpoint loads more than one set of weights. OmniVoice's repository holds `model.safetensors` and `audio_tokenizer/model.safetensors`, and the safetensors format makes those two groups, because a group is a directory.
+A speech server loads a repository as it was published, so a launch lays out every stored file of the repository where the repository had it (`repoLayout`).
 
-One rule, no table: **a weight group in a subdirectory of a speech checkpoint is a part of it.**
+- A runtime that knows which files its server loads beside the one it is given names them (`runtimes.Besider`): `audiocpp` the rest of the smallest package of the install's catalog that holds the file, or for a checkpoint in a repository no package is published in, the files the family listed under the repository's name reads from a model of the file's format (`sources` in its spec). The weight groups holding those files are the checkpoint's parts, and those are the required ones.
+- For a model whose runtime loads its repository as published and names no files (`Registry.LoadsParts`), every weight group at or below the checkpoint's directory is a part, none of them required. A part is stored as a component that remembers its checkpoint.
+- `Inspect` lists the parts. `Pull` brings them with the checkpoint unless `alone`, with the files at or below it that belong to no weight group.
+- A file the server wants and does not find is the server's to say. `nebu pull --file` adds one.
 
-- A part is stored as a group of its own, a component that remembers the checkpoint that loads it.
-- `Inspect` lists the parts. `Pull` brings them with the checkpoint unless `alone`.
-- A repository named with no group means its checkpoint: `nebu pull k2-fsa/OmniVoice`, `nebu run k2-fsa/OmniVoice`.
-- A launch links the checkpoint's files and each part under its own subdirectory into the prepared directory, and serves that. The loader finds `audio_tokenizer/` where the repository had it and reaches for nothing on the network.
-- A launch missing a part is refused before any process starts, naming the pull that brings it. Without the refusal the server dies twenty seconds in on a path it takes for a repository id.
-- The plan counts their bytes with the checkpoint's.
+## What a route takes
 
-The rule misses a loader that reads loose files beside the checkpoint, as VoxCPM2 reads `audiovae.pth` from the root. `nebu pull --file` joins such a file to the group by hand.
+A runtime says what its server's speech endpoint takes (`runtimes.SpeechTraits`): whether it reads a clip, instructions, a language, a seed and extra params, the formats it encodes, and how a request is written for it (`Wire`, `Members`). What depends on the model is read, never listed in nebu:
 
-## Runtime: vllm-omni
-
-A runtime of its own beside `vllm`, because what it serves is another kind, its form is another form, and its memory is planned another way (`pkg/runtimes/vllm_omni*.go`).
-
-| | |
+| Read from | What |
 |---|---|
-| ID, name | `vllm-omni`, vLLM-Omni |
-| Kind, formats, API | Speech, `safetensors`, OpenAI |
-| Requires | An NVIDIA GPU |
-| Installed by | The `vllm-omni` recipe, or adopting one already on the host |
-| Health | `/health`. An answer of 503 `unhealthy` is final, below |
-| Capabilities | `speech` |
+| The running server (`SpeechTraits.Queries`) | Voices from its voices listing. Settings from vLLM-Omni's OpenAPI schema. Languages where it lists them |
+| The model's own files | audio.cpp's spec in the GGUF header: voices, languages, request options. A llama.cpp projector's header: whether it writes audio and hears |
+| The install | vLLM-Omni's deploy config for the model: its default sampling params become settings. SGLang-Omni's speech request model, probed as a JSON schema, since its server publishes none (`runtimes.InstallSpeech`) |
 
-### The recipe
+The gateway asks a pool's servers when a listing or a request needs the answer, and keeps it a minute (`speechSaid`, `internal/gateway/speech_routes.go`).
 
-`vllm-omni` (`pkg/recipes/vllm_omni.go`). vLLM-Omni 0.32 wants Python 3.11 to 3.13 and this host has 3.14, so the recipe does not use the host's Python for the environment:
+## Runtimes
 
-1. `python3 -m venv`, then `pip install uv` into it. Any Python 3 does.
-2. `uv venv --python 3.12`, with `UV_PYTHON_INSTALL_DIR` inside the install. uv uses a matching Python on the host or downloads one, so removing the install removes it.
-3. `uv pip install vllm==V vllm-omni==V --torch-backend=auto`. One version for both, since they must match.
+Any model launches on any installed runtime. Whether a server loads it is the server's to say, and triage reads why from its log. The launch form offers the runtimes that serve a kind the model is, whatever its format, the ones that list themselves for it first.
 
-vllm-omni names no vllm among its requirements, so installing the plugin alone brings no vllm and no `venv/bin/vllm`. With no version set, the recipe therefore runs step 3 in two: `uv pip install --no-deps vllm-omni` settles the latest version this Python takes, and the environment's Python reads that version and runs step 3 with it. Unpinned on 0.34.0 it resolved 263 packages, where the plugin alone resolved 153.
+| Runtime | Serves | Install |
+|---|---|---|
+| `vllm-omni` | Speech and omni checkpoints through vLLM's Omni plugin, NVIDIA | recipe (PyPI), adopt |
+| `sglang-omni` | Speech and transcription through SGLang's Omni pipelines, NVIDIA | recipe (PyPI or a ref), adopt |
+| `llamacpp` | Speech where the projector writes audio, transcription where it hears. A stored projector that writes audio loads with its model. Any other stays off until named | as before |
+| `audiocpp` | The families of audio.cpp, from GGUF and safetensors: speech, transcription and its other tasks, by the task of the launch | release, recipe, adopt |
+| `nebu-hear` | Transcription inside the nebu binary: a NeMo transducer in ONNX form on ONNX Runtime | recipe (PyPI), adopt |
 
-Variables: `version`, `python`, `extras`, `backend`. It ran in 73 seconds cold and 29 warm, to 9.1 GB. The install is probed for its version and for the 77 model types it registers.
+- **vllm-omni** (`pkg/runtimes/vllm_omni*.go`). `vllm serve <dir> --omni`, the directory named as the repository since the server resolves some pipelines by name. Launch settings are laid over the install's deploy config for the model type. What the launch serves is read from the `Supported tasks` line of its log. A 503 `unhealthy` health answer is final and restarts the instance.
+- **sglang-omni** (`pkg/runtimes/sglang_omni*.go`). `sgl-omni serve --model-path <dir>`. The server cannot bind port zero, so a launch reserves a port (`runtimes.PortNamer`).
+- **audiocpp** (`pkg/runtimes/audiocpp*.go`). The server starts a model under a family. A launch that names none takes it from the GGUF header where audio.cpp's converter wrote one, else from the install's own catalog (`model_specs/<family>.json` beside the server, which a release ships and the recipe copies): the family whose package holds the file, or the only one published in the repository. Failing that it is the family the install lists under a name the model goes by: its config's `model_type`, its architecture, its repository's name. A model that matches nothing is launched under its `model_type` as audio.cpp spells one, or with no family, and the server answers. The spec the route's traits are read from is the header's, else the catalog's. The server is given the stored file at its place in a layout of the repository, so what the family loads beside it is found. The launch form offers the families and backends the install lists (`runtimes.InstallChoices`, `ParamState.choices`). The launch itself refuses nothing.
+- **nebu-hear** (`pkg/asr`, `nebu hear`). No cgo: ONNX Runtime is a shared library opened at run time. The engine reads the decoder's state shape from the graph and decodes TDT and RNN-T exports greedily. Recordings longer than 40 seconds are cut at pauses. Non-WAV input goes through the host's `ffmpeg`.
 
-### The launch
-
-`vllm serve <prepared dir> --omni --host H --port P --served-model-name NAME --deploy-config <generated> --step-execution`, offline (`HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`), its own voice store pointed inside the prepared directory.
-
-| Param | |
-|---|---|
-| `max_num_seqs` | Requests one step batches. 4 for OmniVoice, since batching bought nothing on this card and each slot costs idle memory |
-| `num_inference_steps` | The family's own, 32 for OmniVoice. 16 halves the time |
-| `dtype` | The checkpoint's. `float16` is 1.4 GB smaller and more than twice as fast, and Whisper heard no difference |
-| `step_execution` | On. A request whose caller left stops between steps, where without it the GPU works to the end of what nobody is waiting for |
-| `gpu_memory_utilization`, `deploy_config`, `stage_overrides`, `stage_init_timeout`, `trust_remote_code` | Advanced |
-
-The step count and the slots are set through a deploy config nebu writes into the prepared directory, extending the one vLLM-Omni packages for the family. `--default-sampling-params` does not reach the speech path, and per step execution fails every request without a step count.
-
-### The plan
-
-- Every tensor group on the device, the parts' with the checkpoint's.
-- No cache term. 1.36 GiB for the framework, 130 MiB a slot, and what a request takes at the family's bound for each slot.
-- What requests take is kept apart from what a launch holds at readiness (`MemoryPlan.serving_bytes`, stored with the plan), so that calibration, which learns from readiness, does not learn the headroom away. The first launch taught it a gigabyte of error before this.
-- At the defaults: 6.0 GB planned, 5.1 GB held idle, 6.06 GB with four 500 character requests running. At `float16`, two slots, sixteen steps: 3.9 GB planned, 3.5 GB held.
-
-### Staying up
-
-Two failed executions in a row and vLLM-Omni answers its health as unhealthy for good, while its process lives on.
-
-- A runtime may say a health answer is final (`runtimes.HealthFinal`). An instance out of traffic whose runtime says so is stopped and launched again, through the path a crash takes.
-- Measured: two failing requests sent straight at the server, the instance restarted four seconds later, ready again 36 seconds after the trip. The kept log ends with the reason, and triage names the breaker and the request that tripped it.
-- The gateway keeps the two shapes a client could trip it with from reaching it: a text past the bound, and a step count below one.
-- A launch that speaks and answers no chat reads no chat template. OmniVoice ships Qwen's, and was listed as a model that thinks and calls tools.
-
-### Load and capacity
-
-`Capacity` is `max_num_seqs`. Metrics are `vllm_omni:num_requests_running` and `vllm_omni:num_requests_waiting`.
 
 ## Gateway: speech
 
@@ -199,60 +149,66 @@ OpenAI's fields, and beside them what open models take. Every field beyond OpenA
 | `voice` | A nebu voice by name or `{"id": "voice_…"}`, else the runtime's own preset by that name |
 | `instructions` | A style or a design, over the voice's own |
 | `response_format` | `mp3`, `opus`, `aac`, `flac`, `wav`, `pcm`. Default `mp3` |
-| `speed` | 0.25 to 4 |
+| `speed` | A rate, the runtime's to bound |
 | `stream`, `stream_format` | `audio` or `sse`, events carrying `pcm`, `wav` or `mp3` |
 | `language` | A name or a code, over the voice's own |
 | `ref_audio`, `ref_text` | A clip for this request alone, a data URL or a link fetched through the outbound guard |
 | `seed`, `extra_params` | Passed to a runtime that takes them |
 
-### Voices
+### Gateway: transcription
+
+`chat.Transcription` has a stage of its own (`internal/gateway/transcription.go`).
+
+- **A request naming no model** goes to the default: the one Settings name, else the first route with a transcription endpoint, else the first audio chat model.
+- **An audio chat model** transcribes through the gateway: the recording is cut at pauses into windows of 30 seconds, 10 when times are asked for, and each is sent in a chat as an `input_audio` part. The gateway answers `json`, `text`, `verbose_json`, `srt`, `vtt` and a stream of `transcript.text.delta` events.
+- **A server that answers fewer formats** says which (`TranscriptionTraits.Formats`). Asked for another, the gateway asks for one the server answers and makes text from JSON and subtitles from timed segments. A format it can make from none of them goes to the server as it was asked.
+
+## Voices
 
 `voice` is looked up among the caller's voices and the shared ones before the request is decided. A voice found is written into the body in the upstream's own terms and `voice` is taken out:
 
 | The voice is | A runtime taking a clip gets | A runtime taking names alone gets |
 |---|---|---|
-| Cloned | `ref_audio` as a data URL, `ref_text`, `language` | Refused: "model tts-1 speaks in its own voices by name and takes no recording to speak from" |
-| Designed | The same, from the clip the design was frozen into, with its `instructions` | Refused the same way |
+| Cloned | `ref_audio` as a data URL, `ref_text`, `language` | The same, which is the runtime's to take or refuse |
+| Designed | The same, from the clip the design was frozen into, with its `instructions` | The same |
 | A preset | `voice: <preset>` | `voice: <preset>` |
 
 The request's own word stands over the voice's wherever it has one: `instructions`, `language`, `speed`, a setting in `extra_params`, even a `ref_audio` of its own, which leaves the voice only its style.
 
 A name nobody holds is what every OpenAI client sends, since OpenAI requires one. Sent to a model that has no voice by that name, it is spoken in the default voice of Settings when one is set, in the voice held for the caller otherwise, and the trace says which name was not held. Sent to a provider, it is the provider's to judge.
 
-What a runtime takes is `SpeechTraits` (`pkg/runtimes/speech.go`), said by the runtime beside its audio capabilities:
-
-| Trait | Says |
-|---|---|
-| `Reference`, `Transcript` | It speaks from a clip, and whether the clip needs its words |
-| `Instructions`, `Language`, `Seeds`, `Extras` | Which of the fields beyond OpenAI's it reads. The rest are taken out |
-| `Streams` | It answers `pcm` and `wav` as it makes them |
-| `MaxInput` | The most characters one request may hold, zero for a runtime that cuts a long text itself |
-| `AnyVoice`, `Presets` | Whether a name it does not list is still its own to judge, and the names it speaks in |
-| `Formats`, `Rate` | What it encodes, and the rate of its bare samples |
-| `Always` | Members every request to it carries, such as the `task_type` of a checkpoint that does one task of its family |
-| `Least` | The least each setting in `extra_params` may be, for a runtime that fails on a smaller one where it should refuse it |
-
-`vllm-omni` says them by family. A relay, an attached pool and an instance on another member say OpenAI's: names alone and any name, six formats, streams, cuts its own text.
+What a runtime's endpoint takes is `SpeechTraits`, above. A relay, a pool joined by address and an instance on another member are taken as OpenAI's: any voice name, six formats, streams.
 
 The lookup happens on the node the request entered, where the caller is known, so a forwarded request carries the clip and the member serving it needs no voice of its own.
 
+### A format the server does not encode
+
+A request for `mp3`, `opus`, `aac` or `flac` on a route that encodes none of them is still answered: the gateway asks the route for WAV and the host's `ffmpeg` encodes it, whole. On a host without `ffmpeg` the request goes to the route as it was asked.
+
+### Settings
+
+A route's settings are the ones it lists (`SpeechRoute.params`). A request names them in `extra_params`, a voice keeps a value for each by name, and the Voices page draws them with the form launch settings are drawn with.
+
+- No value is checked. A number outside the range, a word outside the choices and a value of another type are sent, written as the type the route lists where they read as it.
+- A setting the route does not list is sent as it is.
+
+### Text in as it is written
+
+`WS /v1/audio/speech/stream` (`internal/gateway/speech_stream.go`) takes text as it is written and answers audio as it is made, in front of every speech route. It is vLLM-Omni's protocol (`session.config`, `input.text`, `input.done`, `session.close` in, `audio.start`, binary frames, `audio.done`, `session.done` out) with `input_format`, `paced` and `split_granularity` beside it. Each sentence is one request to `/v1/audio/speech` through the gateway itself, made a little ahead of playback (`teller.go`).
+
 ### Whole or in segments
 
-A runtime says two things of itself that decide this: whether it streams audio as it makes it, and the most characters it takes in one request. OpenAI's and anything that says nothing: streams, no bound. OmniVoice on vLLM-Omni: does not stream, and is bounded at 500.
+A runtime says whether its endpoint streams audio as it makes it. OpenAI's and anything that says nothing streams.
 
 | The request asks for | The runtime streams | What happens |
 |---|---|---|
 | anything | yes | **Whole.** One upstream request, its answer relayed as it comes |
 | `pcm` or `wav`, or events | no | **Segmented**, below, however short the text: audio starts with the first sentence |
-| `mp3`, a text the runtime takes at once | no | **Whole.** One request, the runtime's own file |
-| `mp3`, a longer text | no | **Segmented**, each segment asked for as `mp3` and their frames written one after another |
-| `opus`, `flac`, `aac`, a longer text | no | Refused, saying which formats are spoken a segment at a time. Their pieces do not play as one |
-
-So the default request of every OpenAI client, `mp3` with no thought for length, works on a model that would run out of memory on it.
+| any other format | no | **Whole.** One request, the runtime's own file |
 
 Segmented:
 
-1. **Split.** `speech.Split` cuts the text at sentence ends, never inside a number, an abbreviation or a `[sound]`. The first segment is short, a clause of at most 80 columns, so audio starts early. Later ones are whole sentences joined up to 240, about fifteen seconds, or up to the runtime's bound when that is less. It knows CJK and Indic sentence marks and cuts by width where a script has no spaces.
+1. **Split.** `speech.Split` cuts the text at sentence ends, never inside a number, an abbreviation or a `[sound]`. The first segment is short, a clause of at most 80 columns, so audio starts early. Later ones are whole sentences joined up to 240, about fifteen seconds. It knows CJK and Indic sentence marks and cuts by width where a script has no spaces.
 2. **First alone, then two.** The first segment is the request itself, sent down the decision's endpoints and read whole before anything else is asked for. A runtime that batches finishes a batch together, so a first sentence sent with others would wait for them. After it, two segments are made ahead of the one being written, to the endpoint the first went to. A third bought nothing where it was measured.
 3. **Write in order.** Each finished segment is written at once: raw for `pcm`, as frames for `mp3` with each file's ID3 tag and length table left out, as `speech.audio.delta` events when asked. The first write stamps the trace's first token time, which is the time to first audio.
 4. **A WAV is a file.** Asked for plainly, a `wav` is kept until it is whole and sent with a header that says how long it is, as programs reading one expect. Asked for with `stream` or `stream_format`, it starts at once under a header that says it runs to the end, as OpenAI's does. A file past 16 MiB of samples is written as it comes after all.
@@ -260,13 +216,10 @@ Segmented:
 
 A client that goes away cancels what is in flight.
 
-What never reaches a runtime, because of what one does with it:
+What a request carries reaches the runtime as it was sent, and the runtime is the one that refuses it: a clip of any length and in any container, with its words or without, a format, a speed, an empty text. A link in `ref_audio` is fetched by the gateway through its outbound guard and sent as the recording. Two things are settled here:
 
-- A clip longer than twenty seconds or shorter than two. A request's own `ref_audio` is decoded, brought to one channel at 24 kHz, trimmed of its quiet ends and cut to length exactly as a kept voice's clip was, and a link is fetched by the gateway through its outbound guard.
-- A clip without its words, to a runtime that needs them.
-- A voice name the runtime does not speak in.
-- More text in one request than the runtime's bound.
-- A setting in `extra_params` below the least the runtime says it takes. OmniVoice fails on zero steps, and two failures end it.
+- A voice name the route does not list, as above.
+- More text in one request than a segment holds, on a route that does not stream.
 
 ### Held voices
 
@@ -305,11 +258,11 @@ data: {"type":"speech.audio.done","duration":3.2,"segments":4,"usage":{"input_to
 
 A voice is a record: how to sound, kept once, usable from every surface (`proto/nebu/v1/voice.proto`, `internal/voices`).
 
-- **Cloned.** A recording or an upload. The daemon decodes it (WAV in Go, anything else through `ffmpeg` when the host has it, else refused naming what it reads), mixes to mono, trims the quiet from both ends, refuses under 2 seconds, cuts past 20 with a fade, and keeps it as 24 kHz 16 bit WAV. With no transcript given, the default transcription route writes one, shown to be corrected: a wrong transcript is the usual cause of a bad clone.
+- **Cloned.** A recording or an upload. A WAV file is kept as it is: its rate, its channels, its whole length. Anything else is decoded through `ffmpeg` when the host has it, else refused naming what the host reads, and kept as the WAV it decoded to. With no transcript given, the default transcription route writes one where one is ready, and the voice is kept without where none is.
 - **Designed.** `instructions` and a sentence go to the speech route once. The clip that comes back is kept as the voice's sample, with the sentence as its transcript. From then on a designed voice is a cloned one with its design beside it, the same on every request, with no seed. A take heard and liked in the page is the one kept.
 - **Preset.** A name the runtime knows.
 
-A voice also carries a language, a speed, settings for its model (sent as `extra_params`), whether every account may speak with it, and for a shared clone who consented.
+A voice also carries a language, a speed, settings for its model (sent as `extra_params`), whether every account may speak with it, and a note of who consented where one was written.
 
 ### Kept
 
@@ -434,7 +387,6 @@ A route's own policy (in flight, rate, timeouts) binds each leg as it binds any 
 | A segment of a WAV file fails | 502 naming the segment | No half file is sent |
 | The text is one sentence of 5,000 characters | Cut by width at a space, never mid word | |
 | The runtime's rate is not the session's | Nothing | Resampled |
-| A setting the runtime fails on | 400 naming the setting and its least | It never reaches the runtime |
 | Listen fails in a session | `…input_audio_transcription.failed`, the turn is dropped, the session lives | |
 | Listen hears nothing | The turn is dropped quietly | No think request is made on silence |
 | Think fails | `response.done` with `failed` and the reason | The session lives, the user's item stands |
@@ -455,15 +407,15 @@ A page at `/voices`, in the rail, open to every role that chats (`web/nebu/src/l
 
 - A list: name, what it is, kind, model, language, the clip's length. "Hear it" speaks a sentence in the voice. The menu edits it, plays its clip, deletes it.
 - **New voice**, three ways, each heard before it is kept.
-  - *From a recording.* Record or choose a file. The browser decodes it to 24 kHz, the daemon says what it will keep of it and writes out what it says, to be corrected.
-  - *From a description.* The family's own vocabulary as selects when it has one (OmniVoice: gender, age, pitch, style, accent, dialect), free text otherwise, a sentence, Generate, and Another take until one is liked. The take heard is the clip kept.
+  - *From a recording.* Record or choose a file. A WAV file goes to the daemon as it is and anything else is decoded by the browser first. The daemon says how long it is and writes out what it says.
+  - *From a description.* Free text, a sentence, Generate, and Another take until one is liked. The take heard is the clip kept.
   - *One of a model's own.* The names the route lists.
 - Settings has a Speech card: the default routes and the default voice, which must be one shared with every account.
 
 ### Chat
 
-- **Read aloud** asks for `pcm` and plays it as it arrives through one `AudioContext` (`src/lib/audio/pcm.ts`), so a long answer starts speaking after its first sentence where it used to wait for the whole clip. The voice is picked from the voices kept and the model's own. A provider's route still takes a name typed in. The browser's voice stays as the fallback it is.
-- **Read as it is written.** With the switch on, each sentence of an answer is spoken as soon as the next one has begun. Stopping it leaves the rest of that answer unread.
+- **Read aloud** asks for `pcm` and plays it as it arrives through one `AudioContext` (`src/lib/audio/pcm.ts`), so a long answer starts speaking after its first sentence where it used to wait for the whole clip. The voice is picked from the voices kept and the model's own. It is always picked and never typed: the voices kept, then the model's own, each with what the model says of it. The browser's voice stays as the fallback it is.
+- **Read as it is written.** With the switch on, an answer's text goes into one speech socket as it arrives and is spoken a sentence at a time, each once and back to back. Before, the finished answer was read again from the top a second into the first reading. Stopping it leaves the rest of that answer unread.
 - **Talk.** A button beside the microphone opens a call over `/v1/realtime` (`talk.svelte.ts`):
   - The microphone through an `AudioWorklet` at 24 kHz with the browser's echo cancelling on, so the model does not hear itself.
   - A ring that swells with whoever is speaking, a mute, a hang up.
@@ -474,6 +426,9 @@ A page at `/voices`, in the rail, open to every role that chats (`web/nebu/src/l
 - Speech routes stay out of the chat model picker.
 
 ### Serve and Models
+
+- **Launch offers every runtime the host has installed**, the ones that say they serve the model first. A model goes on any of them: whether a server loads it is the server's to say, and its log, read by triage, says why when it does not. A relay is offered only for the provider reference it reaches.
+- A route that transcribes has a box to send it a recording, beside the one that speaks a sentence.
 
 - The Kind column, facet and badges take Speech. Launch and the slot editor draw the `vllm-omni` form from its params as they draw every runtime's, and Launch lists a speech checkpoint's missing parts with their pull buttons, as it does a diffusion model's.
 - A speech model's instance panel has a box to type a sentence and hear it, with the time to first audio.
@@ -503,11 +458,10 @@ The MCP instructions have a section: what a speech model is, that a voice is mad
 
 - **WebRTC and SIP.** The WebSocket alone.
 - **Discord voice channels.** They need an Opus encoder, and the binary is built without cgo.
-- **Encoding compressed audio in the gateway.** A whole request gets the runtime's own `mp3` or `opus`. What the gateway joins is samples and `mp3` frames.
+- **Encoding compressed audio as it is made.** A whole request gets the runtime's own `mp3` or `opus`, or one `ffmpeg` makes of the route's WAV once it is whole. What the gateway joins as it streams is samples and `mp3` frames.
 - **Transcripts as they are heard.** A turn's words arrive when the turn ends.
 - **A conversation's tool servers in a call.** A route's own tools run. The ones a chat picks for itself ride request headers a browser's socket cannot send.
 - **Music and sound effects.** The kind and the route would take them. Nothing here shapes their requests.
-- **A second managed engine.** The seam is `SpeechServer` and `SpeechTraits`. An engine for hosts without an NVIDIA GPU is the next one through it.
 - **Voice conversion, diarization, word timestamps.**
 - **A learned turn detector.** The interface is there for one.
 
@@ -516,9 +470,9 @@ The MCP instructions have a section: what a speech model is, that a voice is mad
 By tests, in the tree:
 
 - `pkg/audio`: WAV round trips in every sample format, G.711, the resampler, the turn detector on voiced sound over hum, hiss and clicks, MP3 frames against a real encoder's file.
-- `pkg/speech`: the splitter over numbers, abbreviations, quotes, CJK, one enormous sentence, text arriving a token at a time. `Speakable` and the streaming `Cleaner`. Detection against the real published configs of fourteen models. Families by name.
-- The runtime: the command and deploy config of a launch, the prepared directory's links, the plan's bytes, the traits of each family, the final health answer, triage.
-- The gateway against a fake runtime that answers whole clips: segments in order in every format, a WAV whole and streamed, events, each refusal, voices of all three kinds against both kinds of runtime, the held voice across requests and callers and four requests at once, the default voice, a server joined by address.
+- `pkg/speech`: the splitter over numbers, abbreviations, quotes, CJK, one enormous sentence, text arriving a token at a time. `Speakable` and the streaming `Cleaner`.
+- The runtimes: the prepared directory's links, the final health answer, triage.
+- The gateway against a fake runtime that answers whole clips: segments in order in every format, a WAV whole and streamed, events, a request the runtime refuses, voices of all three kinds against both kinds of runtime, the held voice across requests and callers and four requests at once, the default voice, a server joined by address.
 - Realtime against fake listen, think and speak routes: a turn end to end, talking over an answer with a truncate, turns owed an answer, a noise that cuts an answer off, audio kept to playback, a function call, a transcription session, each failure, the limits, keys from a browser, a runtime handed the socket.
 - MCP tools and CLI commands against fakes, the call from a terminal with stand-in recorder and player.
 - `go test ./...`, the race detector on the packages touched, `go vet`, `staticcheck`, `buf lint`, `npm run check`. The race detector found one fault of the design: an answer of four segments or more could stop for good in a call, its later segments having taken the places its second needed. Segments now take their places in order.
@@ -534,9 +488,23 @@ By running it, on this host, an RTX 3080 Ti:
 - A call in a headless browser with a recorded microphone, against the stub: both turns joined the thread and the conversation was saved.
 - The breaker tripped on purpose, and the instance came back by itself.
 
+On 2026-12-03, through a scratch daemon on this host:
+
+- Recipes built: `audiocpp` (CUDA), `sglang-omni` (PyPI 0.2.0), `vllm-omni` (0.34.0), `onnxruntime`.
+- `audiocpp`: Kokoro spoke through the gateway with its voices, languages and settings read from its header, and Moonshine transcribed it word for word. The launch form listed the install's 161 families.
+- `audiocpp` 0.9.7 with `Zyphra/ZONOS3-Mini`: `backbone-ptq` listed two parts, `zac-keep2` and `spk-encoder`, and pulled with them. It launched with `--family zonos3` taken from the install's catalog, on Vulkan, and spoke through the gateway: with a voice name it does not list, with a clip in `ref_audio`, and in a voice kept from a 9.7 second 44.1 kHz recording, which was kept at that length and rate.
+- `audiocpp` built from `main` by the recipe, the catalog copied beside the server: `Ekam/Libra-TTS` `model` listed `codec` as its required part from the family's spec, launched from `model.safetensors` with `--family libra_tts` taken from the model's own name, and spoke through the gateway as `wav` and `mp3`, its eight voices and sixteen languages listed from the spec. Release 0.9.7 has no such family and says so itself.
+- The launch form in headless Chromium: a family and a task the install does not list, typed into their fields, were taken and rendered into the command.
+- `nebu-hear`: `istupakov/parakeet-tdt-0.6b-v3-onnx` `int8` transcribed WAV and WebM as `json`, `verbose_json`, `text` and `srt`.
+- `vllm-omni`: `k2-fsa/OmniVoice` at `float16` spoke. Its settings came from the server's schema and the install's deploy config, and a request's `extra_params` reached it as members.
+- `llamacpp`: `ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF` spoke with nothing but the model named, its projector loaded and planned.
+- `sglang-omni`: `openai/whisper-tiny` launched on the GPU and transcribed, `srt` included. The install's speech request schema was probed.
+- The catalog against the live hub: a page for each of `audiocpp` and `nebu-hear`.
+- The web app in headless Chromium: the launch form, the instance panel, the voice editor and Settings, with no console errors.
+
 Not run:
 
-- Any speech family but OmniVoice.
+- Speech on `sglang-omni`. No model it speaks fits beside what this card already holds.
 - A language model and a transcription model beside OmniVoice in one call. The card had room for one model, so the stub stood in for the other two legs.
 - Talking over an answer with a real microphone and real speakers, in the browser or the terminal. The path is tested against fakes.
 - A speech model on another member of a mesh.

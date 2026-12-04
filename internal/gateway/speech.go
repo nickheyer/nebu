@@ -9,18 +9,20 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	"net/http"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/audio"
-	"github.com/nickheyer/nebu/pkg/datalayer"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/requestcontrol"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/speech"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -49,9 +51,9 @@ const (
 	headerDuration   = "X-Audio-Duration-Seconds"
 )
 
-// What the gateway reads of instances that speak, which a reader may leave out
+// Instances that speak, which a reader may leave out.
 type speechInstances interface {
-	// What the instance's speech endpoint takes, nil for an instance this node does not run or one that does not speak
+	// Nil for an instance this node does not run or one that does not speak.
 	Speech(instanceID string) *runtimes.SpeechTraits
 }
 
@@ -116,6 +118,22 @@ func (r *speechRequest) voice() string {
 	return ""
 }
 
+// The sample rate an answer names for bare samples, zero for none: in vLLM-Omni's header, SGLang-Omni's, or
+// llama.cpp's content type.
+func answeredRate(h http.Header) int {
+	for _, name := range []string{headerSampleRate, "X-Sample-Rate"} {
+		if n, err := strconv.Atoi(strings.TrimSpace(h.Get(name))); err == nil && n > 0 {
+			return n
+		}
+	}
+	if _, params, err := mime.ParseMediaType(h.Get("Content-Type")); err == nil {
+		if n, err := strconv.Atoi(params["rate"]); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
 // The format asked for, OpenAI's default when none is
 func (r *speechRequest) format() string {
 	if f := strings.ToLower(strings.TrimSpace(r.str("response_format"))); f != "" {
@@ -163,21 +181,35 @@ func (x *exchange) speechVoice(ctx context.Context) error {
 		return nil
 	}
 	defaults := x.g.voiceDefaults()
+	// The route the request is bound for, a voice made for one route naming it where the request names none
+	side := func(v *v1.Voice) *speechSide {
+		return x.g.sideOf(firstOf(x.model, r.str("model"), v.GetModel(), x.g.DefaultSpeechRoute()))
+	}
+	own := func(s *speechSide) []*v1.ModelVoice { return x.g.own(s, time.Now().Add(speechSaidWait), false) }
 	ref := r.voice()
-	if ref == "" && !r.has("ref_audio") && !r.has("instructions") {
+	// A request with no voice and no clip is spoken in the default voice. Instructions describe a voice only to a
+	// model that speaks from a clip, and are a style to any other
+	fallback := ref == "" && !r.has("ref_audio") && defaults.GetVoice() != "" && (!r.has("instructions") || !side(nil).traits.Reference)
+	if fallback {
 		ref = defaults.GetVoice()
 	}
 	changed := false
 	if ref != "" && x.g.voices != nil {
 		got, err := x.g.voices.Resolve(ctx, x.who.account, ref)
-		// A name nobody holds, sent to a model that has no voice by that name, is spoken in the default voice when one
-		// is set: every OpenAI client must name a voice, and most name one of OpenAI's
+		// A name nobody holds, on a route with no voice of that name, is spoken in the default voice: OpenAI clients
+		// must name a voice, and most name one of OpenAI's
 		if d := defaults.GetVoice(); errors.Is(err, voices.ErrUnknownVoice) && d != "" && d != ref {
-			route := firstOf(x.model, r.str("model"), x.g.DefaultSpeechRoute())
-			if traits := x.g.routeSpeech(route); !traits.AnyVoice && !slices.Contains(traits.Presets, ref) {
+			if s := side(nil); !s.traits.AnyVoice && !lists(own(s), ref) {
 				if got, err = x.g.voices.Resolve(ctx, x.who.account, d); err == nil {
-					x.unheld = ref
+					x.unheld, fallback = ref, true
 				}
+			}
+		}
+		var to *speechSide
+		if err == nil {
+			// The default voice applies only where the route can speak it
+			if to = side(got.Voice); fallback && !to.speaksIn(own(to), got.Voice) {
+				err = voices.ErrUnknownVoice
 			}
 		}
 		switch {
@@ -187,18 +219,16 @@ func (x *exchange) speechVoice(ctx context.Context) error {
 		case err != nil:
 			return err
 		default:
-			x.apply(r, got)
+			x.apply(r, got, to.traits.Params)
 			changed = true
 		}
 	}
-	// A clip the request brings itself is made what a kept voice's clip is before any runtime sees it: fetched here
-	// when it is a link, through the guard on outbound requests, then decoded, trimmed and cut to length. A runtime
-	// takes whatever it is sent, and a minute of audio is enough to run one out of memory
-	own, err := x.ownClip(ctx, r)
+	// A clip the request links to is fetched here, through the guard on outbound requests
+	brought, err := x.ownClip(ctx, r)
 	if err != nil {
 		return err
 	}
-	changed = changed || own
+	changed = changed || brought
 	// A request naming no model is spoken by the one the settings name, or by the first ready route that speaks
 	if x.model == "" {
 		if model := firstOf(r.str("model"), x.g.DefaultSpeechRoute()); model != "" {
@@ -218,49 +248,23 @@ func (x *exchange) speechVoice(ctx context.Context) error {
 	return nil
 }
 
-// Normalizes the clip a request carries as its own, answering whether the request changed. A clip a voice just laid
-// in is already what it should be
+// Fetches the clip a request links to and lays it in as the recording itself, answering whether the request
+// changed. Any other clip goes as it came
 func (x *exchange) ownClip(ctx context.Context, r *speechRequest) (bool, error) {
-	if !r.has("ref_audio") {
-		return false, nil
-	}
 	clip := r.str("ref_audio")
-	if x.voiceClip != "" && x.voiceClip == clip {
+	if !strings.HasPrefix(clip, "http://") && !strings.HasPrefix(clip, "https://") {
 		return false, nil
 	}
-	var data []byte
-	switch {
-	case strings.HasPrefix(clip, "http://"), strings.HasPrefix(clip, "https://"):
-		fetched, err := x.g.fetchClip(ctx, clip)
-		if err != nil {
-			return false, bad("ref_audio %s: %v", clip, err)
-		}
-		data = fetched
-	default:
-		parsed, _, ok := audio.ParseDataURL(clip)
-		if !ok {
-			return false, bad("ref_audio is a link or a data URL holding the recording, such as data:audio/wav;base64,...")
-		}
-		data = parsed
-	}
-	if x.g.voices == nil {
-		// With nothing to decode it by, the clip goes as it came, a link as the bytes it led to
-		if data, _, ok := audio.ParseDataURL(clip); ok && len(data) > 0 {
-			return false, nil
-		}
-		r.set("ref_audio", audio.DataURL(data))
-		return true, nil
-	}
-	normal, err := x.g.voices.Normalize(ctx, data)
+	data, kind, err := x.g.fetchClip(ctx, clip)
 	if err != nil {
-		return false, bad("ref_audio: %v", strings.TrimPrefix(err.Error(), voices.ErrVoice.Error()+": "))
+		return false, bad("ref_audio %s: %v", clip, err)
 	}
-	r.set("ref_audio", audio.DataURL(audio.WriteWAV(normal)))
+	r.set("ref_audio", "data:"+kind+";base64,"+base64.StdEncoding.EncodeToString(data))
 	return true, nil
 }
 
-// Lays a voice over a request, the request's own word standing wherever it has one
-func (x *exchange) apply(r *speechRequest, got *voices.Resolved) {
+// Lays a voice over a request, the request's own members winning. params are the settings the route lists.
+func (x *exchange) apply(r *speechRequest, got *voices.Resolved, params []*v1.Param) {
 	v := got.Voice
 	x.voice = v.GetName()
 	r.drop("voice")
@@ -269,9 +273,7 @@ func (x *exchange) apply(r *speechRequest, got *voices.Resolved) {
 	if r.has("ref_audio") {
 		clip = nil
 	}
-	fields := voices.Fields(v, clip)
-	x.voiceClip, _ = fields["ref_audio"].(string)
-	for name, value := range fields {
+	for name, value := range voices.Fields(v, clip, params) {
 		switch {
 		case name == "extra_params":
 			merged, _ := value.(map[string]any)
@@ -289,23 +291,31 @@ func (x *exchange) apply(r *speechRequest, got *voices.Resolved) {
 	}
 }
 
-// Reads a clip a request links to over the guarded outbound client
-func (g *Gateway) fetchClip(ctx context.Context, link string) ([]byte, error) {
+// Reads a clip a request links to over the guarded outbound client, with the media type it was served as
+func (g *Gateway) fetchClip(ctx context.Context, link string) ([]byte, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	resp, err := g.images.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("answered %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("answered %d", resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", err
+	}
+	kind, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if !strings.HasPrefix(kind, "audio/") {
+		kind = http.DetectContentType(data)
+	}
+	return data, kind, nil
 }
 
 // The voice defaults in force, none when nothing reads the settings
@@ -316,35 +326,14 @@ func (g *Gateway) voiceDefaults() *v1.VoiceDefaults {
 	return g.defaults()
 }
 
-// What the endpoint the decision picked takes when asked to speak: what its instance says, OpenAI's own for one that
-// says nothing, as a provider's or a server joined by address
-func (x *exchange) speechTraits() *runtimes.SpeechTraits {
-	if s, ok := x.g.instances.(speechInstances); ok && len(x.dec.Endpoints) > 0 {
-		if t := s.Speech(x.dec.Endpoints[0].Labels()[datalayer.LabelInstance]); t != nil {
-			return t
-		}
-	}
-	return x.g.poolSpeech(x.pool)
+// How the pool the decision picked speaks.
+func (x *exchange) side() *speechSide {
+	return x.g.poolSide(x.model, x.pool, x.pool.ID != "")
 }
 
-// What the gateway reads of a runtime's speech where no instance here speaks for an endpoint
+// A runtime's speech where no instance here speaks for an endpoint, as for a server joined by address.
 type speechRuntimes interface {
-	// What the runtime's speech endpoint takes when it serves a model known by name alone, nil for a runtime that
-	// says nothing of itself
 	Speech(runtimeID, model string) *runtimes.SpeechTraits
-	// The speech family of that model, empty when its name holds none
-	SpeechFamily(runtimeID, model string) string
-}
-
-// What a pool's speech endpoints take when no instance here says: its runtime's word for a model of the pool's name,
-// as for a server joined by address, and OpenAI's own for a runtime that says nothing
-func (g *Gateway) poolSpeech(pool datalayer.Pool) *runtimes.SpeechTraits {
-	if r, ok := g.runtimes.(speechRuntimes); ok && pool.Runtime != "" {
-		if t := r.Speech(pool.Runtime, pool.Model); t != nil {
-			return t
-		}
-	}
-	return runtimes.OpenAISpeech()
 }
 
 // Speaks a text. A runtime that cuts a long text and streams its audio itself is sent the request whole. For one
@@ -362,40 +351,25 @@ func (x *exchange) speech(ctx context.Context) {
 		x.passthrough(ctx, nil)
 		return
 	}
-	traits := x.speechTraits()
+	side := x.side()
+	traits := side.traits
 	format, events := r.format(), r.events()
-	samples := format == formatPCM || format == formatWAV
-	// The formats whose pieces may be written one after another and still play as one
-	joins := samples || format == formatMP3
-	text := r.str("input")
-	chars := utf8.RuneCountInString(text)
-	over := traits.MaxInput > 0 && chars > traits.MaxInput
-	segmented := !traits.Streams && joins && (samples || events || over)
-	switch {
-	case strings.TrimSpace(text) == "":
-		x.fail(bad("input is required, the text to speak"))
-		return
-	case events && !joins:
-		x.fail(bad("a stream of events carries pcm, wav or mp3, not %s, whose pieces do not play one after another", format))
-		return
-	case r.has("ref_audio") && !traits.Reference:
-		x.fail(bad("model %s speaks in its own voices by name and takes no recording to speak from, so it cannot speak in a cloned or designed voice", x.model))
-		return
-	case tooLittle(r, traits) != "":
-		x.fail(bad("%s, the least model %s takes", tooLittle(r, traits), x.model))
-		return
-	case r.has("ref_audio") && !r.has("ref_text") && traits.Transcript:
-		x.fail(bad("model %s speaks from a recording only with the words the recording says: send ref_text, or give the voice its transcript", x.model))
-		return
-	case over && !segmented:
-		x.fail(bad("model %s speaks at most %d characters at once and this text holds %d: ask for mp3, wav or pcm, which are spoken a segment at a time, since %s cannot be joined from pieces", x.model, traits.MaxInput, chars, format))
-		return
-	case !segmented && !traits.Encodes(format), segmented && !samples && !traits.Encodes(format), segmented && samples && !traits.Encodes(formatPCM) && !traits.Encodes(formatWAV):
-		x.fail(bad("model %s answers %s, not %s", x.model, strings.Join(traits.Formats, ", "), format))
-		return
+	// A request naming no format is answered in one the route encodes, since OpenAI's default is mp3
+	if !r.has("response_format") && !traits.Encodes(format) && len(traits.Formats) > 0 {
+		format = traits.Formats[0]
+		r.set("response_format", format)
 	}
+	samples := format == formatPCM || format == formatWAV
+	// Whether the route answers pieces that can be written one after another
+	cut := samples && (traits.Encodes(formatPCM) || traits.Encodes(formatWAV)) || events && format == formatMP3 && traits.Encodes(formatMP3)
+	var parts []string
+	if !traits.Streams && cut {
+		parts = speech.Split(r.str("input"), speech.SplitOptions{Max: segmentWidth})
+	}
+	segmented := len(parts) > 0
 	before := r.bytes()
-	x.shape(r, traits)
+	x.shape(ctx, r, side)
+	traits = side.traits
 	x.t.Stream = events || samples || segmented
 	// A request that names no voice, to a model that speaks from a clip, speaks from the one held for its caller.
 	// The first such request makes it. One that asks for a seed wants the same audio every time and is left alone
@@ -410,7 +384,7 @@ func (x *exchange) speech(ctx context.Context) {
 		fill = claimed
 	}
 	if segmented {
-		x.segments(ctx, r, traits, format, events, fill)
+		x.segments(ctx, r, traits, parts, format, events, fill)
 		return
 	}
 	if fill != nil {
@@ -430,7 +404,7 @@ func (x *exchange) speech(ctx context.Context) {
 		r.set("stream_format", "audio")
 	}
 	// A request the runtime takes as it is goes as it was written, byte for byte
-	if after := r.bytes(); !bytes.Equal(before, after) {
+	if after := wired(r, traits); !bytes.Equal(before, after) {
 		shaped, err := parseDoc(x.r.URL.Path, after)
 		if err != nil {
 			x.fail(err)
@@ -446,6 +420,99 @@ func (x *exchange) speech(ctx context.Context) {
 		}
 		x.summarize(summary)
 	}
+}
+
+// The compressed formats the host's ffmpeg encodes from samples.
+var speechEncoders = map[string]struct {
+	args []string
+	kind string
+}{
+	formatMP3: {[]string{"-c:a", "libmp3lame", "-q:a", "2", "-f", "mp3"}, "audio/mpeg"},
+	"opus":    {[]string{"-c:a", "libopus", "-b:a", "64k", "-f", "ogg"}, "audio/ogg"},
+	"aac":     {[]string{"-c:a", "aac", "-b:a", "128k", "-f", "adts"}, "audio/aac"},
+	"flac":    {[]string{"-c:a", "flac", "-f", "flac"}, "audio/flac"},
+}
+
+// The host's ffmpeg, empty when it has none.
+var speechEncoder = sync.OnceValue(func() string {
+	path, _ := exec.LookPath("ffmpeg")
+	return path
+})
+
+const encodeTimeout = 2 * time.Minute
+
+// Answers a request for a compressed format its route does not encode. Runs before the route is asked, since the
+// WAV request it makes would queue behind this one. Reports whether the request was answered here.
+func (x *exchange) encodes(ctx context.Context) bool {
+	if x.who.peer {
+		return false
+	}
+	r, err := parseSpeech(x.body)
+	if err != nil || !r.has("response_format") || r.events() {
+		return false
+	}
+	format := r.format()
+	traits := x.g.sideOf(x.model).traits
+	if traits.Encodes(format) {
+		return false
+	}
+	return x.encoded(ctx, r, traits, format)
+}
+
+// Encodes a compressed format for a route that encodes none: the gateway is asked for WAV and the host's ffmpeg
+// encodes it, whole. Reports whether the request was answered here.
+func (x *exchange) encoded(ctx context.Context, r *speechRequest, traits *runtimes.SpeechTraits, format string) bool {
+	enc, known := speechEncoders[format]
+	ffmpeg := speechEncoder()
+	if !known || ffmpeg == "" || !traits.Encodes(formatWAV) && !traits.Encodes(formatPCM) {
+		return false
+	}
+	inner := r.clone()
+	inner.set("response_format", formatWAV)
+	inner.set("model", x.model)
+	inner.drop("stream", "stream_format")
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, x.g.LocalBase()+x.r.URL.Path, bytes.NewReader(inner.bytes()))
+	if err != nil {
+		x.fail(err)
+		return true
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(requestcontrol.HeaderRequestID, x.id+".wav")
+	resp, err := x.g.ClientAs("speech:"+x.id, x.who).Do(req)
+	if err != nil {
+		x.refuse(upstreamFailure(x.model, err))
+		return true
+	}
+	defer resp.Body.Close()
+	wav, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		// A refusal in WAV's place is passed on as it was worded
+		x.w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+		x.w.WriteHeader(resp.StatusCode)
+		x.w.Write(wav)
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, encodeTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, ffmpeg, append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0", "-vn"}, append(slices.Clone(enc.args), "pipe:1")...)...)
+	cmd.Stdin = bytes.NewReader(wav)
+	var out, said bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &said
+	if err := cmd.Run(); err != nil || out.Len() == 0 {
+		x.refuse(chat.Failure{Status: http.StatusInternalServerError, Code: chat.CodeServer, Message: fmt.Sprintf("ffmpeg could not convert audio to %s from model %s: %v %s", format, x.model, err, strings.TrimSpace(said.String()))})
+		return true
+	}
+	x.t.Route = x.model
+	h := x.w.Header()
+	h.Set("Content-Type", enc.kind)
+	h.Set("Content-Length", strconv.Itoa(out.Len()))
+	if d := resp.Header.Get(headerDuration); d != "" {
+		h.Set(headerDuration, d)
+	}
+	x.w.WriteHeader(http.StatusOK)
+	x.w.Write(out.Bytes())
+	x.summarize(map[string]any{"bytes": out.Len(), "format": format, "encoded_from": formatWAV})
+	return true
 }
 
 // Writes what an audio answer was onto the trace in place of its bytes, with the voice it was spoken in
@@ -464,47 +531,13 @@ func (x *exchange) summarize(summary map[string]any) {
 	}
 }
 
-// The first setting in a request's extra_params that is less than its runtime takes, as words saying so, empty when
-// none is. A setting that is no number is the runtime's own to refuse
-func tooLittle(r *speechRequest, traits *runtimes.SpeechTraits) string {
-	if len(traits.Least) == 0 || !r.has("extra_params") {
-		return ""
+// Leaves a request with the members its runtime reads, and a voice it speaks in where the request names none.
+func (x *exchange) shape(ctx context.Context, r *speechRequest, side *speechSide) {
+	// Settings go where the server's own schema puts them, so the server is asked before a request that carries any
+	if r.has("extra_params") {
+		x.g.ask(side, time.Now().Add(speechSaidWait), false)
 	}
-	var extras map[string]json.RawMessage
-	if json.Unmarshal(r.fields["extra_params"], &extras) != nil {
-		return ""
-	}
-	names := slices.Sorted(maps.Keys(traits.Least))
-	for _, name := range names {
-		raw, ok := extras[name]
-		if !ok {
-			continue
-		}
-		var n float64
-		var text string
-		if json.Unmarshal(raw, &n) != nil {
-			if json.Unmarshal(raw, &text) != nil {
-				continue
-			}
-			parsed, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
-			if err != nil {
-				continue
-			}
-			n = parsed
-		}
-		if least := traits.Least[name]; n < least {
-			return fmt.Sprintf("extra_params.%s is %s and must be at least %s", name, strings.Trim(string(raw), `"`), strconv.FormatFloat(least, 'g', -1, 64))
-		}
-	}
-	return ""
-}
-
-// Leaves a request with the members its runtime takes: OpenAI's own always, and each of the rest only for a runtime
-// that reads it
-func (x *exchange) shape(r *speechRequest, traits *runtimes.SpeechTraits) {
-	if !traits.Reference {
-		r.drop("ref_audio", "ref_text")
-	}
+	traits := side.traits
 	if !r.has("ref_audio") {
 		r.drop("ref_text")
 	}
@@ -520,17 +553,78 @@ func (x *exchange) shape(r *speechRequest, traits *runtimes.SpeechTraits) {
 	if !traits.Extras {
 		r.drop("extra_params")
 	}
+	r.typed(traits.Params)
+	// The route's voices are read only when the request's voice needs them
+	own := sync.OnceValue(func() []*v1.ModelVoice { return x.g.own(side, time.Now().Add(speechSaidWait), false) })
 	// A name the runtime does not speak in and nebu holds no voice under would be refused, where every OpenAI client
 	// must send one. The request is spoken in the model's own voice instead, and its trace says so
-	if name := r.str("voice"); name != "" && !traits.AnyVoice && !slices.Contains(traits.Presets, name) {
+	if name := r.str("voice"); name != "" && !traits.AnyVoice && !lists(own(), name) {
 		x.unheld = name
 		r.drop("voice")
 	}
 	if !r.has("voice") {
 		r.drop("voice")
 	}
-	for name, value := range traits.Always {
-		r.set(name, value)
+	// A request with no voice and no clip is spoken in the route's default: the name Settings give where the model
+	// speaks in it, else the model's first. A model that speaks from a clip uses the voice held for the caller
+	if !r.has("voice") && !r.has("ref_audio") {
+		if d := x.g.ownDefault(ctx, x.who.account, side, own()); d != "" {
+			r.set("voice", d)
+			x.voice = firstOf(x.voice, d)
+		}
+	}
+}
+
+// A request as its endpoint reads it.
+func wired(r *speechRequest, traits *runtimes.SpeechTraits) []byte {
+	raw, _ := json.Marshal(traits.Body(maps.Clone(r.fields)))
+	return raw
+}
+
+// Writes each setting a request carries as the type its route lists it as.
+func (r *speechRequest) typed(params []*v1.Param) {
+	if len(params) == 0 || !r.has("extra_params") {
+		return
+	}
+	var extras map[string]json.RawMessage
+	if json.Unmarshal(r.fields["extra_params"], &extras) != nil {
+		return
+	}
+	changed := false
+	for _, p := range params {
+		raw, ok := extras[p.GetName()]
+		if !ok {
+			continue
+		}
+		var value any
+		var text string
+		switch given := json.Unmarshal(raw, &text) == nil; p.GetType() {
+		case v1.ParamType_PARAM_TYPE_INT, v1.ParamType_PARAM_TYPE_FLOAT:
+			if n, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64); given && err == nil {
+				value = n
+			} else if f, err := strconv.ParseFloat(strings.TrimSpace(text), 64); given && err == nil {
+				value = f
+			}
+		case v1.ParamType_PARAM_TYPE_BOOL:
+			if word := strings.ToLower(strings.TrimSpace(text)); given && (word == "true" || word == "false") {
+				value = word == "true"
+			}
+		default:
+			var n json.Number
+			var on bool
+			if bare := strings.TrimSpace(string(raw)); !given && (json.Unmarshal(raw, &n) == nil || json.Unmarshal(raw, &on) == nil) {
+				value = bare
+			}
+		}
+		if value == nil {
+			continue
+		}
+		if written, err := json.Marshal(value); err == nil {
+			extras[p.GetName()], changed = written, true
+		}
+	}
+	if changed {
+		r.set("extra_params", extras)
 	}
 }
 
@@ -545,7 +639,7 @@ type segment struct {
 
 // Speaks a text a segment at a time on a runtime that answers only whole clips, writing each to the client as soon
 // as it and every one before it is made, a few being made ahead of the one being written
-func (x *exchange) segments(ctx context.Context, r *speechRequest, traits *runtimes.SpeechTraits, format string, events bool, fill func(clip, text string)) {
+func (x *exchange) segments(ctx context.Context, r *speechRequest, traits *runtimes.SpeechTraits, parts []string, format string, events bool, fill func(clip, text string)) {
 	// Whatever becomes of the request, a voice it was to make is made or given up, so nothing waits on it for long
 	hold := fill != nil
 	give := func(clip, text string) {
@@ -556,14 +650,6 @@ func (x *exchange) segments(ctx context.Context, r *speechRequest, traits *runti
 	}
 	defer give("", "")
 	width := segmentWidth
-	if traits.MaxInput > 0 {
-		width = min(width, traits.MaxInput)
-	}
-	parts := speech.Split(r.str("input"), speech.SplitOptions{Max: width})
-	if len(parts) == 0 {
-		x.fail(bad("input holds nothing to say"))
-		return
-	}
 	// The first segment is cut short so that audio starts early. When it is also to be the caller's voice it takes
 	// in what follows until it is long enough to be one. A text too short for that keeps no voice
 	for hold && len(parts) > 1 && speech.Columns(parts[0]) < holdColumns && speech.Columns(parts[0])+1+speech.Columns(parts[1]) <= width {
@@ -589,7 +675,7 @@ func (x *exchange) segments(ctx context.Context, r *speechRequest, traits *runti
 		req = req.clone()
 		req.set("input", text)
 		req.set("response_format", as)
-		out := &upstream{method: http.MethodPost, path: x.r.URL.Path, body: req.bytes(), header: x.runtimeHeaders()}
+		out := &upstream{method: http.MethodPost, path: x.r.URL.Path, body: wired(req, traits), header: x.runtimeHeaders()}
 		out.header.Set("Content-Type", "application/json")
 		out.header.Del("Accept")
 		return out
@@ -698,9 +784,6 @@ func (x *exchange) segments(ctx context.Context, r *speechRequest, traits *runti
 // when the text is too short to make a voice from, or the take fails, which the request itself then says better
 func (x *exchange) take(ctx context.Context, r *speechRequest, traits *runtimes.SpeechTraits) (clip, said string) {
 	width := holdTake
-	if traits.MaxInput > 0 {
-		width = min(width, traits.MaxInput)
-	}
 	parts := speech.Split(r.str("input"), speech.SplitOptions{First: width, Max: width})
 	if len(parts) == 0 || speech.Columns(parts[0]) < holdColumns || len(x.dec.Endpoints) == 0 {
 		return "", ""
@@ -714,7 +797,7 @@ func (x *exchange) take(ctx context.Context, r *speechRequest, traits *runtimes.
 	req.set("model", x.dec.TargetModel)
 	req.set("input", parts[0])
 	req.set("response_format", as)
-	out := &upstream{method: http.MethodPost, path: x.r.URL.Path, body: req.bytes(), header: x.runtimeHeaders()}
+	out := &upstream{method: http.MethodPost, path: x.r.URL.Path, body: wired(req, traits), header: x.runtimeHeaders()}
 	out.header.Set("Content-Type", "application/json")
 	out.header.Del("Accept")
 	resp, _, err := x.send(ctx, x.dec.Endpoints[0], out, time.Duration(x.policy.GetUpstreamTimeoutMs())*time.Millisecond)
@@ -745,7 +828,7 @@ func (x *exchange) heard(resp *http.Response, traits *runtimes.SpeechTraits, ask
 	case asked == formatMP3:
 		frames, length := audio.MP3Frames(raw)
 		if length == 0 {
-			return segment{err: fmt.Errorf("the runtime answered %s that holds no mp3 frame", resp.Header.Get("Content-Type"))}
+			return segment{err: fmt.Errorf("the runtime returned %s without any MP3 frames", resp.Header.Get("Content-Type"))}
 		}
 		return segment{frames: frames, length: length}
 	case audio.IsWAV(raw):
@@ -756,7 +839,7 @@ func (x *exchange) heard(resp *http.Response, traits *runtimes.SpeechTraits, ask
 	}
 	// Bare samples say nothing of themselves: the rate is the answer's when it names one, else the runtime's own
 	rate := traits.Rate
-	if n, err := strconv.Atoi(resp.Header.Get(headerSampleRate)); err == nil && n > 0 {
+	if n := answeredRate(resp.Header); n > 0 {
 		rate = n
 	}
 	if rate <= 0 {
@@ -917,7 +1000,7 @@ func (x *exchange) finishSegments(out *speechWriter, written, total int, failure
 			x.w.Flush()
 		}
 	case gone:
-		x.t.Stop, x.t.Error = "cancelled", "client went away"
+		x.t.Stop, x.t.Error = "cancelled", "client disconnected"
 		x.resp.Err = failure
 	default:
 		f := upstreamFailure(x.model, failure)

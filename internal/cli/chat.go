@@ -131,7 +131,7 @@ func (e *env) routeReady(ctx context.Context, name string) error {
 		}
 	}
 	if len(names) == 0 {
-		return fmt.Errorf("no route named %s and nothing is ready, start a model with nebu run", name)
+		return fmt.Errorf("no route named %s is available. Start a model with nebu run.", name)
 	}
 	return fmt.Errorf("no route named %s, ready: %s", name, strings.Join(names, ", "))
 }

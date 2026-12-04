@@ -9,26 +9,26 @@ import "nebu/v1/model.proto";
 
 option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
 
-// A way of spreading one model over the nodes of a mesh
+// Model distribution strategy across mesh nodes.
 enum Shape {
   SHAPE_UNSPECIFIED = 0;
   // Everything on one node
   SHAPE_SOLO = 1;
-  // Consecutive layer ranges on stages, the head sampling
+  // Consecutive layer ranges assigned to stages. The head samples tokens.
   SHAPE_CHAIN = 2;
-  // Every layer split across every seat, two reductions per layer per token
+  // Each layer split across all seats, with two reductions per layer per token.
   SHAPE_LOCKSTEP = 3;
-  // One seat prefills, another decodes, the cache crossing once per request
+  // Separate prefill and decode seats. Transfers the cache once per request.
   SHAPE_RELAY = 4;
-  // The whole model on every seat, requests spread by the gateway
+  // Full model on each seat. The gateway distributes requests.
   SHAPE_REPLICAS = 5;
-  // The target on the head, a draft model on another node
+  // Target model on the head and draft model on another node.
   SHAPE_DRAFT = 6;
   // A diffusion denoiser on one node, its encoders and decoder on another
   SHAPE_STAGES = 7;
 }
 
-// What a link carries well, from its measurements
+// Link classification based on measured performance.
 enum LinkClass {
   LINK_CLASS_UNSPECIFIED = 0;
   // RDMA both ends, round trip under 100 us, aggregate 100 Gb/s or more
@@ -41,7 +41,7 @@ enum LinkClass {
   LINK_CLASS_SLOW = 4;
 }
 
-// Which numbers a route cares about, weighting the planner's score
+// Workload profile used to weight the planner's score.
 enum PlanProfile {
   PLAN_PROFILE_UNSPECIFIED = 0;
   // Short prompts, short answers, balanced at 2048 prompt tokens
@@ -111,13 +111,15 @@ message MemoryPlan {
   google.protobuf.Timestamp planned_at = 12;
   // Learned factor applied to cache_bytes, zero when none was learned
   double cache_ratio = 13;
-  // Host memory the run fills as it serves, beyond its weights, cache and overhead, counted in its host pools
+  // Additional host memory used while serving, beyond weights, cache, and overhead. Included in host pool usage.
   uint64 reserve_bytes = 14;
-  // The model runs where its provider serves it, so the plan places nothing on this host and fits any
+  // Provider-hosted model. Requires no local model allocation and fits any host.
   bool remote = 15;
-  // Whether cache_bytes and overhead_bytes are what the runtime's own tool sizes for the launch, read from the model's header without loading it, instead of the planner's formulas
+  // Whether cache_bytes and overhead_bytes come from the runtime's sizing tool rather than planner formulas. The
+  // tool reads the model header without loading the model.
   bool projected = 16;
-  // Device memory within overhead_bytes that requests take while they run and a launch does not hold once loaded. What a launch measures at readiness is compared with the plan less this
+  // Temporary device memory used during requests, included in overhead_bytes. Subtracted from the plan when
+  // comparing it with memory measured at readiness.
   uint64 serving_bytes = 17;
 }
 
@@ -126,7 +128,7 @@ message Calibration {
   double overhead_delta = 1;
   uint32 samples = 2;
   google.protobuf.Timestamp updated_at = 3;
-  // Measured cache over planned cache, zero until a run reports its cache
+  // Ratio of measured to planned cache size. Zero until a run reports cache usage.
   double cache_ratio = 4;
   uint32 cache_samples = 5;
 }
@@ -147,9 +149,10 @@ message EstimateRequest {
   map<string, string> params = 6;
   string slot_id = 7;
   bool free = 8;
-  // The params are every param of the plan, the slot's left out instead of laid under them
+  // Use params as the complete parameter set without inheriting slot defaults.
   bool exact = 9;
-  // The install the launch runs, the slot's or else the runtime's newest when empty
+  // Runtime install to launch. Empty uses the slot's install, or the runtime's newest install if the slot has
+  // none.
   string install_id = 10;
 }
 
@@ -181,17 +184,19 @@ message Part {
   string subfolder = 15;
 }
 
-// The span a parameter's slider draws for the current model, host, and settings, which limits no value
+// Suggested slider range for the current model, host, and settings. Does not restrict accepted values.
 message ParamState {
   string name = 1;
   double min = 2;
   double max = 3;
   double step = 4;
-  // Why the parameter takes no value under the current settings, empty while it takes one
+  // Reason the parameter is disabled under the current settings. Empty when enabled.
   string locked = 5;
+  // Parameter choices supported by this install. Empty uses the parameter's default choices.
+  repeated string choices = 6;
 }
 
-// Plan, descriptor, and slider spans for the requested inputs
+// Memory plan, model descriptor, and suggested slider ranges for the requested inputs.
 message EstimateResponse {
   MemoryPlan plan = 1;
   Descriptor descriptor = 2;

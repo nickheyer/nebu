@@ -102,7 +102,7 @@
 	</div>
 	<div class="key">
 		<span class="item"><span class="swatch wait-key"></span>Waiting for the first token</span>
-		<span class="item"><span class="swatch run-key"></span>Writing the answer</span>
+		<span class="item"><span class="swatch run-key"></span>Generating the response</span>
 		<span class="item"><span class="swatch bad-key"></span>Failed</span>
 	</div>
 </div>

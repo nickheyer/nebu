@@ -116,9 +116,8 @@ func (x *exchange) run(ctx context.Context) {
 	}
 	x.model = strings.TrimSpace(x.r.Header.Get(requestcontrol.HeaderModelName))
 	byHeader := x.model != ""
-	// A speech request is read before it is decided even when a header names its model, since the voice it names may
-	// have to be written into it first
-	read := !byHeader || x.kind == chat.Speech
+	// A speech request's voice may be written into its body, and a recording may be transcribed here
+	read := !byHeader || x.kind == chat.Speech || x.kind == chat.Transcription
 	if read {
 		if err := x.readRequest(); err != nil {
 			x.fail(err)
@@ -134,6 +133,12 @@ func (x *exchange) run(ctx context.Context) {
 			x.fail(err)
 			return
 		}
+		if x.encodes(ctx) {
+			return
+		}
+	}
+	if x.kind == chat.Transcription && x.listen(ctx) {
+		return
 	}
 	x.t.Route = x.model
 	if x.model != "" {
@@ -509,7 +514,7 @@ func (x *exchange) refusalOf(rt chat.Runtime, resp *http.Response, raw []byte) *
 		return chat.Refusal(rt, resp.StatusCode, resp.Header, raw)
 	}
 	said := cmp.Or(rt.ErrorMessage(raw), http.StatusText(http.StatusUnauthorized))
-	return &chat.Failure{Status: http.StatusForbidden, Code: chat.CodePermission, Message: fmt.Sprintf("%s rejected the credential %q this request went under (%s), check it or sign in again under Profile, Providers", x.g.creds.SourceName(x.credential), x.credential.GetName(), said)}
+	return &chat.Failure{Status: http.StatusForbidden, Code: chat.CodePermission, Message: fmt.Sprintf("%s rejected credential %q (%s). Check the credential or sign in again under Profile, Providers.", x.g.creds.SourceName(x.credential), x.credential.GetName(), said)}
 }
 
 // An OpenAI codec for pools reached over gRPC, whose transcoders serve chat, completions and embeddings alone
@@ -886,7 +891,7 @@ func (x *exchange) relayAnswer(ctx context.Context, resp *http.Response, rt chat
 		if err := beat.write(b); err != nil {
 			stop = "cancelled"
 			if failure == "" {
-				x.resp.Err, failure = err, "client went away"
+				x.resp.Err, failure = err, "client disconnected"
 			}
 			return false
 		}

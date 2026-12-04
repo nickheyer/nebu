@@ -120,11 +120,12 @@ func TestSDCppModuleFlags(t *testing.T) {
 			}
 		}
 	}
-	if _, err := launch(map[string]string{"flash_attn": "auto,te=off"}, nil); err == nil || !strings.Contains(err.Error(), "flash_attn") {
-		t.Fatalf("an old build cannot name the text encoder: %v", err)
+	// A module a build's help does not list a flag for is given under the flag that names modules, for the build to answer
+	if line, err := launch(map[string]string{"flash_attn": "auto,te=off"}, nil); err != nil || !strings.Contains(line, "--flash-attn auto,te=off") {
+		t.Fatalf("the text encoder on an old build: %s %v", line, err)
 	}
-	if _, err := launch(map[string]string{"conv_direct": "controlnet=on"}, nil); err == nil || !strings.Contains(err.Error(), "conv_direct") {
-		t.Fatalf("an old build cannot name the controlnet: %v", err)
+	if line, err := launch(map[string]string{"conv_direct": "controlnet=on"}, nil); err != nil || !strings.Contains(line, "--conv-direct controlnet=on") {
+		t.Fatalf("the controlnet on an old build: %s %v", line, err)
 	}
 	if !sdFlashAttn("") || !sdFlashAttn("auto") || sdFlashAttn("off") || !sdFlashAttn("off,diffusion=on") || sdFlashAttn("on,diffusion=off") {
 		t.Fatal("the denoiser runs with flash attention unless its module or the whole value says off")

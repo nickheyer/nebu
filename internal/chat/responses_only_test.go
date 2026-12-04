@@ -139,7 +139,7 @@ func TestResponsesOnlyRefusals(t *testing.T) {
 	rt := ResponsesOnly(ResponsesRules{})
 	for name, c := range map[string]struct{ path, body, want string }{
 		"embeddings": {OpenAIEmbeddings, `{"model":"m","input":"a"}`, "embeddings take a key"},
-		"raw prompt": {OpenAICompletions, `{"model":"m","prompt":"a"}`, "completions take a key"},
+		"raw prompt": {OpenAICompletions, `{"model":"m","prompt":"a"}`, "completions require a provider API key"},
 		"choices":    {OpenAIChat, `{"model":"m","n":3,"messages":[{"role":"user","content":"a"}]}`, "one choice a call"},
 		"stored":     {OpenAIResponses, `{"model":"m","input":"a","previous_response_id":"resp_1"}`, "previous_response_id"},
 	} {

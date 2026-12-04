@@ -43,6 +43,14 @@ type Words struct {
 	Notes  []string
 }
 
+// A format whose group is every weights file of a variant in a directory, with files beside them that another
+// format may claim.
+type Bundle interface {
+	Format
+	// Whether a file in a group's directory is loaded with the group
+	Beside(base string) bool
+}
+
 // A format that groups files by pipelines declared in a pipeline index.
 type TreeFormat interface {
 	Format
@@ -336,6 +344,10 @@ func (r *Registry) disambiguate(m *v1.Model) {
 		if _, tree := r.byID[k.format].(TreeFormat); tree {
 			continue
 		}
+		// And the files of a bundle
+		if _, whole := r.byID[k.format].(Bundle); whole {
+			continue
+		}
 		stems := map[string][]*v1.Artifact{}
 		var distinct []string
 		for _, a := range byKey[k] {
@@ -507,6 +519,15 @@ func (r *Registry) Groups(m *v1.Model) []*Group {
 			}
 			if a.GetFormatId() == g.FormatID && r.attachKey(m, a) == at {
 				g.Files[a.GetRole()] = append(g.Files[a.GetRole()], a)
+			}
+		}
+		// Files a bundle reads beside its weights go with the group, whichever format claimed them
+		if bundle, ok := r.byID[g.FormatID].(Bundle); ok {
+			for _, a := range m.GetArtifacts() {
+				if a.GetFormatId() == g.FormatID || path.Dir(a.GetPath()) != path.Dir(g.Weights[0].GetPath()) || !bundle.Beside(path.Base(a.GetPath())) {
+					continue
+				}
+				g.Files[v1.ArtifactRole_ARTIFACT_ROLE_CONFIG] = append(g.Files[v1.ArtifactRole_ARTIFACT_ROLE_CONFIG], a)
 			}
 		}
 		for role := range g.Files {

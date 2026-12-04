@@ -30,7 +30,7 @@ func runDoctor(ctx context.Context, e *env, args []string) error {
 func runHost(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("host")
 	refresh := fs.Bool("refresh", false, "probe again instead of using the cached profile")
-	label := fs.String("label", "", "what to call this host, the hostname when cleared with an empty value")
+	label := fs.String("label", "", "host display name. Set an empty value to use the hostname.")
 	if _, err := e.parse(fs, args, 0, 0, "host [--refresh] [--label NAME]"); err != nil {
 		return err
 	}
@@ -505,16 +505,16 @@ func runCard(ctx context.Context, e *env, args []string) error {
 func runInspect(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("inspect")
 	source := fs.String("source", "", "source id (default: first configured)")
-	slot := fs.String("slot", "", "slot id or name to plan inside, its devices, budget, and settings")
+	slot := fs.String("slot", "", "slot ID or name. Plan using its devices, memory budget and settings.")
 	meshFit := fs.Bool("mesh", false, "the fit table across the mesh: every shape and node set for the stored groups")
 	span := fs.String("span", "", "with --mesh, the nodes the plan may use, comma separated")
 	shape := fs.String("shape", "", "with --mesh, one shape instead of every shape")
-	profile := fs.String("profile", "", "with --mesh, what the planner weighs: chat, agent, batch, or auto")
+	profile := fs.String("profile", "", "planning profile with --mesh: chat, agent, batch or auto")
 	var runtimes, groups, contexts, params multi
 	fs.Var(&runtimes, "runtime", "runtime id, repeatable")
 	fs.Var(&groups, "group", "weight group name, repeatable")
 	fs.Var(&contexts, "ctx", "context length, repeatable")
-	fs.Var(&params, "param", "runtime param as name=value, repeatable, over the slot's")
+	fs.Var(&params, "param", "runtime parameter as name=value. Repeatable. Overrides the slot setting.")
 	positional, err := e.parse(fs, args, 1, 1, "inspect <repo>[@revision] [flags]")
 	if err != nil {
 		return err
