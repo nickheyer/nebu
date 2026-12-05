@@ -179,7 +179,7 @@ func listed(all []*v1.Instance, every bool) ([]*v1.Instance, int) {
 	for _, in := range ended[:len(ended)-left] {
 		out = append(out, &v1.Instance{
 			Id: in.GetId(), Name: in.GetName(), SourceId: in.GetSourceId(), Repo: in.GetRepo(), Group: in.GetGroup(), RuntimeId: in.GetRuntimeId(), InstallId: in.GetInstallId(),
-			State: in.GetState(), Error: in.GetError(), SlotId: in.GetSlotId(), CreatedAt: in.GetCreatedAt(), StoppedAt: in.GetStoppedAt(),
+			State: in.GetState(), Error: instances.Failure(in), SlotId: in.GetSlotId(), CreatedAt: in.GetCreatedAt(), StoppedAt: in.GetStoppedAt(),
 		})
 	}
 	return out, left

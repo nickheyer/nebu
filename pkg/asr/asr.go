@@ -82,7 +82,7 @@ func find(dir, prefix string) (string, error) {
 func Load(library, dir string, threads int) (*Model, error) {
 	rt, err := ort.Open(library)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", library, err)
+		return nil, fmt.Errorf("open ONNX Runtime's library %s: %w", library, err)
 	}
 	m := &Model{rt: rt, stride: 8}
 	fail := func(err error) (*Model, error) {

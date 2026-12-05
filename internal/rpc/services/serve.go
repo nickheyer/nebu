@@ -46,7 +46,7 @@ func (s *InstanceService) ListInstances(ctx context.Context, req *connect.Reques
 		list = keep(list, func(in *v1.Instance) bool { return in.GetState() == state })
 	}
 	list = match(list, req.Msg.GetQuery(), func(in *v1.Instance) []string {
-		return []string{in.GetName(), in.GetRepo(), in.GetGroup(), in.GetRuntimeId(), in.GetError()}
+		return []string{in.GetName(), in.GetRepo(), in.GetGroup(), in.GetRuntimeId(), in.GetError(), instances.Failure(in)}
 	})
 	list, next, err := page(list, req.Msg.GetCursor(), req.Msg.GetLimit())
 	return reply(&v1.ListInstancesResponse{Instances: list, NextCursor: next}, err)

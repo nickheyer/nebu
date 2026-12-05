@@ -7,15 +7,14 @@ import (
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
-// Runtime failure pattern and its explanation
+// Runtime failure pattern and explanations
 type Rule struct {
-	ID      string
-	Summary string
-	Hint    string
-	// Matches a log line and extracts summary and hint variables.
-	Match func(line string) (map[string]string, bool)
-	// Rules of the same set whose hits this one stands in for, a narrower account of the same failure
-	Over []string
+	ID       string
+	Summary  string
+	Hint     string
+	Match    func(line string) (map[string]string, bool)
+	Over     []string
+	Fallback bool
 }
 
 // Failure rules for one runtime.
@@ -25,12 +24,14 @@ type Set interface {
 	Rules() []Rule
 }
 
-// Reports the first matching log line for each rule, in rule order, without the hits a narrower rule of the set stands in for.
+// Reports the first matching log line for each rule
 func Scan(sets []Set, lines []string) []*v1.TriageHit {
 	var hits []*v1.TriageHit
 	for _, set := range sets {
 		var found []*v1.TriageHit
 		over := map[string]bool{}
+		fallback := map[string]bool{}
+		reasons := 0
 		for _, r := range set.Rules() {
 			for _, line := range lines {
 				names, ok := r.Match(line)
@@ -46,16 +47,32 @@ func Scan(sets []Set, lines []string) []*v1.TriageHit {
 				for _, id := range r.Over {
 					over[id] = true
 				}
+				if r.Fallback {
+					fallback[r.ID] = true
+				} else {
+					reasons++
+				}
 				break
 			}
 		}
 		for _, h := range found {
-			if !over[h.GetId()] {
+			if !over[h.GetId()] && !(fallback[h.GetId()] && reasons > 0) {
 				hits = append(hits, h)
 			}
 		}
 	}
 	return hits
+}
+
+func Lead(hits []*v1.TriageHit) string {
+	if len(hits) == 0 {
+		return ""
+	}
+	summary, hint := hits[0].GetSummary(), hits[0].GetHint()
+	if hint == "" {
+		return summary
+	}
+	return summary + ": " + hint
 }
 
 // Replaces every ${name} with what the match found

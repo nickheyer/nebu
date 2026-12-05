@@ -521,14 +521,15 @@ func (in *instance) launchFailed(err error) bool {
 	in.ended = fmt.Sprintf("launch %d failed: %v", failures, err)
 	in.mu.Unlock()
 	gen := rec.GetGeneration()
+	what := happened(err)
 	if rec.GetSeat() != nil || failures >= maxFailedLaunches || same {
-		reason := err.Error()
+		reason := what.Error()
 		switch {
 		case rec.GetSeat() != nil:
 		case same:
-			reason = fmt.Sprintf("%d launches in a row failed the same way: %v", failures, err)
+			reason = fmt.Sprintf("%d launches in a row failed the same way: %v", failures, what)
 		default:
-			reason = fmt.Sprintf("%d launches in a row failed, the last: %v", failures, err)
+			reason = fmt.Sprintf("%d launches in a row failed, the last: %v", failures, what)
 		}
 		m.unpublish(context.Background(), in)
 		m.dropRoute(context.Background(), in)
@@ -541,9 +542,9 @@ func (in *instance) launchFailed(err error) bool {
 	}
 	in.scheduleRestart()
 	in.update(func(r *v1.Instance) {
-		r.State, r.Error = v1.InstanceState_INSTANCE_STATE_STARTING, err.Error()
-		r.Conditions = SetCondition(r.Conditions, CondLaunched, false, ReasonLaunchFailed, err.Error(), gen)
-		r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonLaunchFailed, err.Error(), gen)
+		r.State, r.Error = v1.InstanceState_INSTANCE_STATE_STARTING, what.Error()
+		r.Conditions = SetCondition(r.Conditions, CondLaunched, false, ReasonLaunchFailed, what.Error(), gen)
+		r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonLaunchFailed, what.Error(), gen)
 	})
 	m.Log.Warn("instance launch failed, launching again", "name", rec.GetName(), "failures", failures, "in", in.pendingDelay(), "err", err)
 	return true
@@ -1361,7 +1362,7 @@ func (m *Manager) Close() {
 	}
 }
 
-// Records a failed launch's triage and measurements and returns the error with its first hint
+// Records a failed launch's triage and measurements and returns the error with what triage first read of it
 func (m *Manager) launchError(in *instance, err error) error {
 	hits, measurements := in.scanLog()
 	in.mu.Lock()
@@ -1372,9 +1373,37 @@ func (m *Manager) launchError(in *instance, err error) error {
 		r.Measurements = mergeMeasurements(r.Measurements, measurements)
 	})
 	if len(hits) > 0 {
-		return fmt.Errorf("%s: %s: %w", hits[0].GetSummary(), hits[0].GetHint(), err)
+		return &diagnosed{hit: hits[0], err: err}
 	}
 	return err
+}
+
+type diagnosed struct {
+	hit *v1.TriageHit
+	err error
+}
+
+func (d *diagnosed) Error() string {
+	return fmt.Sprintf("%s: %v", triage.Lead([]*v1.TriageHit{d.hit}), d.err)
+}
+
+func (d *diagnosed) Unwrap() error { return d.err }
+
+// What happened to a launch, without what triage read of it
+func happened(err error) error {
+	var d *diagnosed
+	if errors.As(err, &d) {
+		return d.err
+	}
+	return err
+}
+
+// Why an instance failed
+func Failure(in *v1.Instance) string {
+	if lead := triage.Lead(in.GetTriage()); lead != "" {
+		return lead
+	}
+	return in.GetError()
 }
 
 // Whether the error is a stop or a close cancelling the launch

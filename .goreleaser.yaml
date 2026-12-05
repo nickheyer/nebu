@@ -20,6 +20,17 @@ builds:
         -X github.com/nickheyer/nebu/internal/cli.releaseVersion={{ .Version }}
         -X github.com/nickheyer/nebu/internal/cli.releaseCommit={{ .FullCommit }}
     mod_timestamp: '{{ .CommitTimestamp }}'
+  - id: nebu-hear
+    main: ./cmd/nebu-hear
+    binary: nebu-hear
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows, freebsd]
+    goarch: [amd64, arm64]
+    flags: [-trimpath, -mod=readonly]
+    ldflags:
+      - -s -w -X main.releaseVersion={{ .Version }}
+    mod_timestamp: '{{ .CommitTimestamp }}'
     # Without cgo, purego's stand-in for it compiles on FreeBSD only as part of the standard library.
     overrides:
       - goos: freebsd
@@ -45,6 +56,15 @@ archives:
       - compose*.yaml
       - packaging/config.yaml
       - packaging/nebu.service
+  - id: nebu-hear
+    ids: [nebu-hear]
+    name_template: 'nebu-hear_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE*
 
 source:
   enabled: true

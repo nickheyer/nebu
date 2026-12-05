@@ -903,13 +903,10 @@ func seatParams(f *v1.Formation, p *planned) map[string]string {
 	return params
 }
 
-// Why a seat ended, its first triage hit's summary and hint, else its error, else its state
+// Why a seat ended, what triage first read of it with the fix, else its error, else its state
 func seatDetail(in *v1.Instance) string {
-	if len(in.GetTriage()) > 0 {
-		return in.GetTriage()[0].GetSummary() + ". " + in.GetTriage()[0].GetHint()
-	}
-	if in.GetError() != "" {
-		return in.GetError()
+	if why := instances.Failure(in); why != "" {
+		return why
 	}
 	return instanceWord(in.GetState())
 }

@@ -1745,7 +1745,7 @@ func (m *Manager) OnInstance(rec *v1.Instance) {
 			sl.InstanceId, sl.State, sl.Error, sl.DesiredRunning = "", stoppedState(sl), "", false
 		})
 	case v1.InstanceState_INSTANCE_STATE_FAILED:
-		m.update(s.GetId(), func(sl *v1.Slot) { sl.State, sl.Error = v1.SlotState_SLOT_STATE_FAILED, rec.GetError() })
+		m.update(s.GetId(), func(sl *v1.Slot) { sl.State, sl.Error = v1.SlotState_SLOT_STATE_FAILED, instances.Failure(rec) })
 	case v1.InstanceState_INSTANCE_STATE_READY:
 		next := m.update(s.GetId(), func(sl *v1.Slot) { sl.State, sl.Error = v1.SlotState_SLOT_STATE_READY, "" })
 		if err := m.claimRoutes(ctx, next, occupant{in: rec}); err != nil {

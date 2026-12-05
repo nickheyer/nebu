@@ -118,6 +118,9 @@ func (e *Engine) Resolve(ctx context.Context, s *Selection, b *v1.Build) error {
 		} else {
 			contents[p.ID] = []byte(p.URL)
 		}
+		for _, form := range p.Older {
+			contents[p.ID] = append(append(append([]byte(nil), contents[p.ID]...), 0), form...)
+		}
 	}
 	id, err := hashBuild(s, b, s.context(b, nil, 1), contents)
 	if err != nil {
@@ -261,12 +264,17 @@ func (e *Engine) fetch(ctx context.Context, s *Selection, b *v1.Build, out io.Wr
 	return b.GetRef(), os.MkdirAll(dest, 0o755)
 }
 
+// Applies every patch the build selected, in order. A patch comes as the diff for the source as it is now and may
+// carry diffs of the same change for older layouts, the first that fits the tree being the one applied. One that
+// fits in no form stops the build, unless the recipe marks it optional: then the build goes on without it, the
+// transcript says so, and the build no longer lists it
 func (e *Engine) patch(ctx context.Context, s *Selection, b *v1.Build, out io.Writer) error {
 	tree := filepath.Join(b.GetDir(), srcDir)
 	selected := map[string]bool{}
 	for _, id := range b.GetPatches() {
 		selected[id] = true
 	}
+	var applied []string
 	for _, p := range s.patches() {
 		if !selected[p.ID] {
 			fmt.Fprintf(out, "patch %s left out\n", p.ID)
@@ -283,21 +291,44 @@ func (e *Engine) patch(ctx context.Context, s *Selection, b *v1.Build, out io.Wr
 				return err
 			}
 		}
-		parsed, err := parseUnified(data)
-		if err != nil {
-			return fmt.Errorf("patch %s: %w", p.ID, err)
-		}
 		strip := p.Strip
 		if strip == 0 {
 			strip = 1
 		}
-		touched, err := applyPatches(tree, parsed, strip)
-		if err != nil {
+		touched, form, err := applyForms(tree, append([][]byte{data}, p.Older...), strip)
+		switch {
+		case err == nil:
+			older := ""
+			if form > 0 {
+				older = ", in the form written for an older source"
+			}
+			applied = append(applied, p.ID)
+			fmt.Fprintf(out, "patch %s applied to %s%s\n", p.ID, strings.Join(touched, ", "), older)
+		case !misfit(err):
 			return fmt.Errorf("patch %s: %w", p.ID, err)
+		case p.Optional:
+			fmt.Fprintf(out, "patch %s does not fit %s and is left out, the build goes on without it: %v\n", p.ID, sourceName(b), err)
+		default:
+			return fmt.Errorf("patch %s does not fit %s: %w", p.ID, sourceName(b), err)
 		}
-		fmt.Fprintf(out, "patch %s applied to %s\n", p.ID, strings.Join(touched, ", "))
 	}
+	b.Patches = applied
 	return nil
+}
+
+// The source a build fetched, as its ref and the commit it was pinned to
+func sourceName(b *v1.Build) string {
+	ref, commit := b.GetRef(), b.GetCommit()
+	if len(commit) > 12 {
+		commit = commit[:12]
+	}
+	switch {
+	case ref == "" && commit == "":
+		return "this source"
+	case ref == "" || ref == commit || commit == "":
+		return ref + commit
+	}
+	return ref + " at " + commit
 }
 
 // Copies outputs into out and checks the binary is present

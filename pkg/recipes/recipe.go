@@ -99,37 +99,31 @@ type Step struct {
 	Dir string
 }
 
-// One unified diff applied to the tree unless the build leaves it out
+// Applied to the tree as a unified diff unless the build leaves it out
 type Patch struct {
-	ID string
-	// What the patched build does differently
-	Description string
-	// The diff itself, or where to fetch it
-	Content []byte
-	URL     string
-	// Leading path components to strip, one when zero
-	Strip int
+	ID          string
+	Description string // What the patched build does differently
+	Content     []byte // The diff itself, written against the source as it is now, or where to fetch it
+	URL         string
+	Strip       int      // Leading path components to strip, one when zero
+	Older       [][]byte // The same change as diffs against older layouts of the source
+	Optional    bool     // Whether a build goes on without the change when no form of it fits the tree
 }
 
-// Runtime build recipe.
+// Runtime build recipe
 type Recipe interface {
 	ID() string
 	RuntimeID() string
 	Description() string
 	Source() Source
-	// Tools every variant needs on the host
 	Tools() []string
-	// Host and device facts included in the build hash, such as device.vendor.
 	Facts() []string
-	// Build variables and defaults in display order.
 	Vars() []Var
 	Variants() []Variant
 	Sandbox() Sandbox
 	// Ordered build steps.
 	Steps(b *Build) []Step
-	// Paths under the source tree copied out after the steps, globs allowed
 	Outputs() []string
-	// Installed binary path relative to the output directory.
 	Binary() string
 	Timeout() time.Duration
 	Patches() []Patch
@@ -137,7 +131,7 @@ type Recipe interface {
 
 // Every recipe nebu ships
 func All() []Recipe {
-	return []Recipe{LlamaCpp{}, AudioCpp{}, VLLM{}, VLLMOmni{}, SGLang{}, SGLangOmni{}, NeMo{}, SDCpp{}, ONNXRuntime{}}
+	return []Recipe{LlamaCpp{}, AudioCpp{}, VLLM{}, VLLMOmni{}, SGLang{}, SGLangOmni{}, NeMo{}, SDCpp{}, NebuHear{}}
 }
 
 // Expands a variable, omitting empty arguments.

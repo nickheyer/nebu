@@ -895,7 +895,7 @@ func (m *Manager) adopt(ctx context.Context, in *instance) {
 		m.Log.Warn("adopted instance route not named", "name", rec.GetName(), "err", err)
 	}
 	if rec.GetSeat() != nil {
-		m.adoptSeat(ctx, in, handle)
+		m.adoptSeat(in, handle)
 		return
 	}
 	in.setHealth(runtimes.RoleHealth{Kind: runtimes.HealthHTTP, Path: in.rt.Health().Path, Interval: in.rt.Health().Interval, SlowAfter: in.rt.Health().SlowAfter})

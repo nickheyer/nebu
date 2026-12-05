@@ -28,21 +28,21 @@ func (LlamaCpp) Rules() []Rule {
 			Summary: "the compute buffers do not fit on the device",
 			Hint:    "lower n_ubatch and set n_batch to match. Buffer sizes grow with n_ubatch and, for some models, n_ctx. Changing n_cpu_moe or cache settings does not reduce them. Set log_verbosity to 4 to see buffer sizes.",
 			Match:   anyOf("failed to allocate compute"),
-			Over:    []string{"device-oom", "model-load"},
+			Over:    []string{"device-oom"},
 		},
 		{
 			ID:      "cache-oom",
 			Summary: "the context cache does not fit on the device",
 			Hint:    "lower n_ctx, quantize the cache with cache_type_k and cache_type_v, or keep it in system memory with kv_offload off",
 			Match:   anyOf("failed to allocate buffer for kv cache"),
-			Over:    []string{"device-oom", "model-load"},
+			Over:    []string{"device-oom"},
 		},
 		{
 			ID:      "weights-oom",
 			Summary: "the weights placed on the device do not fit in it",
 			Hint:    "put fewer layers on the device with n_gpu_layers, keep expert weights in system memory with n_cpu_moe, or leave both unset for the plan to place them",
 			Match:   allOf("error loading model", "unable to allocate", "buffer"),
-			Over:    []string{"device-oom", "model-load"},
+			Over:    []string{"device-oom"},
 		},
 		{
 			ID:      "device-oom",
@@ -143,10 +143,12 @@ func (LlamaCpp) Rules() []Rule {
 			},
 		},
 		{
-			ID:      "model-load",
-			Summary: "the model failed to load",
-			Hint:    "run nebu store verify and check the preceding log lines",
-			Match:   anyOf("error loading model", "failed to load model", "unable to load model"),
+			// llama.cpp closes every failed load with these lines, whatever stopped it, so a rule that named the cause stands alone
+			ID:       "model-load",
+			Summary:  "the model failed to load",
+			Hint:     "run nebu store verify and check the preceding log lines",
+			Match:    anyOf("error loading model", "failed to load model", "unable to load model"),
+			Fallback: true,
 		},
 		{
 			ID:      "unknown-device",

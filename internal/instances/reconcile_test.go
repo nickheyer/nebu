@@ -137,8 +137,7 @@ func TestCrashRestartsOnPinnedInstall(t *testing.T) {
 // A launch triage reads the same way twice in a row is not tried a third time, and the log keeps the launch before the last
 func TestFailsAfterTwoLaunchesFailingTheSameWay(t *testing.T) {
 	quickBackoff(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	n := newSeatNode(t, ctx)
 	m := n.manager(t, ctx, nil)
 	in, _, err := m.Run(ctx, soloRun(map[string]string{fake.ParamFail: "true"}))
@@ -149,8 +148,8 @@ func TestFailsAfterTwoLaunchesFailingTheSameWay(t *testing.T) {
 	if got := n.launcher.Launches("solo"); got != 2 {
 		t.Fatalf("%d launches before failing, want 2", got)
 	}
-	if !strings.Contains(failed.GetError(), "2 launches in a row failed the same way") || !strings.Contains(failed.GetError(), "boom") {
-		t.Fatalf("error %q", failed.GetError())
+	if !strings.Contains(failed.GetError(), "2 launches in a row failed the same way") || strings.Contains(failed.GetError(), "boom") || len(failed.GetTriage()) == 0 || failed.GetTriage()[0].GetId() != "boom" {
+		t.Fatalf("error %q triage %v", failed.GetError(), failed.GetTriage())
 	}
 	var lines []string
 	if err := m.Logs(ctx, in.GetId(), false, 0, func(l []string) error { lines = l; return nil }); err != nil {

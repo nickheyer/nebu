@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/audio"
 	"github.com/nickheyer/nebu/pkg/datalayer"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -56,7 +55,7 @@ const (
 )
 
 // Decodes recordings that are not WAV, nil when the host has no ffmpeg.
-var hearDecoder = sync.OnceValue(voices.FFmpeg)
+var hearDecoder = sync.OnceValue(audio.FFmpeg)
 
 // Whether the route's server has a transcription endpoint.
 func (g *Gateway) transcribes(rt *v1.Route) bool {

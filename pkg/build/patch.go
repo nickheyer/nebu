@@ -16,6 +16,14 @@ import (
 // Returned when a hunk matches neither old nor new text
 var ErrHunk = errors.New("hunk does not apply")
 
+// Returned when a diff changes a file the tree does not hold
+var ErrNoFile = errors.New("file is not in the source")
+
+// Whether a diff failed because the tree is not the one it was written against
+func misfit(err error) bool {
+	return errors.Is(err, ErrHunk) || errors.Is(err, ErrNoFile)
+}
+
 type hunkLine struct {
 	kind byte
 	text string
@@ -168,9 +176,42 @@ func stripPath(p string, strip int) string {
 	return strings.Join(parts[strip:], "/")
 }
 
-// Applies parsed patches under root, returning the files touched
+// Applies the first form of a change that fits the tree
+func applyForms(root string, forms [][]byte, strip int) ([]string, int, error) {
+	var first error
+	for i, form := range forms {
+		parsed, err := parseUnified(form)
+		if err != nil {
+			return nil, i, err
+		}
+		touched, err := applyPatches(root, parsed, strip)
+		if err == nil {
+			return touched, i, nil
+		}
+		if !misfit(err) {
+			return nil, i, err
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	if first == nil {
+		first = fmt.Errorf("%w: the patch has no diff", ErrHunk)
+	}
+	return nil, 0, first
+}
+
+// Resolved diff
+type staged struct {
+	rel, path string
+	lines     []string
+	remove    bool
+}
+
+// Applies parsed patches under root
 func applyPatches(root string, patches []filePatch, strip int) ([]string, error) {
-	var touched []string
+	var out []*staged
+	seen := map[string]*staged{}
 	for _, fp := range patches {
 		name := fp.newPath
 		if fp.isDelete {
@@ -181,32 +222,62 @@ func applyPatches(root string, patches []filePatch, strip int) ([]string, error)
 		if !archive.Within(root, target) {
 			return nil, fmt.Errorf("patch path %q escapes the tree", name)
 		}
-		if err := applyFile(target, fp); err != nil {
+		st, err := stageFile(target, fp, seen[target])
+		if err != nil {
 			return nil, fmt.Errorf("%s: %w", rel, err)
 		}
-		touched = append(touched, rel)
+		st.rel, st.path = rel, target
+		if seen[target] == nil {
+			out = append(out, st)
+		} else {
+			*seen[target] = *st
+			st = seen[target]
+		}
+		seen[target] = st
+	}
+	touched := make([]string, 0, len(out))
+	for _, st := range out {
+		touched = append(touched, st.rel)
+		if st.remove {
+			if err := os.Remove(st.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(st.path), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(st.path, []byte(strings.Join(st.lines, "")), 0o644); err != nil {
+			return nil, err
+		}
 	}
 	return touched, nil
 }
 
-// Applies one file patch, tolerating a patch already applied
-func applyFile(path string, fp filePatch) error {
+// Works out one file patch without writing it, tolerating a patch already applied. The file is read from the tree
+// unless an earlier part of the same diff already changed it
+func stageFile(path string, fp filePatch, earlier *staged) (*staged, error) {
 	var lines []string
-	data, err := os.ReadFile(path)
+	exists := false
 	switch {
-	case err == nil:
-		lines = splitLines(data)
-	case errors.Is(err, os.ErrNotExist) && fp.isNew:
+	case earlier != nil:
+		lines, exists = earlier.lines, !earlier.remove
 	default:
-		return err
+		data, err := os.ReadFile(path)
+		switch {
+		case err == nil:
+			lines, exists = splitLines(data), true
+		case !errors.Is(err, os.ErrNotExist):
+			return nil, err
+		}
 	}
 	if fp.isDelete {
-		if err != nil {
-			return nil
-		}
-		return os.Remove(path)
+		return &staged{remove: true}, nil
 	}
-	if fp.isNew && err == nil {
+	if !exists && !fp.isNew {
+		return nil, ErrNoFile
+	}
+	if fp.isNew && exists {
 		var want []string
 		for _, h := range fp.hunks {
 			for _, l := range h.lines {
@@ -217,7 +288,7 @@ func applyFile(path string, fp filePatch) error {
 		}
 		// Upstream merged the file, so there is nothing to add
 		if strings.Join(lines, "") == strings.Join(want, "") {
-			return nil
+			return &staged{lines: lines}, nil
 		}
 	}
 	delta, drift := 0, 0
@@ -242,12 +313,9 @@ func applyFile(path string, fp filePatch) error {
 			delta += len(newLines) - len(oldLines)
 			continue
 		}
-		return fmt.Errorf("%w: hunk %d", ErrHunk, i+1)
+		return nil, fmt.Errorf("%w: hunk %d", ErrHunk, i+1)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(strings.Join(lines, "")), 0o644)
+	return &staged{lines: lines}, nil
 }
 
 // Finds where pattern sits in lines, searching outward from expected

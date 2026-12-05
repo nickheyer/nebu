@@ -38,6 +38,7 @@ import (
 	"github.com/nickheyer/nebu/internal/tools"
 	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/archs"
+	"github.com/nickheyer/nebu/pkg/audio"
 	"github.com/nickheyer/nebu/pkg/build"
 	"github.com/nickheyer/nebu/pkg/cache"
 	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
@@ -371,7 +372,7 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 		return nil, err
 	}
 	// Voices are kept before the gateway opens, which speaks with them, and made through it once it has
-	d.Voices = &voices.Manager{DB: d.DB, Blobs: blobStore, Log: log, Decode: voices.FFmpeg(), Defaults: func() *v1.VoiceDefaults { return d.Settings.Effective().GetVoice() }}
+	d.Voices = &voices.Manager{DB: d.DB, Blobs: blobStore, Log: log, Decode: audio.FFmpeg(), Defaults: func() *v1.VoiceDefaults { return d.Settings.Effective().GetVoice() }}
 	if err = d.openGateway(rts, bus); err != nil {
 		return nil, err
 	}

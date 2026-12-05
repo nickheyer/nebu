@@ -1,6 +1,6 @@
 package triage
 
-// Failures nebu hear prints.
+// Failures nebu-hear prints.
 type Hear struct{}
 
 func (Hear) ID() string          { return "nebu-hear" }
@@ -11,8 +11,8 @@ func (Hear) Rules() []Rule {
 		{
 			ID:      "library-unopened",
 			Summary: "ONNX Runtime's library could not be opened",
-			Hint:    "the install's path must be the shared library itself, release 1.23 or later",
-			Match:   anyOf("failed to load library", "failed to initialize API", "unsupported API version"),
+			Hint:    "the library of the launch, or the one beside the install's server, must be the shared library itself, release 1.23 or later",
+			Match:   anyOf("open ONNX Runtime's library"),
 		},
 		{
 			ID:      "graph-missing",

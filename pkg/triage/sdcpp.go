@@ -47,10 +47,11 @@ func (SDCpp) Rules() []Rule {
 			Match:   anyOf("invalid ggml type"),
 		},
 		{
-			ID:      "model-load",
-			Summary: "the model failed to load",
-			Hint:    "run nebu store verify and check the preceding log lines",
-			Match:   anyOf("new_sd_ctx_t failed", "load tensors from model loader failed", "init model loader from file failed", "failed to load model", "failed to load", "load weights from file failed"),
+			ID:       "model-load",
+			Summary:  "the model failed to load",
+			Hint:     "run nebu store verify and check the preceding log lines",
+			Match:    anyOf("new_sd_ctx_t failed", "load tensors from model loader failed", "init model loader from file failed", "failed to load model", "failed to load", "load weights from file failed"),
+			Fallback: true,
 		},
 		{
 			ID:      "missing-file",

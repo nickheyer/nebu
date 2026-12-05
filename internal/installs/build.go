@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -266,6 +267,9 @@ func (m *Manager) runBuild(ctx context.Context, h *tasks.Handle, sel *build.Sele
 		fmt.Fprintf(logFile, "error: %v\n", err)
 		return m.finishBuild(ctx, b, err)
 	}
+	if left := leftOut(sel.Patches, b.GetPatches()); len(left) > 0 {
+		h.Logf("built without %s, which no longer fits this source", strings.Join(left, ", "))
+	}
 	rt, err := m.Runtimes.Get(b.GetRuntimeId())
 	if err != nil {
 		return m.finishBuild(ctx, b, err)
@@ -288,6 +292,9 @@ func (m *Manager) runBuild(ctx context.Context, h *tasks.Handle, sel *build.Sele
 	in.Facts["recipe"] = b.GetRecipeId()
 	in.Facts["variant"] = b.GetVariant()
 	in.Facts["build"] = b.GetId()
+	if len(b.GetPatches()) > 0 {
+		in.Facts["patches"] = strings.Join(b.GetPatches(), ",")
+	}
 	if b.GetCommit() != "" {
 		in.Facts["commit"] = b.GetCommit()
 	}
@@ -297,6 +304,17 @@ func (m *Manager) runBuild(ctx context.Context, h *tasks.Handle, sel *build.Sele
 	b.InstallId = in.GetId()
 	h.Logf("installed %s at %s", in.GetId(), in.GetPath())
 	return m.finishBuild(ctx, b, nil)
+}
+
+// The patches a build selected that it did not apply, in the order selected
+func leftOut(selected, applied []string) []string {
+	var out []string
+	for _, id := range selected {
+		if !slices.Contains(applied, id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func (m *Manager) finishBuild(ctx context.Context, b *v1.Build, err error) error {

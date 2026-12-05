@@ -119,7 +119,6 @@ func commands() []command {
 		{name: "talk", summary: "start a voice conversation using the microphone", run: runTalk},
 		voiceCommands(),
 		{name: "relay", summary: "forward model requests to a provider endpoint for relay runtimes", run: runRelay},
-		{name: "hear", summary: "serve transcription from a model run in this process", run: runHear},
 		meshCommands(),
 		formationCommands(),
 		botCommands(),

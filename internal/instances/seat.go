@@ -597,7 +597,7 @@ func (m *Manager) restoreGuard(in *instance) error {
 }
 
 // Adopts a live seat whose guard returns on its known port, then verifies it in a task by role health
-func (m *Manager) adoptSeat(ctx context.Context, in *instance, proc launch.Handle) {
+func (m *Manager) adoptSeat(in *instance, proc launch.Handle) {
 	rec := in.snapshot()
 	since := time.Now()
 	in.update(func(r *v1.Instance) {
