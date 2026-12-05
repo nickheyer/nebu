@@ -1,6 +1,7 @@
-.PHONY: gen proto-clean proto-lint web web-install web-check prepare build build-cli cross run test lint vet staticcheck govulncheck clean dev screenshots release release-check migrate
+.PHONY: gen proto-clean proto-lint web web-install web-check prepare build build-cli cross run test lint vet staticcheck govulncheck clean dev screenshots release release-check migrate hear
 
 BIN := build/nebu
+HEARBIN := build/nebu-hear
 BUF ?= buf
 NPM ?= npm
 GORELEASER ?= goreleaser
@@ -61,6 +62,10 @@ web-check: gen web-install
 	cd $(WEB) && $(NPM) run check
 
 prepare: web
+
+hear:
+	go run ./scripts/onnxruntime
+	go build -trimpath -mod=readonly -o $(HEARBIN) ./cmd/nebu-hear
 
 # Build a static binary with the UI embedded.
 build: web

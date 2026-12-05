@@ -23,7 +23,26 @@ const (
 	hearLibrary = "library"
 )
 
-func hearOwnLibrary(in Install) string {
+// Where the host's packages install shared libraries.
+var hearHostDirs = func() []string {
+	switch runtime.GOOS {
+	case "windows":
+		return nil
+	case "darwin":
+		return []string{"/opt/homebrew/lib", "/usr/local/lib"}
+	case "linux":
+		dirs := []string{"/usr/lib", "/usr/lib64", "/usr/local/lib"}
+		if triple := map[string]string{"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}[runtime.GOARCH]; triple != "" {
+			dirs = append(dirs, "/usr/lib/"+triple)
+		}
+		return dirs
+	}
+	return []string{"/usr/local/lib", "/usr/lib"}
+}()
+
+// Where a launch that names no library looks for ONNX Runtime's, in order: beside the server, where a release and the
+// recipe keep it, then where the host's packages install one.
+func hearLibraries(in Install) []string {
 	name := "libonnxruntime.so"
 	switch runtime.GOOS {
 	case "windows":
@@ -31,7 +50,11 @@ func hearOwnLibrary(in Install) string {
 	case "darwin":
 		name = "libonnxruntime.dylib"
 	}
-	return filepath.Join(filepath.Dir(in.Path), name)
+	places := []string{filepath.Join(filepath.Dir(in.Path), name)}
+	for _, dir := range hearHostDirs {
+		places = append(places, filepath.Join(dir, name))
+	}
+	return places
 }
 
 func (Hear) ID() string   { return hearServer }
@@ -72,7 +95,7 @@ func (Hear) Methods() []Method {
 	}
 	return []Method{
 		{ID: "adopt", Description: "Use an installed nebu-hear", Kind: v1.InstallKind_INSTALL_KIND_ADOPTED, Binaries: []string{hearServer}},
-		{ID: "release", Description: "Download nebu-hear from GitHub releases", Kind: v1.InstallKind_INSTALL_KIND_PREBUILT, Releases: "nickheyer/nebu", Rules: rules},
+		{ID: "release", Description: "Download nebu-hear from GitHub releases, with ONNX Runtime's library beside it", Kind: v1.InstallKind_INSTALL_KIND_PREBUILT, Releases: "nickheyer/nebu", Rules: rules},
 		{ID: "source", Description: "Build nebu-hear for this host, with ONNX Runtime's library from its package on PyPI", Kind: v1.InstallKind_INSTALL_KIND_BUILT, RecipeID: "nebu-hear"},
 	}
 }
@@ -81,7 +104,7 @@ func (Hear) Params() []*v1.Param {
 	return []*v1.Param{
 		{Name: "threads", Label: "Threads", Type: v1.ParamType_PARAM_TYPE_INT, Min: 1, Step: 1, Group: "Compute", Flag: "--threads", Placeholder: "by ONNX Runtime",
 			Description: "CPU threads per graph"},
-		{Name: hearLibrary, Label: "ONNX Runtime", Type: v1.ParamType_PARAM_TYPE_PATH, Group: "Compute", Flag: "--library", Placeholder: "the install's own",
+		{Name: hearLibrary, Label: "ONNX Runtime", Type: v1.ParamType_PARAM_TYPE_PATH, Group: "Compute", Flag: "--library", Placeholder: "the install's own, else the host's",
 			Description: "ONNX Runtime's shared library, release 1.23 or later, such as /usr/lib/libonnxruntime.so"},
 	}
 }
@@ -94,11 +117,17 @@ func (r Hear) Launch(in Launch) (*Command, error) {
 	args := []string{"--listen", net.JoinHostPort(in.Host, strconv.Itoa(in.Port)), "--model", in.Model.GetPath(), "--served", in.Name}
 	flags, env, emitted := Flags(r.Params(), in.Params)
 	if _, named := emitted[hearLibrary]; !named {
-		own := hearOwnLibrary(in.Install)
-		if !fileExists(own) {
-			return nil, fmt.Errorf("%w: the install keeps no ONNX Runtime at %s, set %s to the path of its shared library", ErrParam, own, hearLibrary)
+		places, found := hearLibraries(in.Install), ""
+		for _, place := range places {
+			if fileExists(place) {
+				found = place
+				break
+			}
 		}
-		flags, emitted[hearLibrary] = append(flags, "--library", own), own
+		if found == "" {
+			return nil, fmt.Errorf("%w: the install keeps no ONNX Runtime at %s and the host has none installed, install a release of nebu-hear that carries one or set %s to the path of its shared library", ErrParam, places[0], hearLibrary)
+		}
+		flags, emitted[hearLibrary] = append(flags, "--library", found), found
 	}
 	return &Command{Command: in.Install.Path, Args: append(args, flags...), Env: env, Params: emitted, Port: in.Port}, nil
 }
