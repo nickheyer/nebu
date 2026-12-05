@@ -1355,13 +1355,13 @@ func (o occupant) name() string {
 	return o.in.GetName()
 }
 
-// The pool membership the slot declares for its occupant, from the occupant's recorded or requested params
+// The pool membership the slot declares for its occupant
 func (m *Manager) membershipOf(o occupant) (pools.Membership, error) {
 	rt, err := m.Instances.Runtimes.Get(o.runtime())
 	if err != nil {
 		return pools.Membership{}, err
 	}
-	rec := &v1.Instance{SourceId: o.model().SourceID, Repo: o.model().Repo, Group: o.model().Group, RuntimeId: o.runtime()}
+	rec := &v1.Instance{SourceId: o.model().SourceID, Repo: o.model().Repo, Group: o.model().Group, RuntimeId: o.runtime(), Inventory: o.in.GetInventory()}
 	schedulerConfig := ""
 	switch {
 	case o.f != nil:

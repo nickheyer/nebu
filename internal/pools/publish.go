@@ -305,6 +305,11 @@ func (m *Manager) effectiveLocked(ps *poolState, ports map[int]bool) (*v1.PoolSp
 		spec.Concurrency = base.Concurrency
 		spec.SchedulerConfig = base.SchedulerConfig
 		spec.Inventory = cloneInventory(base.Inventory)
+		for _, o := range localFirst(ps.owners) {
+			if os := m.st.owners[o]; spec.Inventory == nil && os != nil && os.m != nil {
+				spec.Inventory = cloneInventory(os.m.Inventory)
+			}
+		}
 	case derived:
 		runtime, model, class, _ := SplitPoolID(ps.id)
 		caps = capabilitiesOf(nil, runtime)

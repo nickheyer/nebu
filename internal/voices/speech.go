@@ -35,7 +35,6 @@ type Gateway struct {
 	Base   string
 }
 
-// The first ready route with a capability, an error naming what to launch when there is none
 func (g *Gateway) route(ctx context.Context, model, capability, what string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, g.Base+modelsPath, nil)
 	if err != nil {
@@ -46,6 +45,9 @@ func (g *Gateway) route(ctx context.Context, model, capability, what string) (st
 		return "", err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", refusal(resp)
+	}
 	var listed struct {
 		Data []struct {
 			ID           string   `json:"id"`
@@ -61,18 +63,16 @@ func (g *Gateway) route(ctx context.Context, model, capability, what string) (st
 		if !slices.Contains(m.Capabilities, capability) {
 			continue
 		}
-		if m.Ready && (model == "" || m.ID == model) {
+		if m.ID == model || model == "" && m.Ready {
 			return m.ID, nil
 		}
 		able = append(able, m.ID)
 	}
 	switch {
-	case model != "" && slices.Contains(able, model):
-		return "", fmt.Errorf("%w: %s is not ready yet", ErrUnavailable, model)
 	case model != "":
 		return "", fmt.Errorf("%w: %s is no route that %s", ErrUnavailable, model, what)
 	case len(able) > 0:
-		return "", fmt.Errorf("%w: no route that %s is ready, %s is still starting", ErrUnavailable, what, strings.Join(able, ", "))
+		return able[0], nil
 	}
 	return "", fmt.Errorf("%w: no route %s, launch a model that does", ErrUnavailable, what)
 }

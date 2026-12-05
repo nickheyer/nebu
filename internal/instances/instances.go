@@ -309,6 +309,11 @@ func (m *Manager) create(ctx context.Context, p *prepared) (*v1.Instance, *v1.Ta
 	if p.stored != nil {
 		rec.SourceId, rec.Repo, rec.Group = p.stored.GetSourceId(), p.stored.GetRepo(), p.stored.GetGroup()
 	}
+	if p.seat == nil {
+		if inventory, err := p.rt.Inventory(p.input(), stringParams(p.params)); err == nil {
+			rec.Inventory = inventory
+		}
+	}
 	rec.Conditions = SetCondition(rec.Conditions, CondScheduled, true, ReasonPlanned, planDetail(p), 1)
 	rec.Conditions = SetCondition(rec.Conditions, CondLaunched, false, ReasonLaunching, "", 1)
 	rec.Conditions = SetCondition(rec.Conditions, CondReady, false, ReasonStarting, "", 1)

@@ -249,36 +249,50 @@ func (g *Gateway) Transcribers() []*v1.TranscriptionRoute {
 	return out
 }
 
-// The route that speaks when a request names none: the one Settings name when ready, else the first ready one.
+// The route that speaks when a request names none: the one Settings name when ready, else the first ready one. With
+// none ready, one whose model is not serving now, which the request starts where its slot unloaded it.
 func (g *Gateway) DefaultSpeechRoute() string {
 	if g == nil {
 		return ""
 	}
-	speaks := g.speaking()
-	if d := g.voiceDefaults().GetSpeechModel(); d != "" && slices.ContainsFunc(speaks, func(rt *v1.Route) bool { return rt.GetName() == d }) {
-		return d
-	}
-	if len(speaks) > 0 {
-		return speaks[0].GetName()
-	}
-	return ""
+	speaks := func(rt *v1.Route) bool { return slices.Contains(g.capabilities(rt), runtimes.CapabilitySpeech) }
+	named := g.voiceDefaults().GetSpeechModel()
+	return firstOf(pick(g.speaking(), named), pick(g.resting(speaks), named))
 }
 
 // The route that transcribes when a request names none: the one Settings name when ready, else the first with a
-// transcription endpoint, else the first audio chat model.
+// transcription endpoint, else the first audio chat model. With none ready, one whose model is not serving now,
+// which the request starts where its slot unloaded it.
 func (g *Gateway) DefaultTranscriptionRoute() string {
 	if g == nil {
 		return ""
 	}
 	native, hearing := g.transcribing()
-	all := append(native, hearing...)
-	if d := g.voiceDefaults().GetTranscriptionModel(); d != "" && slices.ContainsFunc(all, func(rt *v1.Route) bool { return rt.GetName() == d }) {
-		return d
+	named := g.voiceDefaults().GetTranscriptionModel()
+	return firstOf(pick(append(native, hearing...), named), pick(g.resting(g.transcribes), named), pick(g.resting(g.hears), named))
+}
+
+// The route of a name among routes, else the first of them, empty when there are none.
+func pick(routes []*v1.Route, named string) string {
+	if named != "" && slices.ContainsFunc(routes, func(rt *v1.Route) bool { return rt.GetName() == named }) {
+		return named
 	}
-	if len(all) > 0 {
-		return all[0].GetName()
+	if len(routes) > 0 {
+		return routes[0].GetName()
 	}
 	return ""
+}
+
+// The routes that do something and serve nothing now: their model is unloaded, still loading, or failed. A request to
+// one starts its model again where it can be, and is told why where it cannot.
+func (g *Gateway) resting(does func(*v1.Route) bool) []*v1.Route {
+	var out []*v1.Route
+	for _, rt := range g.pools.Routes() {
+		if rt.GetStatus().GetState() == v1.RouteState_ROUTE_STATE_PENDING && does(rt) {
+			out = append(out, rt)
+		}
+	}
+	return out
 }
 
 // What pools' servers said of their speech endpoints, kept by pool so no server is asked more than once in a
