@@ -115,9 +115,15 @@
 
   const space = $derived(open ? 8 : 6);
   const transformed = $derived((transform ? transform(selected) : selected) ?? rest?.defaultValue);
+
+  const sameValue = (left: unknown, right: unknown) => {
+    if (Array.isArray(left) && Array.isArray(right)) return left.length === right.length && left.every((v, i) => Object.is(v, right[i]));
+    return Object.is(left, right);
+  };
+
   watch(
     () => {
-      value = transformed;
+      if (!sameValue(value, transformed)) value = transformed;
       touched = true;
     },
     () => selected,

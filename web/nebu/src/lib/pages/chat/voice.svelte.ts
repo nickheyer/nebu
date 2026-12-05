@@ -241,6 +241,7 @@ class Voice {
 	}
 
 	set voice(name: string) {
+		if (name === this.voice) return;
 		const next = { ...this.picks };
 		if (name) next[this.chosen] = name;
 		else delete next[this.chosen];
