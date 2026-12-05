@@ -4,7 +4,7 @@ project_name: nebu
 before:
   hooks:
     - make prepare
-    - make onnxruntime
+    - make hear
 
 builds:
   - id: nebu
@@ -66,8 +66,6 @@ archives:
         formats: [zip]
     files:
       - LICENSE*
-      # ONNX Runtime's library for the platform, beside the server, where a launch looks for it. `make onnxruntime`
-      # fetches it. FreeBSD has none published and gets a note instead.
       - src: 'build/onnxruntime/{{ .Os }}_{{ .Arch }}/*'
         strip_parent: true
 
