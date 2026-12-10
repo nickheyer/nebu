@@ -162,7 +162,7 @@ func TestSourceScrapesEachRuntime(t *testing.T) {
 	}{
 		{RuntimeVLLM, vllmText, nil, nil, 0, 5, 4, set("sql-lora", "chat-lora"), 27000},
 		{RuntimeSGLang, sglangText, nil, nil, 0, 7, 8, set("sql"), 500000},
-		{RuntimeTRTLLMServe, trtllmServeText, nil, nil, 0, 4, 0, nil, 2000},
+		{"custom-path", trtllmServeText, nil, nil, 0, 4, 0, nil, 2000},
 		{RuntimeLlamaCpp, llamaText, llamaSlots, map[string]string{datalayer.LabelKVCapacity: "16384"}, 0, 1, 2, set("sql"), 16384},
 		{RuntimeNeMo, nemoText, nil, map[string]string{datalayer.LabelKVCapacity: "65536"}, 8, 3, 0, nil, 8},
 	}
@@ -268,7 +268,7 @@ func TestUnresolvableEndpointReportsFailure(t *testing.T) {
 
 func TestStoreResolver(t *testing.T) {
 	store := datalayer.NewStore()
-	store.PutPool(datalayer.Pool{ID: "triton", Metrics: caps(t, RuntimeTritonTRTLLM)})
+	store.PutPool(datalayer.Pool{ID: "triton", Metrics: caps(t, "custom-labeled")})
 	store.PutPool(datalayer.Pool{ID: "vllm", Metrics: caps(t, RuntimeVLLM)})
 	store.PutPool(datalayer.Pool{ID: "bare"})
 	addr := datalayer.Address{Host: "10.0.0.2", Port: 8000}

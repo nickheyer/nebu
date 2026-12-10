@@ -29,6 +29,7 @@ type Guard struct {
 
 	mu    sync.RWMutex
 	peers Peers
+	oauth *OAuth
 }
 
 // Builds the guard, an empty token with nil sessions being auth.disabled where every request passes
@@ -52,6 +53,13 @@ func (g *Guard) SetPeers(p Peers) {
 	g.peers = p
 }
 
+// Installs the OAuth 2.1 server, so issued OAuth access tokens authenticate requests
+func (g *Guard) SetOAuth(o *OAuth) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.oauth = o
+}
+
 // Whether requests need credentials at all
 func (g *Guard) Enabled() bool { return g.token != "" || g.sessions != nil }
 
@@ -73,9 +81,19 @@ func (g *Guard) Identify(h http.Header) (Identity, bool) {
 	if g.token != "" && bearer != "" && subtle.ConstantTimeCompare([]byte(bearer), []byte(g.token)) == 1 {
 		return Identity{Provider: ProviderDaemon, Role: v1.Role_ROLE_ADMIN, Scopes: RoleScopes(v1.Role_ROLE_ADMIN)}, true
 	}
-	if g.tokens != nil && bearer != "" {
-		if id, ok := g.tokens.Identify(context.Background(), bearer); ok {
-			return id, true
+	if bearer != "" {
+		g.mu.RLock()
+		oauth := g.oauth
+		g.mu.RUnlock()
+		if oauth != nil && strings.HasPrefix(bearer, oauthAccessPrefix) {
+			if id, ok := oauth.Identify(context.Background(), bearer); ok {
+				return id, true
+			}
+		}
+		if g.tokens != nil && !strings.HasPrefix(bearer, oauthAccessPrefix) {
+			if id, ok := g.tokens.Identify(context.Background(), bearer); ok {
+				return id, true
+			}
 		}
 	}
 	if g.sessions != nil {

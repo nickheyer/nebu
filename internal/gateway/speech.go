@@ -328,7 +328,7 @@ func (g *Gateway) voiceDefaults() *v1.VoiceDefaults {
 
 // How the pool the decision picked speaks.
 func (x *exchange) side() *speechSide {
-	return x.g.poolSide(x.model, x.pool, x.pool.ID != "")
+	return x.g.poolSide(x.model, x.route.GetStatus().GetInventory(), x.pool, x.pool.ID != "")
 }
 
 // A runtime's speech where no instance here speaks for an endpoint, as for a server joined by address.
@@ -494,24 +494,21 @@ func (x *exchange) encoded(ctx context.Context, r *speechRequest, traits *runtim
 	}
 	ctx, cancel := context.WithTimeout(ctx, encodeTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, ffmpeg, append([]string{"-nostdin", "-hide_banner", "-loglevel", "error", "-f", "wav", "-i", "pipe:0", "-vn"}, append(slices.Clone(enc.args), "pipe:1")...)...)
-	cmd.Stdin = bytes.NewReader(wav)
-	var out, said bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &said
-	if err := cmd.Run(); err != nil || out.Len() == 0 {
-		x.refuse(chat.Failure{Status: http.StatusInternalServerError, Code: chat.CodeServer, Message: fmt.Sprintf("ffmpeg could not convert audio to %s from model %s: %v %s", format, x.model, err, strings.TrimSpace(said.String()))})
+	out, err := audio.EncodeWAV(ctx, ffmpeg, enc.args, wav)
+	if err != nil {
+		x.refuse(chat.Failure{Status: http.StatusInternalServerError, Code: chat.CodeServer, Message: fmt.Sprintf("ffmpeg could not convert audio to %s from model %s: %v", format, x.model, err)})
 		return true
 	}
 	x.t.Route = x.model
 	h := x.w.Header()
 	h.Set("Content-Type", enc.kind)
-	h.Set("Content-Length", strconv.Itoa(out.Len()))
+	h.Set("Content-Length", strconv.Itoa(len(out)))
 	if d := resp.Header.Get(headerDuration); d != "" {
 		h.Set(headerDuration, d)
 	}
 	x.w.WriteHeader(http.StatusOK)
-	x.w.Write(out.Bytes())
-	x.summarize(map[string]any{"bytes": out.Len(), "format": format, "encoded_from": formatWAV})
+	x.w.Write(out)
+	x.summarize(map[string]any{"bytes": len(out), "format": format, "encoded_from": formatWAV})
 	return true
 }
 

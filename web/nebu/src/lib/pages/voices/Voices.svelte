@@ -6,13 +6,12 @@
 	import { reason, rpc } from '#lib/api/transport.js';
 	import { session as account } from '#lib/auth/session.svelte.js';
 	import { enumLabel } from '#lib/format.js';
-	import { live } from '#lib/live/events.svelte.js';
 	import { volume } from '#lib/audio/pcm.js';
-	import { clock } from '#lib/pages/chat/voice.svelte.js';
+	import { clock, voice } from '#lib/pages/chat/voice.svelte.js';
 	import VoiceEditor from '#lib/pages/voices/VoiceEditor.svelte';
 	import { settingsSummary } from '#lib/pages/voices/voices.js';
 	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
-	import { VoiceKindSchema, VoiceSchema, type SpeechRoute, type Voice } from '#lib/proto/nebu/v1/voice_pb.js';
+	import { VoiceKindSchema, VoiceSchema, type Voice } from '#lib/proto/nebu/v1/voice_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 	import Empty from '#lib/ui/Empty.svelte';
 	import List from '#lib/ui/List.svelte';
@@ -32,27 +31,15 @@
 	const list = new ListQuery<Voice, { query: string }>(async (p, _cursor, _limit, signal) => {
 		const res = await rpc.voices.listVoices({ query: p.query }, { signal });
 		return { items: res.voices, next: '' };
-	}, []);
+	}, [EventKind.VOICE]);
 
 	$effect(() => {
 		void list.load({ query });
 	});
 
-	let routes = $state<SpeechRoute[]>([]);
-	let transcribes = $state(false);
-	let routesLoaded = $state(false);
-
-	async function loadRoutes() {
-		try {
-			const res = await rpc.voices.listSpeechRoutes({});
-			routes = res.speech;
-			transcribes = res.transcribers.length > 0;
-		} catch (err) {
-			toast.error('Could not load speech routes', reason(err));
-		} finally {
-			routesLoaded = true;
-		}
-	}
+	const routes = $derived(voice.speech);
+	const transcribes = $derived(voice.transcribers.length > 0);
+	const routesLoaded = $derived(voice.loaded);
 
 	let player: HTMLAudioElement | undefined;
 	let playing = $state('');
@@ -99,15 +86,8 @@
 	}
 
 	onMount(() => {
-		void loadRoutes();
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const stop = live.on(EventKind.ROUTE, () => {
-			clearTimeout(timer);
-			timer = setTimeout(() => void loadRoutes(), 300);
-		});
+		void voice.load(true);
 		return () => {
-			clearTimeout(timer);
-			stop();
 			quiet();
 		};
 	});

@@ -232,11 +232,18 @@ func (p *toolPlan) run(ctx context.Context, c chat.ToolCall) *chat.Run {
 	return run
 }
 
-// The tool turns a round's runs make, text and images as the tools answered them
-func toolTurns(runs []*chat.Run) []chat.Message {
+// The tool turns a round's runs make, text, images, and audio (or a fallback note when the model cannot hear)
+func toolTurns(runs []*chat.Run, hearsAudio bool) []chat.Message {
 	out := make([]chat.Message, 0, len(runs))
 	for _, run := range runs {
 		parts := chat.ResultParts(run.Result)
+		if !hearsAudio {
+			for i, p := range parts {
+				if p.Type == "audio" {
+					parts[i] = chat.Part{Type: "text", Text: "[audio " + p.MediaType + ", which the model cannot hear]"}
+				}
+			}
+		}
 		if run.Result.Failed && run.Kind != v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH && run.Kind != v1.ToolServerKind_TOOL_SERVER_KIND_FETCH {
 			parts = append([]chat.Part{{Type: "text", Text: "The tool failed: "}}, parts...)
 		}

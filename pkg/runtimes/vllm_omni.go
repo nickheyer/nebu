@@ -19,7 +19,7 @@ import (
 )
 
 // VLLMOmni serves speech and omni checkpoints through vLLM's Omni plugin on NVIDIA GPUs.
-type VLLMOmni struct{}
+type VLLMOmni struct{ BaseRuntime }
 
 func (VLLMOmni) ID() string   { return "vllm-omni" }
 func (VLLMOmni) Name() string { return "vLLM-Omni" }
@@ -261,10 +261,6 @@ func omniOverrides(given string, stage map[string]any) string {
 	}
 	return string(out)
 }
-
-func (VLLMOmni) Prepares(string) bool             { return false }
-func (VLLMOmni) Prepare(Launch) (*Command, error) { return nil, nil }
-func (VLLMOmni) PrepareTimeout() time.Duration    { return 0 }
 
 func (VLLMOmni) Health() Health {
 	return Health{Path: "/health", Interval: 2 * time.Second, SlowAfter: 10 * time.Minute}

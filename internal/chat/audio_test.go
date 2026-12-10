@@ -59,8 +59,9 @@ func TestAudioPartsRoundTrip(t *testing.T) {
 	if audio.Type != "audio" || audio.MediaType != "wav" || audio.Data == "" || req.Messages[1].Parts[3].URL != "https://example.com/clip.mp3" {
 		t.Fatalf("parsed parts %+v", req.Messages[1].Parts)
 	}
-	if TextOf(req.Messages[1].Parts) != "what is said" || EstimateTokens(&Request{Messages: []Message{{Role: "user", Parts: []Part{audio}}}}) != turnTokens {
-		t.Fatal("audio data read as text")
+	audioEst := EstimateTokens(&Request{Messages: []Message{{Role: "user", Parts: []Part{audio}}}})
+	if TextOf(req.Messages[1].Parts) != "what is said" || audioEst <= turnTokens || audioEst >= turnTokens+TextTokens(audio.Data) {
+		t.Fatalf("audio data token estimate unexpected: %d (turn=%d, text=%d)", audioEst, turnTokens, TextTokens(audio.Data))
 	}
 	req.Model = "served"
 	for name, rt := range map[string]Runtime{"openai": openai{}, "emulated tools": Emulate(openai{})} {

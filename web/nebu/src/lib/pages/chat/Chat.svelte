@@ -74,6 +74,7 @@
 	const recorder = new Recorder();
 	const call = new Call();
 	let calling = $state(false);
+	let callModel = $state('');
 	let hearing = $state(false);
 	let models = $state<ModelEntry[]>([]);
 	// The chosen model as the gateway lists it, with the reasoning effort levels it takes
@@ -115,10 +116,7 @@
 		const stops = [
 			live.on(EventKind.ROUTE, () => {
 				clearTimeout(routeTimer);
-				routeTimer = setTimeout(() => {
-					void loadModels();
-					void voice.load();
-				}, 300);
+				routeTimer = setTimeout(() => void loadModels(), 300);
 			}),
 			live.on(EventKind.TOOL_SERVER, () => {
 				clearTimeout(toolTimer);
@@ -135,6 +133,7 @@
 			recorder.cancel();
 			call.end();
 			voice.stop();
+			session.dispose();
 		};
 	});
 
@@ -223,11 +222,16 @@
 	// What a call still lacks, empty once the model can be talked with: something to hear by, and something to speak by
 	const callNeeds = $derived.by(() => {
 		if (!canListen) return 'Microphone access requires HTTPS or localhost';
-		if (voice.chosen === browserVoice) return 'Start a speech model to make a call';
+		if (voice.speech.length === 0) return 'Start a speech model to make a call';
 		if (!transcriber && !reads.audio) return 'Start a transcription model to make a call';
 		return '';
 	});
 	const callLabel = $derived(call.on ? 'Hang up' : callNeeds || `Talk with ${session.model}`);
+	// Switching models while in a call hangs up the call cleanly instead of mismatching the active session
+	$effect(() => {
+		const model = session.model;
+		if (call.on && callModel && model !== callModel) untrack(() => call.end());
+	});
 	$effect(() => {
 		const busy = session.busy;
 		untrack(() => (busy ? voice.begin() : voice.end()));
@@ -316,6 +320,7 @@
 		voice.stop();
 		session.stop();
 		calling = true;
+		callModel = session.model;
 		const system = session.settings.system.trim();
 		try {
 			await call.start(
@@ -339,12 +344,14 @@
 					},
 					failed: (message) => toast.error('Call', message),
 					ended: () => {
+						callModel = '';
 						session.voicing();
 						focusBox();
 					}
 				}
 			);
 		} catch (err) {
+			callModel = '';
 			toast.error('The call failed to start', reason(err));
 		} finally {
 			calling = false;
@@ -359,11 +366,14 @@
 		attachments = [];
 		pinned = true;
 		focusBox();
-		// In a call, what is typed is said into it and answered aloud
-		if (call.on && mode === 'text' && files.length === 0) {
-			call.say(prompt);
-			void session.said('user', prompt);
-			return;
+		// In a call, what is typed is said into it and answered aloud; attachments end the call first
+		if (call.on) {
+			if (mode === 'text' && files.length === 0) {
+				call.say(prompt);
+				void session.said('user', prompt);
+				return;
+			}
+			call.end();
 		}
 		try {
 			if (mode === 'image') await session.makeImages(prompt, files);
@@ -711,7 +721,7 @@
 		{/if}
 		<div class="line">
 			{#if attach}
-				<span class="beside"><NeoButton text aria-label={attachLabel} title={attachLabel} disabled={hearing} onclick={attachFiles}>{#snippet icon()}<PaperclipIcon size={20} />{/snippet}</NeoButton></span>
+				<span class="beside"><NeoButton text aria-label={attachLabel} title={attachLabel} disabled={hearing || call.on} onclick={attachFiles}>{#snippet icon()}<PaperclipIcon size={20} />{/snippet}</NeoButton></span>
 			{/if}
 			{#if mic}
 				<span class="beside">

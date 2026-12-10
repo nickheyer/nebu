@@ -5,7 +5,7 @@
 	import { RouteState } from '#lib/proto/nebu/v1/gateway_pb.js';
 	import { InstanceStateSchema, ToolSupportSchema, type Instance, type LoadedAdapter } from '#lib/proto/nebu/v1/instance_pb.js';
 	import type { Runtime } from '#lib/proto/nebu/v1/runtime_pb.js';
-	import type { SpeechRoute, TranscriptionRoute } from '#lib/proto/nebu/v1/voice_pb.js';
+	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 
 	import Bar from '#lib/ui/Bar.svelte';
@@ -51,25 +51,12 @@
 		return '';
 	});
 	// How the route speaks and how it transcribes, either absent for a route that does not
-	let speaks = $state.raw<SpeechRoute>();
-	let hears = $state.raw<TranscriptionRoute>();
+	const speaks = $derived(routeName ? voice.speech.find((r) => r.name === routeName) : undefined);
+	const hears = $derived(routeName ? voice.transcribers.find((t) => t.name === routeName) : undefined);
 
 	$effect(() => {
-		const name = routeName;
-		speaks = hears = undefined;
-		if (!name) return;
-		let stale = false;
-		rpc.voices
-			.listSpeechRoutes({})
-			.then((res) => {
-				if (stale) return;
-				speaks = res.speech.find((r) => r.name === name);
-				hears = res.transcribers.find((t) => t.name === name);
-			})
-			.catch(() => undefined);
-		return () => {
-			stale = true;
-		};
+		if (!routeName) return;
+		if (!voice.loaded) void voice.load();
 	});
 
 	// Errors lead when any, then adapters for a running launch that switches them, processes and the formation
@@ -162,10 +149,12 @@
 	}
 
 	async function loadAdapter() {
+		const name = adapterName.trim();
+		const path = adapterPath.trim();
 		loadingAdapter = true;
 		try {
-			await rpc.instances.loadAdapter({ id: inst.id, name: adapterName, path: adapterPath });
-			toast.success(`Loaded ${adapterName}`);
+			await rpc.instances.loadAdapter({ id: inst.id, name, path });
+			toast.success(`Loaded ${name}`);
 			clearAdapter();
 			await listAdapters(id);
 		} catch (err) {
@@ -294,7 +283,7 @@
 					</FieldRow>
 				</FormSection>
 			</Stack>
-			<SaveBar dirty={adapterName !== '' || adapterPath !== ''} saving={loadingAdapter} label="Load" needs={adapterName || !adapterPath ? '' : 'Name the adapter'} leading={stopButton} onsave={loadAdapter} ondiscard={clearAdapter} />
+			<SaveBar dirty={adapterName !== '' || adapterPath !== ''} saving={loadingAdapter} label="Load" needs={!adapterName.trim() ? 'Name the adapter' : !adapterPath.trim() ? 'Choose an adapter file' : ''} leading={stopButton} onsave={loadAdapter} ondiscard={clearAdapter} />
 	{:else if active === 'ranks'}
 		<List head={{ primary: 'Process', secondary: 'Endpoint' }}>
 			{#each inst.ranks as r (r.rank)}

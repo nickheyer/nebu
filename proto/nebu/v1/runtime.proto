@@ -162,6 +162,80 @@ message InstallStatus {
   uint64 observed_generation = 2;
 }
 
+// Built-in model voice.
+message ModelVoice {
+  // What a request's voice field says
+  string name = 1;
+  string label = 2;
+  string language = 3;
+  string gender = 4;
+  string description = 5;
+}
+
+// Per-mode capabilities of a media generation (diffusion) runtime.
+message MediaModeCapabilities {
+  // Supported request input flags by the server's own names (e.g. init_image, end_image, ref_images, ref_videos, ref_audios).
+  map<string, bool> inputs = 1;
+  // Default numeric settings reported by the runtime (e.g. width, height, sample_steps, video_frames, fps).
+  map<string, int32> defaults = 2;
+}
+
+// Media generation capabilities reported by a diffusion/image/video runtime.
+message MediaCapabilities {
+  // Ordered list of supported generation modes (e.g. img_gen, vid_gen).
+  repeated string modes = 1;
+  // Per-mode supported inputs and numeric defaults, keyed by mode name.
+  map<string, MediaModeCapabilities> by_mode = 2;
+}
+
+// Speech synthesis capabilities captured from a launch's runtime and server endpoints.
+message SpeechCapabilities {
+  bool reference = 1;
+  bool transcript = 2;
+  bool instructions = 3;
+  bool language = 4;
+  bool streams = 5;
+  bool seeds = 6;
+  bool extras = 7;
+  bool any_voice = 8;
+  uint32 sample_rate = 9;
+  repeated string formats = 10;
+  repeated string languages = 11;
+  repeated Param params = 12;
+  repeated ModelVoice voices = 13;
+  repeated string members = 14;
+  // Wire dialect identifier (e.g. "", "llamacpp", "audiocpp", "audiocpp_ref", "vllm_omni", "sglang_omni").
+  string wire = 15;
+}
+
+// Speech transcription capabilities captured from a launch's runtime.
+message TranscriptionCapabilities {
+  repeated string languages = 1;
+  bool translates = 2;
+  bool streams = 3;
+  bool timestamps = 4;
+  bool wav_only = 5;
+  repeated string formats = 6;
+}
+
+// Speech, transcription, and realtime capabilities of a launch.
+message AudioCapabilities {
+  // Capabilities: speech, transcription, realtime.
+  repeated string capabilities = 1;
+  // Whether the launch also serves chat/text endpoints alongside audio.
+  bool chats = 2;
+  SpeechCapabilities speech = 3;
+  TranscriptionCapabilities transcription = 4;
+}
+
+// Reasoning effort capabilities of a launch or relay model.
+message ReasoningCapabilities {
+  bool reads_effort = 1;
+  repeated string efforts = 2;
+  map<string, string> effort_descriptions = 3;
+  string default_effort = 4;
+}
+
 // Launch capabilities shown in routes and model listings.
 message RuntimeInventory {
   // Context length including prompt and output tokens. Zero for diffusion models.
@@ -175,6 +249,12 @@ message RuntimeInventory {
   repeated string modalities = 4;
   // Weight placement: device, offload for mixed device and host memory, or host.
   string throughput_class = 5;
+  // Media generation modes, inputs, and defaults probed from the launch.
+  MediaCapabilities media = 6;
+  // Audio (speech, transcription, realtime) capabilities captured from the launch.
+  AudioCapabilities audio = 7;
+  // Reasoning effort levels captured from the template or relay metadata.
+  ReasoningCapabilities reasoning = 8;
 }
 
 // Runtime definition.

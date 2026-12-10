@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -186,12 +187,13 @@ func (a *ngcAuth) headers(ctx context.Context) http.Header {
 	return http.Header{"Authorization": {"Bearer " + a.token}}
 }
 
-// Asks the auth service for a bearer, empty on any failure
+// Asks the auth service for a bearer, logging failures instead of swallowing them silently
 func (a *ngcAuth) exchange(ctx context.Context) string {
 	q := url.Values{"service": {"ngc"}}
 	header := http.Header{"Authorization": {"ApiKey " + a.key}, "Accept": {"application/json"}}
 	resp, err := a.auth.Do(ctx, http.MethodGet, a.auth.URL("token"), q, header)
 	if err != nil {
+		slog.Warn("ngc token exchange failed; falling back to guest requests", "err", err)
 		return ""
 	}
 	defer resp.Body.Close()
@@ -199,7 +201,11 @@ func (a *ngcAuth) exchange(ctx context.Context) string {
 		Token string `json:"token"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		slog.Warn("ngc token response decode failed", "err", err)
 		return ""
+	}
+	if body.Token == "" {
+		slog.Warn("ngc token exchange returned empty token")
 	}
 	return body.Token
 }

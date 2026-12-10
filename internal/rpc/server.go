@@ -86,6 +86,8 @@ type Deps struct {
 	Credentials *auth.Credentials
 	// Single sign-on, nil when auth.oidc is unset
 	SSO *sso.Service
+	// Built-in OAuth 2.1 authorization server for MCP clients, nil when account auth is off
+	OAuth *auth.OAuth
 	// Recent daemon logs streamed to the Host page
 	Recent *launch.Log
 	Log    *slog.Logger
@@ -173,8 +175,11 @@ func NewHandler(d Deps) (http.Handler, error) {
 		entry.SSO, entry.SSOHandler = d.SSO.Name(), sso.Handler(d.SSO)
 	}
 	mux.Handle(auth.BasePath, auth.Handler(entry))
+	if d.OAuth != nil {
+		d.OAuth.Mount(mux)
+	}
 	if d.MCP != nil {
-		mux.Handle(mcpPath, &credentialed{guard: d.Guard, scope: v1.Scope_SCOPE_OPERATE, next: d.MCP})
+		mux.Handle(mcpPath, &credentialed{guard: d.Guard, scope: v1.Scope_SCOPE_OPERATE, oauth: d.OAuth, next: d.MCP})
 	}
 	switch {
 	case d.Gateway != nil && d.GatewayShared:
@@ -203,16 +208,29 @@ const mcpPath = "/mcp"
 type credentialed struct {
 	guard *auth.Guard
 	scope v1.Scope
+	oauth *auth.OAuth
 	next  http.Handler
 }
 
 func (c *credentialed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !c.guard.Scoped(r.Header, c.scope) {
 		code, err := http.StatusUnauthorized, c.guard.Err()
+		insufficient := false
 		if _, ok := c.guard.Identify(r.Header); ok {
 			code, err = http.StatusForbidden, fmt.Errorf("%s needs the %s scope, which this credential does not hold", r.URL.Path, auth.ScopeName(c.scope))
+			insufficient = true
 		}
-		w.Header().Set("WWW-Authenticate", `Bearer realm="nebu"`)
+		challenge := `Bearer realm="nebu"`
+		if c.oauth != nil {
+			meta := c.oauth.Origin(r) + auth.OAuthProtectedResourcePath
+			scope := auth.ScopeName(c.scope)
+			if insufficient {
+				challenge = fmt.Sprintf(`Bearer realm="nebu", error="insufficient_scope", scope="%s", resource_metadata="%s"`, scope, meta)
+			} else {
+				challenge = fmt.Sprintf(`Bearer realm="nebu", resource_metadata="%s", scope="%s"`, meta, scope)
+			}
+		}
+		w.Header().Set("WWW-Authenticate", challenge)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(code)
 		json.NewEncoder(w).Encode(map[string]any{"error": err.Error()})

@@ -9,6 +9,9 @@ type Template struct {
 	Source string
 	// The variant a GGUF names for requests carrying tools, empty when it names none
 	ToolUse string
+	// Special tokens from tokenizer_config.json (or GGUF metadata) passed as bos_token / eos_token.
+	BOS string
+	EOS string
 }
 
 // Jinja string literals and comments, which never read a variable

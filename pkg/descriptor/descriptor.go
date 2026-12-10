@@ -97,7 +97,7 @@ func (b *Builder) Build(raw *v1.RawModel) (*v1.Descriptor, error) {
 		d.Family = family.ID()
 	}
 	d.Precision = b.precision(f.Precision(raw, d.GetGroup()), d.GetBitsPerWeight())
-	speech.WithKinds(d, b.kindsOf(d, raw.GetMetadata()))
+	WithKinds(d, b.kindsOf(d, raw.GetMetadata()))
 	if d.Kind == v1.ModelKind_MODEL_KIND_DIFFUSION {
 		d.Generates = diffusion.Generates(diffusion.FamilyOf(d))
 	}

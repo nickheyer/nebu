@@ -37,6 +37,7 @@ export type ChatParams = {
 
 export type StreamEvent =
 	| { type: 'text'; text: string }
+	| { type: 'reasoning'; text: string }
 	| { type: 'tool_call'; index: number; id: string; name: string; arguments: string }
 	| { type: 'usage'; prompt: number; completion: number }
 	| { type: 'stop'; reason: string }
@@ -310,6 +311,7 @@ export async function* chat(p: ChatParams, messages: ChatMessage[], approve: boo
 				} else if (type === 'content_block_delta') {
 					const delta = doc['delta'] as Json;
 					if (delta['type'] === 'text_delta') yield { type: 'text', text: String(delta['text'] ?? '') };
+					else if (delta['type'] === 'thinking_delta') yield { type: 'reasoning', text: String(delta['thinking'] ?? '') };
 					else if (delta['type'] === 'input_json_delta') {
 						const b = blocks.get(num(doc['index']));
 						if (b) b.json += String(delta['partial_json'] ?? '');
@@ -334,6 +336,7 @@ export async function* chat(p: ChatParams, messages: ChatMessage[], approve: boo
 				const doc = JSON.parse(line) as Json;
 				if (doc['error']) throw new GatewayError(500, String(doc['error']));
 				const msg = doc['message'] as Json | undefined;
+				if (msg?.['thinking']) yield { type: 'reasoning', text: String(msg['thinking']) };
 				if (msg?.['content']) yield { type: 'text', text: String(msg['content']) };
 				const calls = (msg?.['tool_calls'] as Json[] | undefined) ?? [];
 				for (const [i, c] of calls.entries()) {
@@ -355,6 +358,8 @@ export async function* chat(p: ChatParams, messages: ChatMessage[], approve: boo
 				if (doc['error']) throw new GatewayError(500, String((doc['error'] as Json)['message'] ?? doc['error']));
 				const choice = ((doc['choices'] as Json[] | undefined) ?? [])[0];
 				const delta = choice?.['delta'] as Json | undefined;
+				const thinking = delta?.['reasoning_content'] ?? delta?.['reasoning'];
+				if (thinking) yield { type: 'reasoning', text: String(thinking) };
 				if (delta?.['content']) yield { type: 'text', text: String(delta['content']) };
 				for (const tc of (delta?.['tool_calls'] as Json[] | undefined) ?? []) {
 					const index = num(tc['index']);
@@ -385,6 +390,7 @@ function* whole(dialect: Dialect, doc: Json): Generator<StreamEvent> {
 	switch (dialect) {
 		case 'anthropic': {
 			for (const [i, block] of ((doc['content'] as Json[] | undefined) ?? []).entries()) {
+				if (block['type'] === 'thinking') yield { type: 'reasoning', text: String(block['thinking'] ?? '') };
 				if (block['type'] === 'text') yield { type: 'text', text: String(block['text'] ?? '') };
 				if (block['type'] === 'tool_use') yield { type: 'tool_call', index: i, id: String(block['id']), name: String(block['name']), arguments: JSON.stringify(block['input'] ?? {}) };
 			}
@@ -395,6 +401,7 @@ function* whole(dialect: Dialect, doc: Json): Generator<StreamEvent> {
 		}
 		case 'ollama': {
 			const msg = doc['message'] as Json | undefined;
+			if (msg?.['thinking']) yield { type: 'reasoning', text: String(msg['thinking']) };
 			if (msg?.['content']) yield { type: 'text', text: String(msg['content']) };
 			for (const [i, c] of (((msg?.['tool_calls'] as Json[] | undefined) ?? []) as Json[]).entries()) {
 				const fn = c['function'] as Json;
@@ -407,6 +414,8 @@ function* whole(dialect: Dialect, doc: Json): Generator<StreamEvent> {
 		default: {
 			const choice = ((doc['choices'] as Json[] | undefined) ?? [])[0];
 			const msg = choice?.['message'] as Json | undefined;
+			const thinking = msg?.['reasoning_content'] ?? msg?.['reasoning'];
+			if (thinking) yield { type: 'reasoning', text: String(thinking) };
 			if (msg?.['content']) yield { type: 'text', text: String(msg['content']) };
 			for (const [i, tc] of ((msg?.['tool_calls'] as Json[] | undefined) ?? []).entries()) {
 				const fn = tc['function'] as Json;

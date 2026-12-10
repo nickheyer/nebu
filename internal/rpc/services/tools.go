@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"sync"
 	"time"
 
 	"connectrpc.com/connect"
@@ -13,6 +15,8 @@ import (
 	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
 	"github.com/nickheyer/nebu/pkg/text"
 )
+
+const toolPeerTimeout = 5 * time.Second
 
 var _ nebuv1connect.ToolServiceHandler = (*ToolService)(nil)
 
@@ -31,22 +35,39 @@ func (s *ToolService) ListToolServers(ctx context.Context, req *connect.Request[
 	out := s.tools.Status()
 	if req.Msg.GetMesh() && s.mesh != nil && s.mesh.Joined() {
 		self := s.mesh.Self()
+		var peers []*v1.Node
 		for _, n := range s.mesh.Nodes() {
-			if n.GetId() == self || n.GetState() != v1.NodeState_NODE_STATE_READY {
-				continue
+			if n.GetId() != self && n.GetState() == v1.NodeState_NODE_STATE_READY {
+				peers = append(peers, n)
 			}
-			cl, err := s.mesh.Client(ctx, n.GetId())
-			if err != nil {
-				continue
-			}
-			resp, err := nebuv1connect.NewToolServiceClient(cl.HTTP, cl.Base).ListToolServers(ctx, connect.NewRequest(&v1.ListToolServersRequest{}))
-			if err != nil {
-				continue
-			}
-			for _, st := range resp.Msg.GetServers() {
-				st.NodeId, st.Ref = n.GetId(), n.GetId()+"/"+st.GetServer().GetName()
-				out = append(out, st)
-			}
+		}
+		results := make([][]*v1.ToolServerStatus, len(peers))
+		var wg sync.WaitGroup
+		for i, n := range peers {
+			wg.Add(1)
+			go func(i int, n *v1.Node) {
+				defer wg.Done()
+				pctx, cancel := context.WithTimeout(ctx, toolPeerTimeout)
+				defer cancel()
+				cl, err := s.mesh.Client(pctx, n.GetId())
+				if err != nil {
+					slog.Warn("tool server list: mesh peer dial failed", "node", n.GetId(), "err", err)
+					return
+				}
+				resp, err := nebuv1connect.NewToolServiceClient(cl.HTTP, cl.Base).ListToolServers(pctx, connect.NewRequest(&v1.ListToolServersRequest{}))
+				if err != nil {
+					slog.Warn("tool server list: mesh peer query failed", "node", n.GetId(), "err", err)
+					return
+				}
+				for _, st := range resp.Msg.GetServers() {
+					st.NodeId, st.Ref = n.GetId(), n.GetId()+"/"+st.GetServer().GetName()
+					results[i] = append(results[i], st)
+				}
+			}(i, n)
+		}
+		wg.Wait()
+		for _, list := range results {
+			out = append(out, list...)
 		}
 	}
 	out = match(out, req.Msg.GetQuery(), func(st *v1.ToolServerStatus) []string {
@@ -70,6 +91,10 @@ func (s *ToolService) CallTool(ctx context.Context, req *connect.Request[v1.Call
 	res, err := s.tools.Call(ctx, req.Msg.GetNodeId(), req.Msg.GetName(), args)
 	if res == nil {
 		return nil, wrap(err)
+	}
+	if err != nil {
+		slog.Warn("tool call returned error with result", "tool", req.Msg.GetName(), "node", req.Msg.GetNodeId(), "err", err)
+		res.Failed = true
 	}
 	return reply(&v1.CallToolResponse{Parts: tools.ToParts(res), Failed: res.Failed, TookMs: uint32(nowMillis() - start)}, nil)
 }

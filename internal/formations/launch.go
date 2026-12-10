@@ -558,10 +558,8 @@ func (m *Manager) weights(ctx context.Context, h *tasks.Handle, f *v1.Formation,
 					return err
 				}
 			}
-			for _, c := range companions {
-				if c.GetDescriptor_().GetKind() == v1.ModelKind_MODEL_KIND_COMPONENT {
-					addStored(s, c)
-				}
+			for _, c := range runtimes.CompanionsFor(p.rt, p.stored, p.params, companions) {
+				addStored(s, c)
 			}
 		default:
 			addStored(s, p.stored)

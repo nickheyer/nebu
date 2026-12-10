@@ -21,6 +21,7 @@ func (Format) Blurb() string {
 }
 func (Format) Priority() int               { return 10 }
 func (Format) Requires() []v1.ArtifactRole { return nil }
+func (Format) SelfContained() bool         { return true }
 
 // Classifies projectors, MTP and draft heads, and importance matrices separately from model
 // weights.

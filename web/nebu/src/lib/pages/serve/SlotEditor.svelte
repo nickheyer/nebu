@@ -13,6 +13,7 @@
 	import { toast } from '#lib/shell/notify.svelte.js';
 	import Confirm from '#lib/ui/Confirm.svelte';
 	import NameConfirm from '#lib/ui/NameConfirm.svelte';
+	import FieldLabel from '#lib/ui/fields/FieldLabel.svelte';
 	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
 	import FormSection from '#lib/ui/fields/FormSection.svelte';
 	import KeyValues from '#lib/ui/fields/KeyValues.svelte';
@@ -20,7 +21,6 @@
 	import SaveBar from '#lib/ui/fields/SaveBar.svelte';
 	import Select from '#lib/ui/fields/Select.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
-	import Cell from '#lib/ui/layout/Cell.svelte';
 	import PanelHeader from '#lib/ui/layout/PanelHeader.svelte';
 	import Row from '#lib/ui/layout/Row.svelte';
 	import Stack from '#lib/ui/layout/Stack.svelte';
@@ -225,23 +225,26 @@
 	{/if}
 	<PolicyFields bind:policy bind:profile />
 	<FormSection title="Aliases">
-		{#each aliases as alias, i (i)}
-			<Row gap={8} wrap={false} align="flex-end">
-				<Cell min="10rem"><Text bind:value={alias.name} label={i === 0 ? 'Alias' : undefined} max={64} /></Cell>
+		{#if aliases.length}
+			<div class="alias-grid" class:with-inherit={others.length > 0}>
+				<FieldLabel label="Alias" />
 				{#if others.length}
-					<Cell min="10rem">
-						<Select bind:value={() => alias.inheritSlotId || undefined, (v) => (alias.inheritSlotId = v ?? '')} options={others} label={i === 0 ? 'Inherits from' : undefined} unset={name.trim() ? `${name.trim()}, this slot` : 'this slot'} clearable />
-					</Cell>
+					<FieldLabel label="Inherits from" info="Inherit tools and policies from selected slot" />
 				{/if}
-				<Cell grow={false}>
-					<span class="trail">
+				<span aria-hidden="true"></span>
+				{#each aliases as alias, i (i)}
+					<Text bind:value={alias.name} aria="Alias" max={64} />
+					{#if others.length}
+						<Select bind:value={() => alias.inheritSlotId || undefined, (v) => (alias.inheritSlotId = v ?? '')} options={others} unset={name.trim() ? `${name.trim()}, this slot` : 'this slot'} clearable />
+					{/if}
+					<span class="alias-remove">
 						<NeoButton text aria-label="Remove alias" onclick={() => (aliases = aliases.filter((_, j) => j !== i))}>
 							{#snippet icon()}<XIcon size={20} />{/snippet}
 						</NeoButton>
 					</span>
-				</Cell>
-			</Row>
-		{/each}
+				{/each}
+			</div>
+		{/if}
 		<Row>
 			<NeoButton text onclick={addAlias}>
 				{#snippet icon()}<PlusIcon size={16} />{/snippet}
@@ -254,3 +257,22 @@
 {#if slot && occupied}
 	<NameConfirm bind:open={deleteOpen} title="Delete slot" name={slot.name} message="Stops the model running in it" onconfirm={remove} />
 {/if}
+
+<style>
+	.alias-grid {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		gap: 8px;
+		align-items: start;
+		min-width: 0;
+	}
+	.alias-grid.with-inherit {
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+	}
+	.alias-remove {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-height: var(--nebu-input-height);
+	}
+</style>

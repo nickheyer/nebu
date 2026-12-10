@@ -2,7 +2,6 @@ package chat
 
 import (
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -165,29 +164,9 @@ func TestChoicesStreamRoundTrip(t *testing.T) {
 	}
 }
 
-// Answers from separate calls join into one answer, each call's tokens a round of its choice
-func TestCombineChoices(t *testing.T) {
-	joined := Combine([]*Result{
-		{ID: "a", Model: "m", Text: "one", Usage: Usage{In: 3, Out: 1, Cached: 2}},
-		{ID: "b", Model: "m", Text: "two", Stop: StopLength, Usage: Usage{In: 3, Out: 5}},
-	})
-	if joined.ID != "a" || joined.Usage.In != 6 || joined.Usage.Out != 6 || joined.Usage.Cached != 2 || len(joined.More) != 1 || joined.More[0].Choice != 1 || joined.More[0].Text != "two" || joined.More[0].Usage.In != 0 {
-		t.Fatalf("joined %+v", joined)
-	}
-	if r := joined.Usage.Rounds; len(r) != 2 || r[0] != (Round{In: 3, Out: 1, Choice: 0}) || r[1] != (Round{In: 3, Out: 5, Choice: 1}) {
-		t.Fatalf("rounds %+v", r)
-	}
+func TestChoiceTraits(t *testing.T) {
 	if !(openai{}).Traits().Choices || (anthropic{}).Traits().Choices || (ollama{}).Traits().Choices {
 		t.Fatal("only the openai protocol answers several choices a call")
-	}
-	w := httptest.NewRecorder()
-	out := (openai{}).Answer(w, &Request{Kind: Generate}, "m")
-	for _, r := range joined.All() {
-		out.Write(Event{Kind: Said, Text: r.Text, Choice: r.Choice})
-	}
-	out.Write(Event{Kind: Stopped, Res: joined})
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"index":1,"text":"two","finish_reason":"length"`) {
-		t.Fatalf("completions %s", w.Body.String())
 	}
 }
 

@@ -409,6 +409,8 @@ func antBlocksOf(parts []Part) []antBlock {
 			out = append(out, antBlock{Type: "image", Source: src, Extra: p.Extra})
 		case "thinking":
 			out = append(out, antBlock{Type: "thinking", Thinking: p.Text, Signature: p.Data, Extra: p.Extra})
+		case "audio":
+			out = append(out, antBlock{Type: "text", Text: "[audio " + p.MediaType + "]"})
 		}
 	}
 	return out
@@ -1136,8 +1138,6 @@ func (s *antStream) Close() error {
 func (anthropic) Traits() Traits {
 	return Traits{CountsImages: true, Strict: true, TokenizePath: AnthropicCount}
 }
-
-func (a anthropic) Native(req *Request) (string, []byte, error) { return native(a, req) }
 
 func (anthropic) ErrorMessage(body []byte) string { return errorField(body) }
 

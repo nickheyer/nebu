@@ -13,7 +13,7 @@ import (
 )
 
 // SGLang serves safetensors models with prefix caching on NVIDIA GPUs.
-type SGLang struct{}
+type SGLang struct{ BaseRuntime }
 
 func (SGLang) ID() string   { return "sglang" }
 func (SGLang) Name() string { return "SGLang" }
@@ -197,9 +197,6 @@ func (r SGLang) Launch(in Launch) (*Command, error) {
 	return &Command{Command: in.Install.Path, Args: append(args, flags...), Env: env, Params: emitted, Devices: devices, Port: port}, nil
 }
 
-func (SGLang) Prepares(string) bool             { return false }
-func (SGLang) Prepare(Launch) (*Command, error) { return nil, nil }
-func (SGLang) PrepareTimeout() time.Duration    { return 0 }
 func (SGLang) Health() Health {
 	return Health{Path: "/health", Interval: 2 * time.Second, SlowAfter: 30 * time.Minute}
 }

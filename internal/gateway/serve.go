@@ -32,10 +32,12 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// Token count paths llama.cpp and vLLM serve, proxied to the runtime as they are
+// Token count and rerank paths runtimes serve, proxied to the runtime as they are
 const (
 	tokenizePath   = "/tokenize"
 	detokenizePath = "/detokenize"
+	rerankPath     = "/v1/rerank"
+	rerankBarePath = "/rerank"
 )
 
 // A fresh random request id
@@ -127,32 +129,43 @@ func (x *exchange) run(ctx context.Context) {
 			x.model = x.bodyModel()
 		}
 	}
+	resolveRoute := func() {
+		x.t.Route = x.model
+		if x.model != "" {
+			if rt, ok := g.pools.RouteView(x.model); ok {
+				x.route = rt
+			}
+		}
+		x.policy = effectivePolicy(x.route.GetSpec().GetPolicy(), g.policy())
+	}
+	resolveRoute()
 	if x.kind == chat.Speech {
 		if err := x.speechVoice(ctx); err != nil {
 			x.t.Route = x.model
 			x.fail(err)
 			return
 		}
-		if x.encodes(ctx) {
+		resolveRoute()
+	}
+	if x.kind == chat.Transcription && !x.who.peer && x.form != nil && x.model == "" {
+		if x.model = g.DefaultTranscriptionRoute(); x.model == "" {
+			x.refuse(chat.Failure{Status: http.StatusNotFound, Code: chat.CodeModelNotFound, Message: "no ready route transcribes: launch a transcription model or a chat model that takes audio"})
 			return
 		}
+		resolveRoute()
 	}
-	if x.kind == chat.Transcription && x.listen(ctx) {
-		return
-	}
-	x.t.Route = x.model
-	if x.model != "" {
-		if rt, ok := g.pools.RouteView(x.model); ok {
-			x.route = rt
-		}
-	}
-	x.policy = effectivePolicy(x.route.GetSpec().GetPolicy(), g.policy())
 	if d := x.policy.GetRequestTimeoutMs(); d > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(d)*time.Millisecond)
 		defer cancel()
 	}
 	ctx = withExchange(ctx, x)
+	if x.kind == chat.Speech && x.encodes(ctx) {
+		return
+	}
+	if x.kind == chat.Transcription && x.listen(ctx) {
+		return
+	}
 	if x.forwarding() {
 		if !read {
 			if err := x.readRequest(); err != nil {
@@ -299,7 +312,7 @@ func (x *exchange) readRequest() error {
 	if doc, err := parseDoc(x.r.URL.Path, body); err == nil {
 		x.doc = doc
 	}
-	if x.doc == nil && (x.kind == chat.Image || x.kind == chat.Transcription) {
+	if x.doc == nil && (x.kind == chat.Image || x.kind == chat.Video || x.kind == chat.Transcription) {
 		if f, err := parseForm(x.r.Header.Get("Content-Type"), body); err == nil {
 			x.form = f
 		}
@@ -528,6 +541,14 @@ func (c grpcCodec) Traits() chat.Traits {
 
 // Serves a chat, prompt, embedding or count as sent when the runtime reads it, translated otherwise
 func (x *exchange) chat(ctx context.Context) {
+	if x.upstream == v1.ApiFlavor_API_FLAVOR_SDCPP {
+		x.refuse(chat.Failure{
+			Status:  http.StatusBadRequest,
+			Code:    chat.CodeInvalidRequest,
+			Message: fmt.Sprintf("this model generates images and video: send images to %s or %s and video to %s", chat.OpenAIImages, chat.OpenAIEdits, chat.OpenAIVideos),
+		})
+		return
+	}
 	rt := x.runtimeCodec()
 	traits := rt.Traits()
 	same := x.api == x.upstream
@@ -1012,10 +1033,10 @@ func streamed(contentType string) (bool, bool) {
 	return mt == "text/event-stream", mt == "application/x-ndjson"
 }
 
-// Whether a request asked for images
+// Whether a request carries non-text media parts (images or audio) that text-only tokenizers cannot count.
 func hasImages(req *chat.Request) bool {
 	for _, m := range req.Messages {
-		if slices.ContainsFunc(m.Parts, func(p chat.Part) bool { return p.Type == "image" }) {
+		if slices.ContainsFunc(m.Parts, func(p chat.Part) bool { return p.Type == "image" || p.Type == "audio" }) {
 			return true
 		}
 	}

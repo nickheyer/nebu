@@ -148,6 +148,22 @@ func (d *Daemon) openAuth(store *db.DB) error {
 		d.Sessions.Validate(d.Users.Valid)
 	}
 	d.Guard = auth.NewGuard(a.GetToken(), d.Sessions, d.Tokens)
+	var ssoName string
+	if d.SSO != nil {
+		ssoName = d.SSO.Name()
+	}
+	d.OAuth = auth.NewOAuth(auth.OAuthOptions{
+		DB:        store,
+		Sessions:  d.Sessions,
+		Users:     d.Users,
+		SSO:       ssoName,
+		PublicURL: a.GetOidc().GetPublicUrl(),
+		Log:       d.Log,
+	})
+	d.Guard.SetOAuth(d.OAuth)
+	if d.Users != nil {
+		d.Users.OnAccountChange(d.OAuth.ForgetAccount)
+	}
 	return nil
 }
 

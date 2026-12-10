@@ -180,7 +180,7 @@ func (i *Inspector) Parts(ctx context.Context, src sources.Source, model *v1.Mod
 		return plan, nil
 	}
 	if plan.Family.ID == blueprint.Language {
-		plan.Picks = languagePicks(plan.Family, g)
+		plan.Picks = i.languagePicks(plan.Family, g)
 		return plan, nil
 	}
 	if plan.Family.ID == blueprint.Speech {
@@ -250,9 +250,10 @@ func (p *Pick) carries(fill blueprint.Fill, t blueprint.Target) bool {
 	return false
 }
 
-// Language model parts are bundled in the group. GGUF and NeMo embed config
+// Language model parts are bundled in the group. Self-contained formats (e.g. GGUF, NeMo) embed config
 // and tokenizer data. A projector is included when present.
-func languagePicks(f *blueprint.Family, g *formats.Group) []Pick {
+func (i *Inspector) languagePicks(f *blueprint.Family, g *formats.Group) []Pick {
+	selfContained := i.Formats != nil && formats.IsSelfContained(i.Formats.Get(g.FormatID))
 	var out []Pick
 	for _, fill := range f.Fills {
 		pick := Pick{Fill: fill}
@@ -260,9 +261,9 @@ func languagePicks(f *blueprint.Family, g *formats.Group) []Pick {
 		case blueprint.SlotWeights:
 			pick.Bundled = len(g.Weights) > 0
 		case blueprint.SlotConfig:
-			pick.Bundled = g.FormatID == "gguf" || g.FormatID == "nemo" || len(g.Files[v1.ArtifactRole_ARTIFACT_ROLE_CONFIG]) > 0
+			pick.Bundled = selfContained || len(g.Files[v1.ArtifactRole_ARTIFACT_ROLE_CONFIG]) > 0
 		case blueprint.SlotTokenizer:
-			pick.Bundled = g.FormatID == "gguf" || g.FormatID == "nemo" || len(g.Files[v1.ArtifactRole_ARTIFACT_ROLE_TOKENIZER]) > 0
+			pick.Bundled = selfContained || len(g.Files[v1.ArtifactRole_ARTIFACT_ROLE_TOKENIZER]) > 0
 		case blueprint.SlotProjector:
 			if len(g.Files[v1.ArtifactRole_ARTIFACT_ROLE_PROJECTOR]) == 0 {
 				continue

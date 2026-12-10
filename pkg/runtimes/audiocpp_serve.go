@@ -2,7 +2,6 @@ package runtimes
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"os"
 	"regexp"
@@ -13,25 +12,8 @@ import (
 	"github.com/nickheyer/nebu/pkg/triage"
 )
 
-func (AudioCpp) Metrics() *v1.MetricNames { return &v1.MetricNames{HealthPath: "/health"} }
-
-func (AudioCpp) MetricsPort(_ map[string]string, port int) int { return port }
-func (AudioCpp) GRPCPort(map[string]string, int) int           { return 0 }
-
-func (AudioCpp) AppProtocol(map[string]string) v1.AppProtocol {
-	return v1.AppProtocol_APP_PROTOCOL_HTTP
-}
-
-func (AudioCpp) PortSpan(Launch) int { return 1 }
-
-func (AudioCpp) Ranks(map[string]string) int          { return 1 }
-func (AudioCpp) ExpertParallel(map[string]string) int { return 1 }
-
 // The server runs a model's requests one after another.
-func (AudioCpp) Capacity(map[string]string) uint32                   { return 1 }
-func (AudioCpp) KVCapacity(map[string]string, *v1.MemoryPlan) uint32 { return 0 }
-func (AudioCpp) Adapters(string, map[string]string) AdapterClient    { return nil }
-func (AudioCpp) Sleeper(string, map[string]string) SleepClient       { return nil }
+func (AudioCpp) Capacity(map[string]string) uint32 { return 1 }
 
 // Whether a launch's task is one the speech route answers.
 func audioSpeaks(params map[string]string) bool {
@@ -86,20 +68,7 @@ func (AudioCpp) Roles(shape v1.Shape) []Role {
 	return nil
 }
 
-func (AudioCpp) Transport([]string) string { return "" }
-
-func (r AudioCpp) LaunchSeat(in Launch) (*Command, error) {
-	if in.Seat == nil {
-		return nil, fmt.Errorf("%w: a seat launch needs a seat block", ErrParam)
-	}
-	if _, err := RoleOf(r, in.Seat); err != nil {
-		return nil, err
-	}
-	if in.Seat.GetShape() == v1.Shape_SHAPE_REPLICAS {
-		return r.Launch(exposedLaunch(in))
-	}
-	return r.Launch(in)
-}
+func (r AudioCpp) LaunchSeat(in Launch) (*Command, error) { return seatLaunch(r, in, true) }
 
 func (AudioCpp) Audio(_ map[string]string, inv *v1.RuntimeInventory) ([]string, bool) {
 	switch modalities := inv.GetModalities(); {
@@ -149,7 +118,7 @@ func (AudioCpp) Speech(params map[string]string, _ *v1.Descriptor) *SpeechTraits
 		return nil
 	}
 	traits := &SpeechTraits{Reference: true, Instructions: true, Language: true, Seeds: true, Extras: true, AnyVoice: true, Formats: []string{"wav"},
-		Queries: []SpeechQuery{VoicesAt(voicesPath)}, Wire: audioWire(true)}
+		Queries: []SpeechQuery{VoicesAt(voicesPath)}, WireName: WireAudioCppRef, Wire: audioWire(true)}
 	spec := audioSpecOf(params)
 	if spec == nil {
 		return traits
@@ -180,7 +149,11 @@ func (AudioCpp) Speech(params map[string]string, _ *v1.Descriptor) *SpeechTraits
 			traits.Params = append(traits.Params, audioSetting(o))
 		}
 	}
-	traits.Wire = audioWire(words)
+	if words {
+		traits.WireName, traits.Wire = WireAudioCppRef, audioWire(true)
+	} else {
+		traits.WireName, traits.Wire = WireAudioCpp, audioWire(false)
+	}
 	// The model's default voice first, which a request naming none is spoken in
 	if first := spec.UI.Default; slices.Contains(names, first) {
 		names = append([]string{first}, slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == first })...)

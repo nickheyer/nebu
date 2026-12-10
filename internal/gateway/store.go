@@ -32,7 +32,11 @@ func (g *Gateway) followStore(ctx context.Context) {
 				delete(sized, ch.Endpoint)
 				g.index.Forget(ch.Endpoint)
 				g.predictor.Forget(ch.Endpoint)
-				g.tokenizers.keep(g.liveInstances())
+				live := g.liveInstances()
+				g.tokenizers.keep(live)
+				if g.templates != nil {
+					g.templates.Keep(live)
+				}
 			case datalayer.ChangePoolPut:
 				for _, ep := range g.store.Endpoints(ch.Pool, nil) {
 					g.fit(ep, sized)

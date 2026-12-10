@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -77,6 +78,9 @@ func (m *Manager) prepareSeat(ctx context.Context, req *v1.RunRequest, self stri
 		stored, err := m.Store.ReadManifest(req.GetSourceId(), req.GetRepo(), req.GetGroup())
 		if err != nil {
 			return nil, fmt.Errorf("the %s seat needs %s %s on this node: %w", role.Name, req.GetRepo(), req.GetGroup(), err)
+		}
+		if formatID := stored.GetFormatId(); formatID != "" && !slices.Contains(rt.Formats(), formatID) {
+			return nil, fmt.Errorf("%w: %s reads %s, not %s", runtimes.ErrParam, rt.Name(), strings.Join(rt.Formats(), ", "), formatID)
 		}
 		p.stored = stored
 		if p.descriptor, err = m.describe(ctx, stored); err != nil {

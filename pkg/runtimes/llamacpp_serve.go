@@ -6,40 +6,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
 	"github.com/nickheyer/nebu/pkg/formats/gguf"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/triage"
 )
 
 // Queue and running gauges from the metrics endpoint, KV use and cells from the slot listing, adapters from their listing
-func (LlamaCpp) Metrics() *v1.MetricNames {
-	return &v1.MetricNames{
-		QueuedRequests:  "llamacpp:requests_deferred",
-		RunningRequests: "llamacpp:requests_processing",
-		SlotsPath:       "/slots",
-		AdaptersPath:    "/lora-adapters",
-		AdaptersFormat:  "llamacpp",
-		WorkCounter:     "llamacpp:n_decode_total",
-		MetricsPath:     "/metrics",
-		HealthPath:      "/health",
-	}
-}
-
-func (LlamaCpp) MetricsPort(_ map[string]string, port int) int { return port }
-
-func (LlamaCpp) AppProtocol(map[string]string) v1.AppProtocol {
-	return v1.AppProtocol_APP_PROTOCOL_HTTP
-}
-
-func (LlamaCpp) GRPCPort(map[string]string, int) int { return 0 }
-
-func (LlamaCpp) PortSpan(Launch) int { return 1 }
-
-// One rank, llama.cpp serving its slots from one process
-func (LlamaCpp) Ranks(map[string]string) int { return 1 }
-
-// One, llama.cpp keeping every expert of a layer on the devices the layer splits over
-func (LlamaCpp) ExpertParallel(map[string]string) int { return 1 }
+func (LlamaCpp) Metrics() *v1.MetricNames { return metricNamesOf(scrape.RuntimeLlamaCpp) }
 
 // Server slots, zero until the count llama.cpp picked for n_parallel -1 is read from its log
 func (LlamaCpp) Capacity(params map[string]string) uint32 {
@@ -187,7 +161,7 @@ func (LlamaCpp) Speech(params map[string]string, _ *v1.Descriptor) *SpeechTraits
 		return nil
 	}
 	return &SpeechTraits{Reference: hears, Language: true, Seeds: true, Extras: true, Formats: []string{"wav"},
-		Params: llamaSpeechSettings(), Queries: []SpeechQuery{VoicesAt("/props")}, Wire: llamaWire}
+		Params: llamaSpeechSettings(), Queries: []SpeechQuery{VoicesAt("/props")}, WireName: WireLlamaCpp, Wire: llamaWire}
 }
 
 // Every setting is a member of the request, a language is lang, and a clip is bare base64 with its words beside it.

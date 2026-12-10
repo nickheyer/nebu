@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
-	import { transcribe } from '#lib/api/gateway.js';
+	import { audioFormat, transcribe } from '#lib/api/gateway.js';
 	import { isCancel, reason } from '#lib/api/transport.js';
-	import { decode } from '#lib/audio/pcm.js';
-	import { canRecord, clock, Recorder, sendable, toWav } from '#lib/pages/chat/voice.svelte.js';
+	import { decode, wavOf } from '#lib/audio/pcm.js';
+	import { canRecord, clock, Recorder, toWav } from '#lib/pages/chat/voice.svelte.js';
 	import { languageOptions, transcriberNote } from '#lib/pages/voices/voices.js';
 	import type { TranscriptionRoute } from '#lib/proto/nebu/v1/voice_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
@@ -87,7 +87,14 @@
 		if (picker) picker.value = '';
 		if (!file) return;
 		try {
-			await write(await sendable(file), await length(file));
+			if (audioFormat(file.type)) {
+				await write(file, await length(file));
+			} else {
+				const pcm = await decode(file, rate);
+				const wav = wavOf(pcm, rate);
+				const out = new File([wav], `${file.name.replace(/\.[^.]*$/, '') || 'audio'}.wav`, { type: 'audio/wav' });
+				await write(out, pcm.length / rate);
+			}
 		} catch (err) {
 			toast.error(`${file.name} could not be read`, reason(err));
 		}

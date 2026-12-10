@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,8 @@ const (
 	probeTimeout = 2 * time.Second
 	// Timeout for reading a diffusion runtime's capabilities
 	modesTimeout = 2 * time.Minute
+	// Timeout for waking a sleeping instance and re-publishing it
+	wakeTimeout = 2 * time.Minute
 )
 
 var (
@@ -470,6 +473,9 @@ func (m *Manager) prepareInputs(ctx context.Context, req *v1.RunRequest, self st
 	}
 	if err != nil {
 		return nil, err
+	}
+	if formatID := stored.GetFormatId(); formatID != "" && !slices.Contains(rt.Formats(), formatID) {
+		return nil, fmt.Errorf("%w: %s reads %s, not %s", runtimes.ErrParam, rt.Name(), strings.Join(rt.Formats(), ", "), formatID)
 	}
 	req.RuntimeId = rt.ID()
 	// A slot's pinned install runs unless the request names its own or carries every setting itself

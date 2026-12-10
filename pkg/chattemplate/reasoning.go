@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nickheyer/nebu/internal/gateway/jinja"
+	"github.com/nickheyer/nebu/pkg/jinja"
 	"github.com/nickheyer/nebu/pkg/chattemplate/source"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/transcode/vllm"

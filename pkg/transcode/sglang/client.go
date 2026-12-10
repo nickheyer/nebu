@@ -1,4 +1,4 @@
-// Package sglang relays OpenAI JSON through the SGLang runtime gRPC service and reads backend state
+// Package sglang relays OpenAI JSON through the SGLang runtime gRPC service
 package sglang
 
 import (
@@ -15,10 +15,7 @@ import (
 	runtimev1 "github.com/nickheyer/nebu/pkg/transcode/gen/sglang/runtime/v1"
 )
 
-// Reported when a backend health check answers unhealthy
-var ErrUnhealthy = errors.New("sglang: backend reports unhealthy")
-
-// Relays OpenAI JSON through the SGLang runtime gRPC service and reads its load and identity
+// Relays OpenAI JSON through the SGLang runtime gRPC service
 type Client struct {
 	api runtimev1.SglangServiceClient
 }
@@ -26,14 +23,6 @@ type Client struct {
 // Builds a client over a connection to an SGLang gRPC server
 func New(conn grpc.ClientConnInterface) *Client {
 	return &Client{api: runtimev1.NewSglangServiceClient(conn)}
-}
-
-// One served model card whose parent names the base model of an adapter
-type Model struct {
-	ID          string
-	Root        string
-	Parent      string
-	MaxModelLen int32
 }
 
 // Starts one OpenAI pass-through streaming RPC
@@ -164,55 +153,4 @@ func statusError(code int, body []byte) *transcode.Error {
 		return transcode.NewError(code, string(body))
 	}
 	return &transcode.Error{Status: code, Body: body}
-}
-
-// Asks the backend for its health and returns ErrUnhealthy when it reports unhealthy
-func (c *Client) HealthCheck(ctx context.Context) error {
-	resp, err := c.api.HealthCheck(ctx, &runtimev1.HealthCheckRequest{})
-	if err != nil {
-		return transcode.FromGRPC(err)
-	}
-	if !resp.GetHealthy() {
-		return ErrUnhealthy
-	}
-	return nil
-}
-
-// Returns the scheduler load JSON for one data parallel rank, or every rank when rank is nil
-func (c *Client) GetLoad(ctx context.Context, rank *int32) (json.RawMessage, error) {
-	resp, err := c.api.GetLoad(ctx, &runtimev1.GetLoadRequest{DpRank: rank})
-	if err != nil {
-		return nil, transcode.FromGRPC(err)
-	}
-	return info("load", resp.GetJsonInfo())
-}
-
-// Returns the server configuration and runtime state JSON
-func (c *Client) GetServerInfo(ctx context.Context) (json.RawMessage, error) {
-	resp, err := c.api.GetServerInfo(ctx, &runtimev1.GetServerInfoRequest{})
-	if err != nil {
-		return nil, transcode.FromGRPC(err)
-	}
-	return info("server info", resp.GetJsonInfo())
-}
-
-// Returns JSON info text as raw JSON, failing when the backend sent invalid JSON
-func info(what, text string) (json.RawMessage, error) {
-	if !json.Valid([]byte(text)) {
-		return nil, transcode.BadGateway("backend %s is not valid JSON", what)
-	}
-	return json.RawMessage(text), nil
-}
-
-// Returns the served model cards including adapters
-func (c *Client) ListModels(ctx context.Context) ([]Model, error) {
-	resp, err := c.api.ListModels(ctx, &runtimev1.ListModelsRequest{})
-	if err != nil {
-		return nil, transcode.FromGRPC(err)
-	}
-	out := make([]Model, 0, len(resp.GetModels()))
-	for _, m := range resp.GetModels() {
-		out = append(out, Model{ID: m.GetId(), Root: m.GetRoot(), Parent: m.GetParent(), MaxModelLen: m.GetMaxModelLen()})
-	}
-	return out, nil
 }

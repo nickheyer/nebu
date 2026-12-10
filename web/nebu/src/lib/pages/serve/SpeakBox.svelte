@@ -2,11 +2,12 @@
 	import { onDestroy } from 'svelte';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { speak } from '#lib/api/gateway.js';
-	import { isCancel, reason, rpc } from '#lib/api/transport.js';
+	import { isCancel, reason } from '#lib/api/transport.js';
 	import { PcmPlayer } from '#lib/audio/pcm.js';
+	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import ParamsForm from '#lib/pages/serve/ParamsForm.svelte';
 	import { keepSettings, languageOptions, unsetVoice, voiceOptions } from '#lib/pages/voices/voices.js';
-	import type { SpeechRoute, Voice } from '#lib/proto/nebu/v1/voice_pb.js';
+	import type { SpeechRoute } from '#lib/proto/nebu/v1/voice_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
 	import Select from '#lib/ui/fields/Select.svelte';
@@ -25,27 +26,17 @@
 	let picked = $state<string>();
 	let language = $state('');
 	let params = $state<Record<string, string>>({});
-	let kept = $state.raw<Voice[]>([]);
 	let abort: AbortController | undefined;
 	let player: PcmPlayer | undefined;
 
 	const settings = $derived(route.params);
 	const languages = $derived(route.languages);
-	const voices = $derived(voiceOptions(route, kept, picked));
+	const voices = $derived(voiceOptions(route, voice.kept, picked));
 
-	// The kept voices are listed once, quietly
+	// Ensures shared voice state is loaded so voice picks stay live
 	$effect(() => {
 		void route.name;
-		let stale = false;
-		rpc.voices
-			.listVoices({})
-			.then((res) => {
-				if (!stale) kept = res.voices;
-			})
-			.catch(() => undefined);
-		return () => {
-			stale = true;
-		};
+		if (!voice.loaded) void voice.load();
 	});
 
 	// A route that changed under the box keeps what it still lists

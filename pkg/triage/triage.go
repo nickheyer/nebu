@@ -109,6 +109,18 @@ func allOf(phrases ...string) func(string) (map[string]string, bool) {
 	}
 }
 
+// A rule that matches when any of the given matchers matches
+func anyMatcher(matchers ...func(string) (map[string]string, bool)) func(string) (map[string]string, bool) {
+	return func(line string) (map[string]string, bool) {
+		for _, m := range matchers {
+			if vars, ok := m(line); ok {
+				return vars, true
+			}
+		}
+		return nil, false
+	}
+}
+
 // Whether a line holds a phrase exactly as written
 func contains(line, phrase string) bool { return strings.Contains(line, phrase) }
 

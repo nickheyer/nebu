@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,6 +17,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/internal/gateway"
+	"github.com/nickheyer/nebu/pkg/audio"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
@@ -181,8 +180,15 @@ func (r *runner) images(ctx context.Context, p *v1.Persona, model, prompt, initI
 		return nil, trace, fmt.Errorf("the gateway answered in a shape the bot could not read: %w", err)
 	}
 	format := strings.ToLower(res.OutputFormat)
-	if format == "" || format == "jpg" {
-		format = "png"
+	ext, mime := "png", "image/png"
+	switch format {
+	case "", "png":
+	case "jpg", "jpeg":
+		ext, mime = "jpg", "image/jpeg"
+	case "webp":
+		ext, mime = "webp", "image/webp"
+	default:
+		ext, mime = format, "image/"+format
 	}
 	var out []file
 	for i, d := range res.Data {
@@ -190,7 +196,7 @@ func (r *runner) images(ctx context.Context, p *v1.Persona, model, prompt, initI
 		if err != nil {
 			return nil, trace, fmt.Errorf("image %d could not be decoded: %w", i+1, err)
 		}
-		out = append(out, file{name: fmt.Sprintf("image-%d.%s", i+1, format), mime: "image/" + format, data: data})
+		out = append(out, file{name: fmt.Sprintf("image-%d.%s", i+1, ext), mime: mime, data: data})
 	}
 	if len(out) == 0 {
 		return nil, trace, errors.New("the image model answered with no images")
@@ -364,7 +370,10 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// Reads an attachment whole.
+// Maximum size accepted when downloading a Discord message attachment.
+const maxAttachmentBytes = 50 << 20
+
+// Reads an attachment up to maxAttachmentBytes.
 func (r *runner) download(ctx context.Context, url string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -378,7 +387,14 @@ func (r *runner) download(ctx context.Context, url string) ([]byte, error) {
 	if resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, fmt.Errorf("attachment answered %d", resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAttachmentBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxAttachmentBytes {
+		return nil, fmt.Errorf("attachment exceeds %d MiB limit", maxAttachmentBytes>>20)
+	}
+	return data, nil
 }
 
 func isImage(a *discordgo.MessageAttachment) bool {
@@ -429,59 +445,21 @@ func (r *runner) attachmentParts(ctx context.Context, m *discordgo.Message) ([]c
 
 // Samples evenly spaced video frames with ffmpeg and returns base64 PNGs.
 func (r *runner) frames(ctx context.Context, data []byte, name string, want int) ([]string, error) {
-	binary := r.m.FFmpeg
-	if binary == "" {
-		binary = "ffmpeg"
-	}
-	path, err := exec.LookPath(binary)
+	raw, err := audio.ExtractFrames(ctx, r.m.FFmpeg, data, filepath.Ext(name), want)
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg not found. Install it or set discord.ffmpeg to sample video")
-	}
-	dir, err := os.MkdirTemp("", "nebu-frames-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(dir)
-	in := filepath.Join(dir, "input"+filepath.Ext(name))
-	if err := os.WriteFile(in, data, 0o600); err != nil {
-		return nil, err
-	}
-	// Sample at 1 fps, up to four times the requested count, then thin long clips.
-	// Frames keep the video's own size, the model's runtime deciding what it takes.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "-hide_banner", "-loglevel", "error", "-i", in, "-vf", "fps=1", "-frames:v", fmt.Sprint(want*4), filepath.Join(dir, "frame-%04d.png"))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("ffmpeg: %s", strings.TrimSpace(firstNonEmpty(string(out), err.Error())))
-	}
-	names, err := filepath.Glob(filepath.Join(dir, "frame-*.png"))
-	if err != nil || len(names) == 0 {
-		return nil, errors.New("ffmpeg produced no frames")
-	}
-	sort.Strings(names)
-	chosen := thin(names, want)
-	out := make([]string, 0, len(chosen))
-	for _, n := range chosen {
-		raw, err := os.ReadFile(n)
-		if err != nil {
-			return nil, err
+		if strings.Contains(err.Error(), "ffmpeg not found") {
+			return nil, fmt.Errorf("ffmpeg not found. Install it or set discord.ffmpeg to sample video")
 		}
-		out = append(out, base64.StdEncoding.EncodeToString(raw))
+		return nil, err
+	}
+	out := make([]string, len(raw))
+	for i, f := range raw {
+		out[i] = base64.StdEncoding.EncodeToString(f)
 	}
 	return out, nil
 }
 
 // Selects evenly spaced items, keeping all if the list is shorter than want.
 func thin(items []string, want int) []string {
-	if want <= 0 || len(items) <= want {
-		return items
-	}
-	if want == 1 {
-		return items[len(items)/2 : len(items)/2+1]
-	}
-	out := make([]string, 0, want)
-	for i := 0; i < want; i++ {
-		out = append(out, items[i*(len(items)-1)/(want-1)])
-	}
-	return out
+	return audio.Thin(items, want)
 }

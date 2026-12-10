@@ -33,8 +33,6 @@ type StreamAt struct {
 type Runtime interface {
 	// The endpoint path and body of a request translated into the runtime's protocol
 	Render(req *Request) (string, []byte, error)
-	// The client's own path and body with the model renamed, for a runtime that serves the client's endpoint itself
-	Native(req *Request) (string, []byte, error)
 	ParseResult(req *Request, body []byte) (*Result, error)
 	ParseStream(r io.Reader, emit func(Event) error) error
 	// The message of an error body, empty when the body names none
@@ -77,7 +75,6 @@ var protocols = map[v1.ApiFlavor]protocol{
 	v1.ApiFlavor_API_FLAVOR_OPENAI:    openai{},
 	v1.ApiFlavor_API_FLAVOR_ANTHROPIC: anthropic{},
 	v1.ApiFlavor_API_FLAVOR_OLLAMA:    ollama{},
-	v1.ApiFlavor_API_FLAVOR_SDCPP:     sdcpp{},
 }
 
 // The protocol of an api, OpenAI for one not known
@@ -97,8 +94,6 @@ func RuntimeOf(api v1.ApiFlavor) Runtime { return of(api) }
 // The protocol a request speaks, by its path, the Anthropic version header deciding paths the protocols share
 func Detect(r *http.Request) v1.ApiFlavor {
 	switch {
-	case strings.HasPrefix(r.URL.Path, sdcppPrefix):
-		return v1.ApiFlavor_API_FLAVOR_SDCPP
 	case strings.HasPrefix(r.URL.Path, ollamaPrefix):
 		return v1.ApiFlavor_API_FLAVOR_OLLAMA
 	case strings.HasPrefix(r.URL.Path, anthropicMessages):
@@ -114,6 +109,7 @@ func Detect(r *http.Request) v1.ApiFlavor {
 // Removes every unmapped field at every level, for a runtime that refuses them
 func DropExtras(req *Request) {
 	req.Extra = nil
+	req.OptionsExtra = nil
 	for i := range req.Messages {
 		req.Messages[i].Extra = nil
 		for j := range req.Messages[i].Parts {
@@ -125,50 +121,12 @@ func DropExtras(req *Request) {
 	}
 }
 
-// The client's path and body for a protocol serving that path, the model renamed and every other byte kept
-func native(p protocol, req *Request) (string, []byte, error) {
-	o := req.Origin
-	switch {
-	case o == nil:
-		return "", nil, bad("the original client request body is unavailable. Protocol translation is required.")
-	case p.Endpoint(o.Path) == None, o.Path == OpenAIResponses && !p.Traits().Responses:
-		return "", nil, bad("the runtime does not serve %s itself, so the request needs translating", o.Path)
-	}
-	return o.Path, o.withModel(req.Model), nil
-}
-
 // Refuses several choices to a runtime answering one a call, which takes a call per choice instead
 func choicesFit(rt Runtime, c *Request, protocol string) error {
 	if c.N > 1 && !rt.Traits().Choices {
 		return bad("the %s protocol answers one choice a call, so n=%d takes a call per choice", protocol, c.N)
 	}
 	return nil
-}
-
-// The body with the model's value replaced, the body itself when the model is unchanged
-func (o *Origin) withModel(model string) []byte {
-	if model == o.named {
-		return o.Body
-	}
-	at := o.model
-	if at != [2]int{} {
-		out := make([]byte, 0, len(o.Body)+len(model)+2)
-		out = append(out, o.Body[:at[0]]...)
-		out = appendStr(out, model)
-		return append(out, o.Body[at[1]:]...)
-	}
-	s := &scan{b: o.Body}
-	s.peek()
-	brace := s.i + 1
-	s.i = brace
-	out := make([]byte, 0, len(o.Body)+len(model)+12)
-	out = append(out, o.Body[:brace]...)
-	out = append(out, `"model":`...)
-	out = appendStr(out, model)
-	if s.peek() != '}' {
-		out = append(out, ',')
-	}
-	return append(out, o.Body[brace:]...)
 }
 
 // A client request's origin, the model's offsets and name as its reader found them

@@ -186,6 +186,9 @@ export class Call {
 				this.#arrived = 0;
 				this.phase = 'thinking';
 				break;
+			case 'response.output_item.added':
+				if (ev.item?.id && !this.#item && ev.item.id !== this.#cut) this.#item = ev.item.id;
+				break;
 			case 'response.output_audio_transcript.delta':
 			case 'response.output_text.delta':
 				this.#item = ev.item_id ?? this.#item;
@@ -193,7 +196,10 @@ export class Call {
 				hooks.words(this.#item, this.#words);
 				break;
 			case 'response.output_audio.delta':
-				if (ev.delta && ev.item_id === this.#item) {
+				if (!this.#item && this.#answering && ev.item_id && ev.item_id !== this.#cut) {
+					this.#item = ev.item_id;
+				}
+				if (ev.delta && (!ev.item_id || ev.item_id === this.#item)) {
 					const samples = floats(bytesOf(ev.delta));
 					this.#arrived += samples.length / rate;
 					this.#player?.push(samples, rate);

@@ -179,6 +179,8 @@ func (d *document) scalars() {
 	d.scalarOnce.Do(func() {
 		if v, ok := d.value("stream"); ok {
 			d.stream = string(v) == "true"
+		} else if d.kind == KindOllamaChat || d.kind == KindOllamaGenerate {
+			d.stream = true
 		}
 		var names []string
 		switch d.kind {

@@ -9,22 +9,24 @@ import (
 
 	"github.com/nickheyer/nebu/internal/instances/fake"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/runtimes"
 )
 
 // A capabilities answer gives the modes a server generates in and, by mode, what a request may give its model to work
 // from, a server that lists none answering none
 func TestReadCapabilities(t *testing.T) {
-	modes, inputs, _, err := readCapabilities([]byte(`{"supported_modes":["vid_gen"],"features_by_mode":{"vid_gen":{"init_image":false,"ref_images":true,"ref_videos":true,"model":"x"}}}`))
-	if err != nil || len(modes) != 1 || modes[0] != "vid_gen" {
-		t.Fatalf("modes %v %v", modes, err)
+	media, err := runtimes.ParseDiffusionCapabilities([]byte(`{"supported_modes":["vid_gen"],"features_by_mode":{"vid_gen":{"init_image":false,"ref_images":true,"ref_videos":true,"model":"x"}}}`))
+	if err != nil || len(media.GetModes()) != 1 || media.GetModes()[0] != "vid_gen" {
+		t.Fatalf("modes %v %v", media.GetModes(), err)
 	}
-	if got := inputs["vid_gen"]; len(got) != 3 || got["init_image"] || !got["ref_images"] || !got["ref_videos"] {
-		t.Fatalf("inputs %v", inputs)
+	inv := &v1.RuntimeInventory{Media: media}
+	if got := runtimes.MediaInputsOf(inv, "vid_gen"); len(got) != 3 || got["init_image"] || !got["ref_images"] || !got["ref_videos"] {
+		t.Fatalf("inputs %v", got)
 	}
-	if _, inputs, defaults, err := readCapabilities([]byte(`{"supported_modes":["img_gen"]}`)); err != nil || inputs != nil || defaults != nil {
-		t.Fatalf("a server listing no features and no defaults: %v %v %v", inputs, defaults, err)
+	if m, err := runtimes.ParseDiffusionCapabilities([]byte(`{"supported_modes":["img_gen"]}`)); err != nil || len(m.GetByMode()) != 0 {
+		t.Fatalf("a server listing no features and no defaults: %v %v", m, err)
 	}
-	if _, _, _, err := readCapabilities([]byte(`{"supported_modes":[]}`)); err == nil {
+	if _, err := runtimes.ParseDiffusionCapabilities([]byte(`{"supported_modes":[]}`)); err == nil {
 		t.Fatal("a server generating in no mode was taken")
 	}
 }
@@ -32,30 +34,31 @@ func TestReadCapabilities(t *testing.T) {
 // A capabilities answer gives, by mode, what a request that leaves a setting out is made at, a setting the server
 // lists no number above zero for left out
 func TestReadCapabilityDefaults(t *testing.T) {
-	_, _, defaults, err := readCapabilities([]byte(`{"supported_modes":["img_gen","vid_gen"],"defaults_by_mode":{
+	media, err := runtimes.ParseDiffusionCapabilities([]byte(`{"supported_modes":["img_gen","vid_gen"],"defaults_by_mode":{
 		"img_gen":{"prompt":"","width":1024,"height":768,"batch_count":2,"seed":42,"strength":0.75,"sample_params":{"scheduler":"discrete","sample_steps":28,"eta":null}},
 		"vid_gen":{"width":832,"height":null,"video_frames":33,"fps":16,"sample_params":{"sample_steps":0}}}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := defaults["img_gen"]; len(got) != 4 || got["width"] != 1024 || got["height"] != 768 || got["batch_count"] != 2 || got["sample_steps"] != 28 {
+	inv := &v1.RuntimeInventory{Media: media}
+	if got := runtimes.MediaDefaultsOf(inv, "img_gen"); len(got) != 4 || got["width"] != 1024 || got["height"] != 768 || got["batch_count"] != 2 || got["sample_steps"] != 28 {
 		t.Fatalf("image defaults %v", got)
 	}
-	if got := defaults["vid_gen"]; len(got) != 3 || got["width"] != 832 || got["video_frames"] != 33 || got["fps"] != 16 {
+	if got := runtimes.MediaDefaultsOf(inv, "vid_gen"); len(got) != 3 || got["width"] != 832 || got["video_frames"] != 33 || got["fps"] != 16 {
 		t.Fatalf("video defaults %v", got)
 	}
-	if _, _, defaults, err := readCapabilities([]byte(`{"supported_modes":["img_gen"],"defaults_by_mode":{"img_gen":{"width":null,"sample_params":"none"}}}`)); err != nil || defaults != nil {
-		t.Fatalf("a server listing no number: %v %v", defaults, err)
+	if m, err := runtimes.ParseDiffusionCapabilities([]byte(`{"supported_modes":["img_gen"],"defaults_by_mode":{"img_gen":{"width":null,"sample_params":"none"}}}`)); err != nil || len(m.GetByMode()) != 0 {
+		t.Fatalf("a server listing no number: %v %v", m, err)
 	}
 }
 
-// What a diffusion server lists of itself at ready is kept with its instance, and is what the gateway is told the
-// instance makes of a request that leaves a setting out
+// What a diffusion server lists of itself at ready is persisted on its instance's inventory, and is what the gateway is
+// told the instance makes of a request that leaves a setting out
 func TestReadModesKeepsDefaults(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != sdcppCapabilities {
+		if r.URL.Path != "/sdcpp/v1/capabilities" {
 			http.NotFound(w, r)
 			return
 		}
@@ -66,12 +69,15 @@ func TestReadModesKeepsDefaults(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := plannedManager(t, ctx)
-	in := m.newInstance(&v1.Instance{Id: "i1", Name: "draw", RuntimeId: fake.RuntimeID, Endpoint: srv.URL, State: v1.InstanceState_INSTANCE_STATE_READY}, plannedRuntime{})
+	in := m.newInstance(&v1.Instance{Id: "i1", Name: "draw", RuntimeId: fake.RuntimeID, Endpoint: srv.URL, State: v1.InstanceState_INSTANCE_STATE_READY}, runtimes.SDCpp{})
 	m.mu.Lock()
 	m.list = append(m.list, in)
 	m.mu.Unlock()
-	if err := m.readModes(ctx, func(string, ...any) {}, in); err != nil {
+	if _, err := m.readTemplate(ctx, func(string, ...any) {}, in); err != nil {
 		t.Fatal(err)
+	}
+	if in.snapshot().GetInventory().GetMedia() == nil {
+		t.Fatal("media capabilities were not persisted on instance inventory")
 	}
 	if got := m.MediaDefaults("i1", "img_gen"); len(got) != 3 || got["width"] != 1024 || got["height"] != 1024 || got["sample_steps"] != 8 {
 		t.Fatalf("image defaults %v", got)

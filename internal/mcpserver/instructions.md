@@ -24,8 +24,11 @@ Nebu stores model weights, installs inference runtimes, and serves models behind
 | `sglang` | `safetensors` language models | an NVIDIA GPU |
 | `nemo` | `nemo2` and `nemo` checkpoints | an NVIDIA GPU |
 | `sdcpp` | diffusion models in `gguf`, `safetensors`, `diffusers`, or `diffusion` | any device |
-| `vllm-omni` | `safetensors` speech models, such as OmniVoice and Qwen3-TTS | an NVIDIA GPU |
-| `relay-openai`, `relay-anthropic` | a provider's hosted models | nothing to install |
+| `vllm-omni` | `safetensors` speech and omni models, such as OmniVoice and Qwen3-TTS | an NVIDIA GPU |
+| `sglang-omni` | `safetensors` omni and speech models | an NVIDIA GPU |
+| `audiocpp` | `gguf` and `safetensors` speech models (audio.cpp) | any device |
+| `hear` | `onnx` transcription models (nebu-hear) | Linux (CPU or NVIDIA GPU) |
+| `relay-openai`, `relay-anthropic`, `relay-ollama` | a provider's hosted models | nothing to install |
 
 - The weight format decides which runtimes can serve a model. `get_runtime` says whether this host can run one, what it lacks, and how to install it.
 - `install_runtime` takes `runtime_id`, `method`, and `settings` by field name. `release` downloads a published build, `adopt` takes the `path` of a binary already on the host. A field left out keeps its default, chosen for this host.

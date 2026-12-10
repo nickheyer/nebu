@@ -27,7 +27,7 @@ import (
 func timestampNow() *timestamppb.Timestamp { return timestamppb.Now() }
 
 // Test recipe building a binary that prints its version and configured greeting.
-type fakeRuntime struct{}
+type fakeRuntime struct{ runtimes.BaseRuntime }
 
 func (fakeRuntime) ID() string                                         { return "fake" }
 func (fakeRuntime) Name() string                                       { return "Fake" }

@@ -154,16 +154,6 @@ message TranscribeSampleResponse {
   string model = 3;
 }
 
-// Built-in model voice.
-message ModelVoice {
-  // What a request's voice field says
-  string name = 1;
-  string label = 2;
-  string language = 3;
-  string gender = 4;
-  string description = 5;
-}
-
 // Ready speech route and its supported request settings.
 message SpeechRoute {
   string name = 1;

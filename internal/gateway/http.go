@@ -81,7 +81,7 @@ func (g *Gateway) Mount(mux *http.ServeMux) {
 	mux.Handle(chat.OllamaPs, traced(g.cors(g.auth(g.models))))
 	mux.Handle(chat.OllamaShow, traced(g.cors(g.auth(g.show))))
 	mux.Handle(chat.OllamaVersion, traced(g.cors(g.version)))
-	for _, p := range []string{chat.OpenAIChat, chat.OpenAICompletions, chat.OpenAIEmbeddings, chat.OpenAIResponses, chat.AnthropicMessages, chat.AnthropicCount, chat.OllamaChat, chat.OllamaGenerate, chat.OllamaEmbed, chat.OllamaEmbeddings, tokenizePath, detokenizePath} {
+	for _, p := range []string{chat.OpenAIChat, chat.OpenAICompletions, chat.OpenAIEmbeddings, chat.OpenAIResponses, chat.AnthropicMessages, chat.AnthropicCount, chat.OllamaChat, chat.OllamaGenerate, chat.OllamaEmbed, chat.OllamaEmbeddings, tokenizePath, detokenizePath, rerankPath, rerankBarePath} {
 		mux.Handle(p, traced(g.cors(g.auth(g.serve))))
 	}
 	for _, p := range []string{chat.OpenAIImages, chat.OpenAIEdits, chat.OpenAISpeech, chat.OpenAITranscriptions, chat.OpenAITranslations} {
@@ -93,7 +93,7 @@ func (g *Gateway) Mount(mux *http.ServeMux) {
 	mux.Handle(voicesPath+"/", traced(g.cors(g.auth(g.voiceByID))))
 	mux.Handle(chat.OpenAIVideos, traced(g.cors(g.auth(g.videoRoot))))
 	mux.Handle(chat.OpenAIVideos+"/", traced(g.cors(g.auth(g.video))))
-	mux.Handle(chat.SDCPPPrefix, traced(g.cors(g.auth(g.serve))))
+	mux.Handle(sdcppPrefix, traced(g.cors(g.auth(g.serve))))
 }
 
 // Registers liveness, readiness, the gRPC health service and the metrics behind the gateway's credentials

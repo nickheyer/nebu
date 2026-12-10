@@ -81,6 +81,23 @@ type Users struct {
 	mu       sync.Mutex
 	accounts map[string]account
 	failures map[string]*attempts
+	onChange []func(provider, subject string)
+}
+
+// Registers a listener notified when a local account is removed or changes role
+func (u *Users) OnAccountChange(fn func(provider, subject string)) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.onChange = append(u.onChange, fn)
+}
+
+func (u *Users) notifyAccountChange(provider, subject string) {
+	u.mu.Lock()
+	fns := append([]func(string, string){}, u.onChange...)
+	u.mu.Unlock()
+	for _, fn := range fns {
+		fn(provider, subject)
+	}
 }
 
 // Accounts over the store, their API tokens cached in the table given
@@ -241,6 +258,7 @@ func (u *Users) Delete(ctx context.Context, caller Identity, username string) er
 	delete(u.accounts, name)
 	u.mu.Unlock()
 	u.tokens.ForgetAccount(ProviderLocal, id)
+	u.notifyAccountChange(ProviderLocal, id)
 	u.log.Info("account removed", "username", name)
 	return nil
 }
@@ -282,6 +300,7 @@ func (u *Users) SetRole(ctx context.Context, caller Identity, username string, r
 	u.accounts[name] = target
 	u.mu.Unlock()
 	u.tokens.ForgetAccount(ProviderLocal, id)
+	u.notifyAccountChange(ProviderLocal, id)
 	row, err := u.db.GetUser(ctx, name)
 	if err != nil {
 		return nil, err

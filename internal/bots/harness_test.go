@@ -175,7 +175,7 @@ func (f *fakeSession) ExecuteWebhook(id, token, threadID string, data *discordgo
 	return &discordgo.Message{ID: fmt.Sprintf("w%d", len(f.hooks)), WebhookID: id, Content: data.Content}, nil
 }
 
-func (f *fakeSession) EditWebhookMessage(id, token, messageID string, data *discordgo.WebhookEdit) (*discordgo.Message, error) {
+func (f *fakeSession) EditWebhookMessage(id, token, threadID, messageID string, data *discordgo.WebhookEdit) (*discordgo.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if data.Content != nil {

@@ -24,9 +24,11 @@ ATLAS_RUN := docker run --rm \
 	--env HOME=/tmp \
 	$(ATLAS_IMAGE)
 
-# Generate protobuf, Connect, Connect-ES, and OpenAPI files.
+# Generate protobuf, Connect, Connect-ES, OpenAPI files, and an embed placeholder for the UI dist dir.
 gen: proto-clean
 	$(BUF) generate
+	mkdir -p $(WEB)/dist
+	[ -f $(WEB)/dist/index.html ] || touch $(WEB)/dist/.keep
 
 proto-clean:
 	rm -rf pkg/proto $(WEB)/src/lib/proto $(WEB)/static/openapi.yaml
@@ -40,7 +42,6 @@ web-install:
 # Build the UI into the embedded dist directory.
 web: gen web-install
 	cd $(WEB) && $(NPM) run build
-	touch $(WEB)/dist/.keep
 
 # Runs a built binary rather than go run, which leaves its build directory in the temp dir when killed
 dev: clean web

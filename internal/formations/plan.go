@@ -319,12 +319,19 @@ func (m *Manager) runtime(run *v1.RunRequest, stored *v1.StoredModel, d *v1.Desc
 	return nil, fmt.Errorf("%w: no runtime installed on the span serves %s %s models, installed: %s", ErrFormation, stored.GetFormatId(), strings.ToLower(strings.TrimPrefix(d.GetKind().String(), "MODEL_KIND_")), strings.Join(names, ", "))
 }
 
-// The draft model the draft_model param names, a stored companion or the same group on a member, nil when unnamed
+// The draft model the runtime's draft param names, a stored companion or the same group on a member, nil when unnamed
 func (m *Manager) draft(ctx context.Context, params map[string]string, rt runtimes.Runtime, target *v1.StoredModel, companions []*v1.StoredModel, nodes []*v1.Node) (*v1.StoredModel, error) {
 	if !supportsDraft(rt) {
 		return nil, nil
 	}
-	ref := strings.TrimSpace(params["draft_model"])
+	paramName := "draft_model"
+	for _, p := range rt.Params() {
+		if p.GetPicks() == "draft" {
+			paramName = p.GetName()
+			break
+		}
+	}
+	ref := strings.TrimSpace(params[paramName])
 	if ref == "" || strings.EqualFold(ref, runtimes.None) || strings.EqualFold(ref, runtimes.Auto) {
 		return nil, nil
 	}
@@ -335,7 +342,7 @@ func (m *Manager) draft(ctx context.Context, params map[string]string, rt runtim
 	repoPath, group, hasGroup := strings.Cut(rest, "#")
 	source, repo, hasRepo := strings.Cut(repoPath, "/")
 	if !hasGroup || !hasRepo || source == "" || repo == "" || group == "" {
-		return nil, fmt.Errorf("%w: draft_model %q is not a store reference of the form %ssource/repo#group", ErrFormation, ref, runtimes.StoreScheme)
+		return nil, fmt.Errorf("%w: %s %q is not a store reference of the form %ssource/repo#group", ErrFormation, paramName, ref, runtimes.StoreScheme)
 	}
 	for _, c := range append(append([]*v1.StoredModel{}, companions...), target) {
 		if c.GetSourceId() == source && c.GetRepo() == repo && c.GetGroup() == group {
@@ -344,7 +351,7 @@ func (m *Manager) draft(ctx context.Context, params map[string]string, rt runtim
 	}
 	stored, err := m.manifest(ctx, source, repo, group, nodes)
 	if err != nil {
-		return nil, fmt.Errorf("draft_model: %w", err)
+		return nil, fmt.Errorf("%s: %w", paramName, err)
 	}
 	return stored, nil
 }

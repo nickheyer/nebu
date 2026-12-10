@@ -47,7 +47,7 @@ func (AudioCpp) Variants() []Variant {
 			Requires:    "an NVIDIA device",
 			Applies:     func(h *v1.HostProfile) bool { return posix(h) && host.HasVendor(h, "nvidia") },
 			Vars: func(h *v1.HostProfile) map[string]string {
-				return map[string]string{"backend": "-DENGINE_ENABLE_CUDA=ON", "archs": "-DCMAKE_CUDA_ARCHITECTURES=" + cudaArchitectures(h)}
+				return map[string]string{"backend": "-DENGINE_ENABLE_CUDA=ON", "archs": cudaArchFlag(h)}
 			},
 		},
 		{

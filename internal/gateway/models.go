@@ -38,10 +38,41 @@ func (g *Gateway) routePool(rt *v1.Route) (datalayer.Pool, bool) {
 	return datalayer.Pool{}, false
 }
 
-// What a route serves, images and video for media pools by their instances' modes, a pooled output alone for those launches, chat otherwise with the audio endpoints its instances serve
+// The generation modes for an endpoint or its route's persisted inventory (for imported/forwarded/adopted routes).
+func (g *Gateway) routeModes(rt *v1.Route, instance string) []string {
+	if instance != "" {
+		if modes := g.instances.Modes(instance); len(modes) > 0 {
+			return modes
+		}
+	}
+	return runtimes.MediaModesOf(rt.GetStatus().GetInventory())
+}
+
+// The supported inputs for a media mode from the local instance or the route's persisted inventory.
+func (g *Gateway) routeInputs(rt *v1.Route, instance, mode string) map[string]bool {
+	if instance != "" {
+		if takes := g.instances.Inputs(instance, mode); takes != nil {
+			return takes
+		}
+	}
+	return runtimes.MediaInputsOf(rt.GetStatus().GetInventory(), mode)
+}
+
+// The default numeric settings for a media mode from the local instance or the route's persisted inventory.
+func (g *Gateway) routeMediaDefaults(rt *v1.Route, instance, mode string) map[string]int {
+	if instance != "" {
+		if defs := g.instances.MediaDefaults(instance, mode); len(defs) > 0 {
+			return defs
+		}
+	}
+	return runtimes.MediaDefaultsOf(rt.GetStatus().GetInventory(), mode)
+}
+
+// What a route serves, images and video for media pools by their instances' modes or persisted inventory, a pooled output alone for those launches, chat otherwise with the audio endpoints its instances serve
 func (g *Gateway) capabilities(rt *v1.Route) []string {
 	pool, ok := g.routePool(rt)
-	if !ok || g.runtimes.API(pool.Runtime) != v1.ApiFlavor_API_FLAVOR_SDCPP {
+	isMedia := (ok && g.runtimes.API(pool.Runtime) == v1.ApiFlavor_API_FLAVOR_SDCPP) || rt.GetStatus().GetInventory().GetMedia() != nil
+	if !isMedia {
 		if only := poolingOnly(rt.GetStatus().GetInventory()); only != "" {
 			return []string{only}
 		}
@@ -57,13 +88,21 @@ func (g *Gateway) capabilities(rt *v1.Route) []string {
 		return audio
 	}
 	out := []string{}
-	for _, ep := range g.store.Endpoints(pool.ID, nil) {
-		for _, mode := range g.instances.Modes(ep.Labels()[datalayer.LabelInstance]) {
+	addModes := func(modes []string) {
+		for _, mode := range modes {
 			c := mediaCapability[mode]
 			if c != "" && !slices.Contains(out, c) {
 				out = append(out, c)
 			}
 		}
+	}
+	if ok {
+		for _, ep := range g.store.Endpoints(pool.ID, nil) {
+			addModes(g.routeModes(rt, ep.Labels()[datalayer.LabelInstance]))
+		}
+	}
+	if len(out) == 0 {
+		addModes(runtimes.MediaModesOf(rt.GetStatus().GetInventory()))
 	}
 	slices.Sort(out)
 	return out
@@ -77,18 +116,18 @@ var mediaCapability = map[string]string{modeImage: "images", modeVideo: "videos"
 // image and all three for a video. Nil for a route that makes no media
 func (g *Gateway) references(rt *v1.Route) map[string][]string {
 	pool, ok := g.routePool(rt)
-	if !ok || g.runtimes.API(pool.Runtime) != v1.ApiFlavor_API_FLAVOR_SDCPP {
+	isMedia := (ok && g.runtimes.API(pool.Runtime) == v1.ApiFlavor_API_FLAVOR_SDCPP) || rt.GetStatus().GetInventory().GetMedia() != nil
+	if !isMedia {
 		return nil
 	}
 	out := map[string][]string{}
-	for _, ep := range g.store.Endpoints(pool.ID, nil) {
-		instance := ep.Labels()[datalayer.LabelInstance]
-		for _, mode := range g.instances.Modes(instance) {
+	add := func(instance string) {
+		for _, mode := range g.routeModes(rt, instance) {
 			c := mediaCapability[mode]
 			if c == "" {
 				continue
 			}
-			takes := g.instances.Inputs(instance, mode)
+			takes := g.routeInputs(rt, instance, mode)
 			kinds := map[string]bool{
 				kindImage: takes == nil || takes["init_image"] || takes["ref_images"] || mode == modeVideo && takes["end_image"],
 				kindVideo: mode == modeVideo && (takes == nil || takes["ref_videos"]),
@@ -103,6 +142,14 @@ func (g *Gateway) references(rt *v1.Route) map[string][]string {
 				}
 			}
 		}
+	}
+	if ok {
+		for _, ep := range g.store.Endpoints(pool.ID, nil) {
+			add(ep.Labels()[datalayer.LabelInstance])
+		}
+	}
+	if len(out) == 0 {
+		add("")
 	}
 	if len(out) == 0 {
 		return nil
@@ -124,27 +171,27 @@ var mediaSettings = map[string]map[string]string{
 // setting no server listed is left out, as is one the route's instances differ on. Nil for a route that makes no media
 func (g *Gateway) mediaDefaults(rt *v1.Route) map[string]map[string]any {
 	pool, ok := g.routePool(rt)
-	if !ok || g.runtimes.API(pool.Runtime) != v1.ApiFlavor_API_FLAVOR_SDCPP {
+	isMedia := (ok && g.runtimes.API(pool.Runtime) == v1.ApiFlavor_API_FLAVOR_SDCPP) || rt.GetStatus().GetInventory().GetMedia() != nil
+	if !isMedia {
 		return nil
 	}
 	// A setting instances differ on is held at zero, which no server lists
 	found := map[string]map[string]int{}
-	for _, ep := range g.store.Endpoints(pool.ID, nil) {
-		instance := ep.Labels()[datalayer.LabelInstance]
-		for _, mode := range g.instances.Modes(instance) {
+	add := func(instance string) {
+		for _, mode := range g.routeModes(rt, instance) {
 			c := mediaCapability[mode]
 			if c == "" {
 				continue
 			}
 			listed := map[string]int{}
-			maps.Copy(listed, g.instances.MediaDefaults(instance, mode))
+			maps.Copy(listed, g.routeMediaDefaults(rt, instance, mode))
 			switch mode {
 			case modeImage:
 				if listed["batch_count"] == 0 {
 					listed["batch_count"] = sdcppImages
 				}
 			case modeVideo:
-				listed["fps"] = g.frameRate(instance)
+				listed["fps"] = g.frameRateFor(rt, instance)
 			}
 			if found[c] == nil {
 				found[c] = map[string]int{}
@@ -160,6 +207,17 @@ func (g *Gateway) mediaDefaults(rt *v1.Route) map[string]map[string]any {
 				found[c][field] = n
 			}
 		}
+	}
+	if ok {
+		for _, ep := range g.store.Endpoints(pool.ID, nil) {
+			add(ep.Labels()[datalayer.LabelInstance])
+		}
+	}
+	if len(found) == 0 {
+		add("")
+	}
+	if len(found) == 0 {
+		return nil
 	}
 	out := map[string]map[string]any{}
 	for c, fields := range found {
@@ -190,6 +248,10 @@ func (g *Gateway) ownAudio(rt *v1.Route) ([]string, bool) {
 	if pool, ok := g.routePool(rt); ok {
 		audio, chats = g.audio(pool)
 	}
+	if ac := rt.GetStatus().GetInventory().GetAudio(); ac != nil && len(audio) == 0 {
+		audio = append(audio, ac.GetCapabilities()...)
+		chats = ac.GetChats()
+	}
 	for modality, capability := range map[string]string{runtimes.ModalitySpeech: runtimes.CapabilitySpeech, runtimes.ModalityTranscription: runtimes.CapabilityTranscription} {
 		if slices.Contains(rt.GetStatus().GetInventory().GetModalities(), modality) && !slices.Contains(audio, capability) {
 			audio = append(audio, capability)
@@ -216,15 +278,7 @@ func (g *Gateway) audio(pool datalayer.Pool) ([]string, bool) {
 
 // Reasoning notes: https://openrouter.ai/docs/api/api-reference/models/get-models
 func (g *Gateway) reasoning(rt *v1.Route) map[string]any {
-	pool, ok := g.routePool(rt)
-	if !ok {
-		return nil
-	}
-	for _, ep := range g.store.Endpoints(pool.ID, nil) {
-		levels, about, standard := g.instances.Efforts(ep.Labels()[datalayer.LabelInstance])
-		if len(levels) == 0 {
-			continue
-		}
+	format := func(levels []string, about map[string]string, standard string) map[string]any {
 		levels = slices.Clone(levels)
 		slices.Reverse(levels)
 		out := map[string]any{"supported_efforts": levels}
@@ -235,6 +289,17 @@ func (g *Gateway) reasoning(rt *v1.Route) map[string]any {
 			out["descriptions"] = about
 		}
 		return out
+	}
+	if pool, ok := g.routePool(rt); ok {
+		for _, ep := range g.store.Endpoints(pool.ID, nil) {
+			levels, about, standard := g.instances.Efforts(ep.Labels()[datalayer.LabelInstance])
+			if len(levels) > 0 {
+				return format(levels, about, standard)
+			}
+		}
+	}
+	if rc := rt.GetStatus().GetInventory().GetReasoning(); rc != nil && rc.GetReadsEffort() && len(rc.GetEfforts()) > 0 {
+		return format(rc.GetEfforts(), rc.GetEffortDescriptions(), rc.GetDefaultEffort())
 	}
 	return nil
 }

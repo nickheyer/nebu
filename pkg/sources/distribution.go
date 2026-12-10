@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -194,7 +196,7 @@ func (d *Distribution) fetchToken(ctx context.Context, params map[string]string)
 	if err != nil {
 		return "", err
 	}
-	if d.creds != "" {
+	if d.creds != "" && safeRealmForCreds(realm, d.http.Base()) {
 		user, pass, _ := strings.Cut(d.creds, ":")
 		req.SetBasicAuth(user, pass)
 	}
@@ -266,9 +268,12 @@ func (d *Distribution) Manifest(ctx context.Context, repo, ref string) (*Manifes
 	if m.IsIndex() {
 		pick := m.Manifests[0]
 		for _, desc := range m.Manifests {
-			if desc.Platform != nil && desc.Platform.OS == "linux" && desc.Platform.Architecture == "amd64" {
+			if desc.Platform != nil && desc.Platform.OS == runtime.GOOS && desc.Platform.Architecture == runtime.GOARCH {
 				pick = desc
 				break
+			}
+			if desc.Platform != nil && desc.Platform.OS == "linux" && desc.Platform.Architecture == "amd64" {
+				pick = desc
 			}
 		}
 		child, err := d.Manifest(ctx, repo, pick.Digest)
@@ -288,6 +293,28 @@ func (d *Distribution) Manifest(ctx context.Context, repo, ref string) (*Manifes
 
 type tagList struct {
 	Tags []string `json:"tags"`
+}
+
+// Allows Basic Auth to HTTPS realms, or to HTTP realms only on the same host or loopback.
+func safeRealmForCreds(realm *url.URL, base string) bool {
+	if realm == nil {
+		return false
+	}
+	if strings.EqualFold(realm.Scheme, "https") {
+		return true
+	}
+	if !strings.EqualFold(realm.Scheme, "http") {
+		return false
+	}
+	if h := realm.Hostname(); h == "localhost" {
+		return true
+	} else if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	if u, err := url.Parse(base); err == nil && strings.EqualFold(u.Host, realm.Host) {
+		return true
+	}
+	return false
 }
 
 // Lists every tag of a repo, following pagination

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -373,5 +375,18 @@ func TestEstimateOfAProvidersModelFits(t *testing.T) {
 	}
 	if local, _ := i.Runtimes.Get("llamacpp"); runtimes.Describe(local).GetRemote() {
 		t.Fatal("llama.cpp is described as remote")
+	}
+}
+
+// A named runtime whose formats exclude the group's format is refused rather than planned as fitting
+func TestEstimateRefusesIncompatibleFormat(t *testing.T) {
+	i := inspector(t)
+	d := &v1.Descriptor{FormatId: "safetensors", Group: "default", Kind: v1.ModelKind_MODEL_KIND_LANGUAGE, Architecture: "ergo", TotalBytes: 1 << 30, Metadata: map[string]string{descriptor.RevisionKey: descriptor.Revision}}
+	i.Stored = func() ([]*v1.StoredModel, error) {
+		return []*v1.StoredModel{{SourceId: "huggingface", Repo: "org/model", Group: "default", FormatId: "safetensors", Descriptor_: d}}, nil
+	}
+	_, err := i.Estimate(context.Background(), &v1.EstimateRequest{SourceId: "huggingface", Repo: "org/model", Group: "default", RuntimeId: "llamacpp"})
+	if !errors.Is(err, runtimes.ErrParam) || !strings.Contains(err.Error(), "safetensors") {
+		t.Fatalf("expected ErrParam naming safetensors, got %v", err)
 	}
 }

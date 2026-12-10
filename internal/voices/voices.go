@@ -15,6 +15,7 @@ import (
 
 	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/pkg/audio"
+	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/store"
 	"google.golang.org/protobuf/proto"
@@ -53,9 +54,10 @@ type Speech interface {
 
 // Voices and their clips
 type Manager struct {
-	DB    *db.DB
-	Blobs *store.Store
-	Log   *slog.Logger
+	DB     *db.DB
+	Blobs  *store.Store
+	Log    *slog.Logger
+	Events *events.Bus
 	// Nil until the gateway is up, when designing, previewing and transcribing are refused as unavailable
 	Speech Speech
 	// The routes a voice falls back to, nil for none set
@@ -244,6 +246,7 @@ func (m *Manager) Create(ctx context.Context, owner db.ChatOwner, in *v1.Voice, 
 		return nil, err
 	}
 	v.Mine = true
+	m.Events.Publish(v1.EventKind_EVENT_KIND_VOICE, v1.EventAction_EVENT_ACTION_CREATED, v.GetId(), nil)
 	return v, nil
 }
 
@@ -441,6 +444,7 @@ func (m *Manager) Update(ctx context.Context, owner db.ChatOwner, in *v1.Voice, 
 	}
 	m.release(orphan)
 	v.Mine = true
+	m.Events.Publish(v1.EventKind_EVENT_KIND_VOICE, v1.EventAction_EVENT_ACTION_UPDATED, v.GetId(), nil)
 	return v, nil
 }
 
@@ -461,6 +465,7 @@ func (m *Manager) Delete(ctx context.Context, owner db.ChatOwner, ref string) er
 		return fmt.Errorf("%w %q", ErrUnknownVoice, ref)
 	}
 	m.release(orphan)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_VOICE, v1.EventAction_EVENT_ACTION_DELETED, row.Voice.GetId(), nil)
 	return nil
 }
 

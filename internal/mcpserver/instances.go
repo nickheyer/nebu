@@ -282,7 +282,7 @@ func (n *nebu) instanceRequest(ctx context.Context, in instanceRequestIn) (*mcp.
 	for k, v := range in.Headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := instanceHTTPClient.Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -343,8 +343,15 @@ type chatChunk struct {
 	Timings json.RawMessage `json:"timings"`
 }
 
-// Asks a served model through the gateway in process, streamed so the reply comes back with how long its first token took and how fast the rest followed
-func (n *nebu) chat(ctx context.Context, _ *mcp.CallToolRequest, in chatIn) (*mcp.CallToolResult, any, error) {
+// Dedicated HTTP client for direct instance probes that refuses redirects so an instance cannot redirect requests to arbitrary hosts.
+var instanceHTTPClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// Asks a served model through the gateway in process as the MCP caller, streamed so the reply comes back with how long its first token took and how fast the rest followed
+func (n *nebu) chat(ctx context.Context, call *mcp.CallToolRequest, in chatIn) (*mcp.CallToolResult, any, error) {
 	body := map[string]any{}
 	switch {
 	case len(in.Messages) > 0:
@@ -372,8 +379,12 @@ func (n *nebu) chat(ctx context.Context, _ *mcp.CallToolRequest, in chatIn) (*mc
 	body["stream"] = true
 	body["stream_options"] = map[string]bool{"include_usage": true}
 	payload, _ := json.Marshal(body)
+	var extra *mcp.RequestExtra
+	if call != nil {
+		extra = call.Extra
+	}
 	started := time.Now()
-	resp, err := n.send(ctx, "/v1/chat/completions", payload)
+	resp, err := n.send(ctx, extra, "/v1/chat/completions", payload)
 	if err != nil {
 		return nil, nil, err
 	}

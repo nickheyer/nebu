@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { reason, rpc } from '#lib/api/transport.js';
+	import { reason } from '#lib/api/transport.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { DiskLimitsSchema, DownloadsSchema, VoiceDefaultsSchema } from '#lib/proto/nebu/v1/settings_pb.js';
+	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import { ownOptions, routeNote, transcriberOptions } from '#lib/pages/voices/voices.js';
-	import type { SpeechRoute, TranscriptionRoute, Voice } from '#lib/proto/nebu/v1/voice_pb.js';
 	import type { HeaderTab } from '#lib/shell/chrome.svelte.js';
 	import Empty from '#lib/ui/Empty.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
@@ -29,20 +29,13 @@
 	const storage = new SectionDraft(form, DiskLimitsSchema, (s) => s.storage, (s, v) => (s.storage = v), 'Saved storage settings');
 	const speech = new SectionDraft(form, VoiceDefaultsSchema, (s) => s.voice, (s, v) => (s.voice = v), 'Saved speech settings');
 
-	// What is running that speaks and transcribes, and the voices every account may speak in
-	let speaking = $state<SpeechRoute[]>([]);
-	let transcribing = $state<TranscriptionRoute[]>([]);
-	let shared = $state<Voice[]>([]);
+	// What is running that speaks and transcribes, and the voices every account may speak in (live via shared voice store)
+	const speaking = $derived(voice.speech);
+	const transcribing = $derived(voice.transcribers);
+	const shared = $derived(voice.kept.filter((v) => v.shared));
 
-	onMount(async () => {
-		try {
-			const [routes, voices] = await Promise.all([rpc.voices.listSpeechRoutes({}), rpc.voices.listVoices({})]);
-			speaking = routes.speech;
-			transcribing = routes.transcribers;
-			shared = voices.voices.filter((v) => v.shared);
-		} catch {
-			return;
-		}
+	onMount(() => {
+		void voice.load(true);
 	});
 
 	// The choices of a setting, the one in force kept among them when nothing running bears its name

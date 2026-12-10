@@ -40,8 +40,11 @@ func ReadSSE(r io.Reader, fn func(event string, data []byte) error) error {
 		case bytes.HasPrefix(line, []byte("event:")):
 			event = string(bytes.TrimSpace(line[len("event:"):]))
 		case bytes.HasPrefix(line, []byte("data:")):
-			line = line[len("data:"):]
-			data.Write(bytes.TrimPrefix(line, []byte(" ")))
+			line = bytes.TrimPrefix(line[len("data:"):], []byte(" "))
+			if data.Len() > 0 {
+				data.WriteByte('\n')
+			}
+			data.Write(line)
 		}
 	}
 	if err := sc.Err(); err != nil {

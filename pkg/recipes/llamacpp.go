@@ -53,7 +53,7 @@ func (LlamaCpp) Variants() []Variant {
 			Requires:    "an NVIDIA device",
 			Applies:     func(h *v1.HostProfile) bool { return posix(h) && host.HasVendor(h, "nvidia") },
 			Vars: func(h *v1.HostProfile) map[string]string {
-				return map[string]string{"backend": "-DGGML_CUDA=ON", "archs": "-DCMAKE_CUDA_ARCHITECTURES=" + cudaArchitectures(h)}
+				return map[string]string{"backend": "-DGGML_CUDA=ON", "archs": cudaArchFlag(h)}
 			},
 		},
 		{
@@ -97,6 +97,14 @@ func cudaArchitectures(h *v1.HostProfile) string {
 		}
 	}
 	return strings.Join(out, ";")
+}
+
+// Emits -DCMAKE_CUDA_ARCHITECTURES only when compute capabilities were probed.
+func cudaArchFlag(h *v1.HostProfile) string {
+	if cc := cudaArchitectures(h); cc != "" {
+		return "-DCMAKE_CUDA_ARCHITECTURES=" + cc
+	}
+	return ""
 }
 
 func (LlamaCpp) Sandbox() Sandbox {

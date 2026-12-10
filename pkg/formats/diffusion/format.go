@@ -26,6 +26,7 @@ func (Format) Blurb() string {
 // Checkpoints with transformers configs use the higher priority safetensors format.
 func (Format) Priority() int               { return 4 }
 func (Format) Requires() []v1.ArtifactRole { return nil }
+func (Format) Opaque() bool                { return true }
 
 var extensions = []string{".safetensors", ".sft", ".ckpt", ".pt", ".pth"}
 

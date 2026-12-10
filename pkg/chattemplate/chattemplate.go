@@ -66,8 +66,16 @@ func Override(text, file string) (*Template, error) {
 // Reads the template from the GGUF header or the files transformers keeps beside the weights
 func Read(stored *v1.StoredModel) (*Template, error) {
 	if stored.GetFormatId() == (gguf.Format{}).ID() {
-		return readGGUF(stored)
+		tpl, err := readGGUF(stored)
+		if err != nil {
+			return nil, err
+		}
+		if bos, eos := readSpecialTokens(stored); bos != "" || eos != "" {
+			tpl.BOS, tpl.EOS = bos, eos
+		}
+		return tpl, nil
 	}
+	bos, eos := readSpecialTokens(stored)
 	for _, name := range fileNames {
 		sa := shallowest(stored, name)
 		if sa == nil {
@@ -78,10 +86,48 @@ func Read(stored *v1.StoredModel) (*Template, error) {
 			return nil, err
 		}
 		if text != "" {
-			return &Template{Text: text, Source: name}, nil
+			return &Template{Text: text, Source: name, BOS: bos, EOS: eos}, nil
 		}
 	}
 	return nil, errors.New("no chat template among the model's files")
+}
+
+// Reads bos_token and eos_token from tokenizer_config.json when present beside the model.
+func readSpecialTokens(stored *v1.StoredModel) (bos, eos string) {
+	sa := shallowest(stored, "tokenizer_config.json")
+	if sa == nil {
+		return "", ""
+	}
+	raw, err := readCapped(sa.GetPath())
+	if err != nil {
+		return "", ""
+	}
+	var cfg struct {
+		BOS json.RawMessage `json:"bos_token"`
+		EOS json.RawMessage `json:"eos_token"`
+	}
+	if json.Unmarshal(raw, &cfg) != nil {
+		return "", ""
+	}
+	return tokenString(cfg.BOS), tokenString(cfg.EOS)
+}
+
+// Extracts a special token written either as a string or as {"content": "..."}.
+func tokenString(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var obj struct {
+		Content string `json:"content"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		return obj.Content
+	}
+	return ""
 }
 
 // The artifact named so nearest the root, nil when none is

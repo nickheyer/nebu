@@ -15,8 +15,8 @@ import (
 	"github.com/nickheyer/nebu/pkg/triage"
 )
 
-// Nabus transcription server, cmd/nebu-hear
-type Hear struct{}
+// Nebu's transcription server, cmd/nebu-hear
+type Hear struct{ BaseRuntime }
 
 const (
 	hearServer  = "nebu-hear"
@@ -74,9 +74,6 @@ func (Hear) OwnAlone() {}
 func (Hear) Kind() v1.ModelKind { return v1.ModelKind_MODEL_KIND_TRANSCRIPTION }
 func (Hear) API() v1.ApiFlavor  { return v1.ApiFlavor_API_FLAVOR_OPENAI }
 
-func (Hear) Requirements() []string         { return nil }
-func (Hear) Unmet(*v1.HostProfile) []string { return nil }
-
 func (Hear) Methods() []Method {
 	var rules []PrebuiltRule
 	for _, system := range []struct{ id, name string }{{"linux", "linux"}, {"macos", "darwin"}, {"windows", "windows"}, {"freebsd", "freebsd"}} {
@@ -132,13 +129,7 @@ func (r Hear) Launch(in Launch) (*Command, error) {
 	return &Command{Command: in.Install.Path, Args: append(args, flags...), Env: env, Params: emitted, Port: in.Port}, nil
 }
 
-func (Hear) Prepares(string) bool             { return false }
-func (Hear) Prepare(Launch) (*Command, error) { return nil, nil }
-func (Hear) PrepareTimeout() time.Duration    { return 0 }
-func (Hear) StopGrace() time.Duration         { return 5 * time.Second }
-func (Hear) Measure([]string) []*v1.Measurement {
-	return nil
-}
+func (Hear) StopGrace() time.Duration { return 5 * time.Second }
 
 func (Hear) Probes() []Probe {
 	return []Probe{{Key: "version", Args: []string{"--version"}, Parse: versionField}}
@@ -162,37 +153,7 @@ func (Hear) Policy() *estimate.Policy {
 	return policy
 }
 
-func (Hear) Shapes(*v1.Install) []v1.Shape { return []v1.Shape{v1.Shape_SHAPE_SOLO} }
-
-func (Hear) Roles(shape v1.Shape) []Role {
-	if shape == v1.Shape_SHAPE_SOLO {
-		return soloRoles()
-	}
-	return nil
-}
-
-func (r Hear) LaunchSeat(in Launch) (*Command, error) {
-	if in.Seat == nil {
-		return nil, fmt.Errorf("%w: a seat launch needs a seat block", ErrParam)
-	}
-	if _, err := RoleOf(r, in.Seat); err != nil {
-		return nil, err
-	}
-	return r.Launch(in)
-}
-
-func (Hear) Transport([]string) string                           { return "" }
-func (Hear) Metrics() *v1.MetricNames                            { return &v1.MetricNames{HealthPath: "/health"} }
-func (Hear) MetricsPort(_ map[string]string, port int) int       { return port }
-func (Hear) AppProtocol(map[string]string) v1.AppProtocol        { return v1.AppProtocol_APP_PROTOCOL_HTTP }
-func (Hear) GRPCPort(map[string]string, int) int                 { return 0 }
-func (Hear) PortSpan(Launch) int                                 { return 1 }
-func (Hear) Ranks(map[string]string) int                         { return 1 }
-func (Hear) ExpertParallel(map[string]string) int                { return 1 }
-func (Hear) Capacity(map[string]string) uint32                   { return 0 }
-func (Hear) KVCapacity(map[string]string, *v1.MemoryPlan) uint32 { return 0 }
-func (Hear) Adapters(string, map[string]string) AdapterClient    { return nil }
-func (Hear) Sleeper(string, map[string]string) SleepClient       { return nil }
+func (r Hear) LaunchSeat(in Launch) (*Command, error) { return seatLaunch(r, in, false) }
 
 func (Hear) Inventory(Launch, map[string]string) (*v1.RuntimeInventory, error) {
 	return &v1.RuntimeInventory{Modalities: []string{ModalityTranscription}, Accelerator: "cpu"}, nil

@@ -11,7 +11,7 @@ import (
 	"sync"
 
 	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/internal/gateway/jinja"
+	"github.com/nickheyer/nebu/pkg/jinja"
 	"github.com/nickheyer/nebu/pkg/bodyparse"
 	"github.com/nickheyer/nebu/pkg/datalayer"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -179,7 +179,13 @@ func (x *exchange) tokensRuntime(rt chat.Runtime) (chat.Runtime, error) {
 	if err != nil {
 		return nil, serverFailure("tokens in tokens out for " + x.model + ": " + err.Error())
 	}
-	return tokensRuntime{Runtime: rt, enc: enc, runtime: x.pool.Runtime, template: func() (*jinja.Template, error) { return x.g.templates.Get(instance) }}, nil
+	return tokensRuntime{
+		Runtime:      rt,
+		enc:          enc,
+		runtime:      x.pool.Runtime,
+		stripBilling: x.g.instances.StripsBillingHeader(instance),
+		template:     func() (*jinja.Template, error) { return x.g.templates.Get(instance) },
+	}, nil
 }
 
 // Whether offered tools go into the prompt rather than to the endpoint, SGLang reading them beside an input_ids prompt
@@ -202,9 +208,10 @@ var chatOnlyFields = map[string]bool{
 // A runtime whose prompts travel as token ids, chats rendered through the chat template and encoded at the gateway
 type tokensRuntime struct {
 	chat.Runtime
-	enc      vllm.Tokenizer
-	runtime  string
-	template func() (*jinja.Template, error)
+	enc          vllm.Tokenizer
+	runtime      string
+	stripBilling bool
+	template     func() (*jinja.Template, error)
 }
 
 func (t tokensRuntime) Render(req *chat.Request) (string, []byte, error) {
@@ -222,7 +229,7 @@ func (t tokensRuntime) Render(req *chat.Request) (string, []byte, error) {
 		if err != nil {
 			return "", nil, err
 		}
-		prompt, err := promptOf(path, body, tpl)
+		prompt, err := promptOf(path, body, tpl, t.stripBilling)
 		if err != nil {
 			return "", nil, err
 		}
@@ -269,11 +276,6 @@ func (t tokensRuntime) Render(req *chat.Request) (string, []byte, error) {
 	return t.Runtime.Render(req)
 }
 
-// Takes no request natively, since every prompt is encoded before it leaves the gateway
-func (t tokensRuntime) Native(*chat.Request) (string, []byte, error) {
-	return "", nil, bad("tokens in tokens out encodes every prompt, so the request needs translating")
-}
-
 // The ids of a text, an empty encoding refused as the engine would refuse an empty prompt
 func (t tokensRuntime) encode(text string, addSpecialTokens bool) ([]uint32, error) {
 	ids, err := encodeOrFail(t.enc, text, addSpecialTokens)
@@ -287,12 +289,12 @@ func (t tokensRuntime) encode(text string, addSpecialTokens bool) ([]uint32, err
 }
 
 // The prompt the template renders for a chat, from the OpenAI body the runtime codec writes for it
-func chatPrompt(req *chat.Request, rt chat.Runtime, tpl *jinja.Template) (string, error) {
+func chatPrompt(req *chat.Request, rt chat.Runtime, tpl *jinja.Template, stripBilling bool) (string, error) {
 	path, body, err := rt.Render(req)
 	if err != nil {
 		return "", err
 	}
-	return promptOf(path, body, tpl)
+	return promptOf(path, body, tpl, stripBilling)
 }
 
 // The chat body with the prompt ids under input_ids, SGLang still reading the messages for tools and stops
@@ -318,7 +320,7 @@ func withInputIDs(body []byte, ids []uint32) ([]byte, error) {
 }
 
 // The prompt the template renders for a rendered OpenAI chat body
-func promptOf(path string, body []byte, tpl *jinja.Template) (string, error) {
+func promptOf(path string, body []byte, tpl *jinja.Template, stripBilling bool) (string, error) {
 	if path != chat.OpenAIChat {
 		return "", bad("tokens in tokens out needs an OpenAI JSON or vLLM gRPC endpoint, this pool's runtime renders chats as %s", path)
 	}
@@ -326,7 +328,7 @@ func promptOf(path string, body []byte, tpl *jinja.Template) (string, error) {
 	if err != nil {
 		return "", bad("chat_template_kwargs: %v", err)
 	}
-	prompt, err := vllm.ChatPrompt(stripped, tpl.With(kwargs))
+	prompt, err := vllm.ChatPrompt(stripped, tpl.WithOptions(kwargs, stripBilling))
 	if err != nil {
 		return "", transcodeFailure(err)
 	}
@@ -405,7 +407,7 @@ func (x *exchange) promptIDs(doc bodyparse.Document, instanceID string) ([]uint3
 		if err != nil {
 			return nil, serverFailure("no chat template for " + x.model + ": " + err.Error())
 		}
-		prompt, err := chatPrompt(creq, rt, tpl)
+		prompt, err := chatPrompt(creq, rt, tpl, x.g.instances.StripsBillingHeader(instanceID))
 		if err != nil {
 			return nil, err
 		}

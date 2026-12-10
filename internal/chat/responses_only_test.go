@@ -154,14 +154,6 @@ func TestResponsesOnlyRefusals(t *testing.T) {
 	if tr := rt.Traits(); !tr.ResponsesOnly || !tr.Responses || tr.Choices || tr.TokenizePath != "" {
 		t.Fatalf("traits %+v", tr)
 	}
-	chat, _ := (openai{}).Parse(OpenAIChat, []byte(`{"model":"m","messages":[{"role":"user","content":"a"}]}`))
-	if _, _, err := rt.Native(chat); err == nil {
-		t.Fatal("a chat completions body passed as it is to a provider serving the Responses API alone")
-	}
-	own, _ := (openai{}).Parse(OpenAIResponses, []byte(`{"model":"m","input":"a","stream":true,"store":false}`))
-	if path, _, err := rt.Native(own); err != nil || path != OpenAIResponses {
-		t.Fatalf("a Responses body of the client's own: %s %v", path, err)
-	}
 }
 
 // The stream such a provider answers reads into the same events as any answer, a namespaced call under its bare name

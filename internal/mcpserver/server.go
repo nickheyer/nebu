@@ -91,7 +91,6 @@ type nebu struct {
 	mesh     *services.MeshService
 	tools    *services.ToolService
 	voices   *services.VoiceService
-	client   *http.Client
 	// Each runtime's param defaults by name, kept from the first plan trimmed for it
 	defaults sync.Map
 }
@@ -127,7 +126,6 @@ func New(d Deps) *mcp.Server {
 		mesh:     services.NewMeshService(d.Mesh, d.Formations, d.Puller, d.Tasks, d.Store, d.Perf, d.Instances, d.Guard),
 		tools:    services.NewToolService(d.Tools, d.Mesh),
 		voices:   services.NewVoiceService(d.Voices, d.Gateway, d.Guard),
-		client:   d.Gateway.Client("mcp"),
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "nebu", Title: "Nebu", Version: d.Version, Description: "Model weights, inference runtimes, routes, and the mesh they run on"}, &mcp.ServerOptions{
 		Instructions: instructions,
@@ -367,11 +365,19 @@ func (n *nebu) addTools(s *mcp.Server) {
 		return n.as(in.Full)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "pull_model", Description: "Downloads a model and returns its task"}, func(ctx context.Context, _ *mcp.CallToolRequest, in pullModelIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.store.Pull(ctx, connect.NewRequest(&v1.PullRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group, Revision: in.Revision, NodeId: in.NodeID, Paths: in.Paths, Alone: in.Alone, Slot: in.Slot}))
+		req, err := checked(&v1.PullRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group, Revision: in.Revision, NodeId: in.NodeID, Paths: in.Paths, Alone: in.Alone, Slot: in.Slot})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.store.Pull(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "remove_model", Description: "Removes a stored model", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true)}}, func(ctx context.Context, _ *mcp.CallToolRequest, in removeModelIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.store.RemoveModel(ctx, connect.NewRequest(&v1.RemoveModelRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group, Gc: in.Gc}))
+		req, err := checked(&v1.RemoveModelRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group, Gc: in.Gc})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.store.RemoveModel(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_runtimes", Description: "Lists runtimes with host compatibility, missing requirements and installation methods", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in fullIn) (*mcp.CallToolResult, any, error) {
@@ -387,7 +393,11 @@ func (n *nebu) addTools(s *mcp.Server) {
 		return n.as(in.Full)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "install_runtime", Description: "Installs a runtime by one of its methods, a binary already on the host or a published build, and returns its task. To build one from source, use build_runtime"}, func(ctx context.Context, _ *mcp.CallToolRequest, in installRuntimeIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.runtimes.Install(ctx, connect.NewRequest(&v1.InstallRequest{RuntimeId: in.RuntimeID, Method: in.Method, Settings: in.Settings}))
+		req, err := checked(&v1.InstallRequest{RuntimeId: in.RuntimeID, Method: in.Method, Settings: in.Settings})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.runtimes.Install(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	n.addBuildTools(s, ro)
@@ -398,7 +408,11 @@ func (n *nebu) addTools(s *mcp.Server) {
 		if err != nil {
 			return nil, nil, err
 		}
-		r, err := n.instance.Run(ctx, connect.NewRequest(run))
+		req, err := checked(run)
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.instance.Run(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "preview_run", Description: "Previews the launch command and resolved parameters without starting a model", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in runModelIn) (*mcp.CallToolResult, any, error) {
@@ -406,15 +420,27 @@ func (n *nebu) addTools(s *mcp.Server) {
 		if err != nil {
 			return nil, nil, err
 		}
-		r, err := n.instance.PreviewRun(ctx, connect.NewRequest(&v1.PreviewRunRequest{Run: run}))
+		req, err := checked(&v1.PreviewRunRequest{Run: run})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.instance.PreviewRun(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "stop_model", Description: "Stops a running or starting instance by id or name, which stays stopped until start_model starts it again"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.instance.StopInstance(ctx, connect.NewRequest(&v1.StopInstanceRequest{Id: in.ID}))
+		req, err := checked(&v1.StopInstanceRequest{Id: in.ID})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.instance.StopInstance(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "start_model", Description: "Restarts a stopped or failed instance with the same ID, replanning for currently available memory. Returns the instance and startup task. Use relaunch_slot for instances assigned to a slot."}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.instance.StartInstance(ctx, connect.NewRequest(&v1.StartInstanceRequest{Id: in.ID}))
+		req, err := checked(&v1.StartInstanceRequest{Id: in.ID})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.instance.StartInstance(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_slots", Description: "Lists slots with launch settings, assigned models and states", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in fullIn) (*mcp.CallToolResult, any, error) {
@@ -434,15 +460,27 @@ func (n *nebu) addTools(s *mcp.Server) {
 			}
 			run.SourceId, run.Repo, run.Group = held.GetSourceId(), held.GetRepo(), held.GetGroup()
 		}
-		r, err := n.slots.Swap(ctx, connect.NewRequest(&v1.SwapRequest{SlotId: in.SlotID, DrainFirst: in.DrainFirst, Run: run}))
+		req, err := checked(&v1.SwapRequest{SlotId: in.SlotID, DrainFirst: in.DrainFirst, Run: run})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.slots.Swap(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "evict_slot", Description: "Stops the model in a slot and clears it from the slot, keeping the slot and its settings"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.slots.EvictSlot(ctx, connect.NewRequest(&v1.EvictSlotRequest{Id: in.ID}))
+		req, err := checked(&v1.EvictSlotRequest{Id: in.ID})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.slots.EvictSlot(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "stop_slot", Description: "Stops the model in a slot and keeps it as the slot's model, so relaunch_slot starts it again"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.slots.StopSlot(ctx, connect.NewRequest(&v1.StopSlotRequest{Id: in.ID}))
+		req, err := checked(&v1.StopSlotRequest{Id: in.ID})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.slots.StopSlot(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	n.addSlotTools(s)
@@ -467,7 +505,11 @@ func (n *nebu) addTools(s *mcp.Server) {
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "delete_route", Description: "Removes a model name the gateway serves", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true)}}, func(ctx context.Context, _ *mcp.CallToolRequest, in nameIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.gateway.DeleteRoute(ctx, connect.NewRequest(&v1.DeleteRouteRequest{Name: in.Name}))
+		req, err := checked(&v1.DeleteRouteRequest{Name: in.Name})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.gateway.DeleteRoute(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	n.addPoolTools(s, ro)
@@ -507,7 +549,11 @@ func (n *nebu) addTools(s *mcp.Server) {
 		return n.as(true)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "cancel_task", Description: "Cancels a running task"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.tasks.CancelTask(ctx, connect.NewRequest(&v1.CancelTaskRequest{Id: in.ID}))
+		req, err := checked(&v1.CancelTaskRequest{Id: in.ID})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.tasks.CancelTask(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "mesh_status", Description: "Reads this node's mesh, nearby nodes, and pending admissions", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
@@ -523,7 +569,11 @@ func (n *nebu) addTools(s *mcp.Server) {
 		if err != nil {
 			return nil, nil, err
 		}
-		r, err := n.mesh.PlanFormation(ctx, connect.NewRequest(&v1.PlanFormationRequest{Run: run}))
+		req, err := checked(&v1.PlanFormationRequest{Run: run})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.mesh.PlanFormation(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "run_formation", Description: "Plans and launches a model across mesh members and returns the formation and its task"}, func(ctx context.Context, _ *mcp.CallToolRequest, in formationIn) (*mcp.CallToolResult, any, error) {
@@ -531,11 +581,19 @@ func (n *nebu) addTools(s *mcp.Server) {
 		if err != nil {
 			return nil, nil, err
 		}
-		r, err := n.mesh.RunFormation(ctx, connect.NewRequest(&v1.RunFormationRequest{Run: run}))
+		req, err := checked(&v1.RunFormationRequest{Run: run})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.mesh.RunFormation(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "stop_formation", Description: "Stops a formation on every member"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.mesh.StopFormation(ctx, connect.NewRequest(&v1.StopFormationRequest{Id: in.ID}))
+		req, err := checked(&v1.StopFormationRequest{Id: in.ID})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.mesh.StopFormation(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_formations", Description: "Lists formations, models running across mesh members", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in listFormationsIn) (*mcp.CallToolResult, any, error) {
@@ -549,7 +607,11 @@ func (n *nebu) addTools(s *mcp.Server) {
 		return n.as(false)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "call_tool", Description: "Runs one tool of nebu's tool servers, such as web_search or web_fetch"}, func(ctx context.Context, _ *mcp.CallToolRequest, in callToolIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.tools.CallTool(ctx, connect.NewRequest(&v1.CallToolRequest{Name: in.Name, Arguments: string(in.Arguments), NodeId: in.NodeID}))
+		req, err := checked(&v1.CallToolRequest{Name: in.Name, Arguments: string(in.Arguments), NodeId: in.NodeID})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.tools.CallTool(ctx, req)
 		if err != nil {
 			return nil, nil, unwrap(err)
 		}
@@ -588,8 +650,8 @@ func formationRun(in formationIn) (*v1.RunRequest, error) {
 	return &v1.RunRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group, RuntimeId: in.RuntimeID, Params: in.Params, Span: in.Span, Shape: shape}, nil
 }
 
-// Makes images through the gateway in process, answering each as image content
-func (n *nebu) image(ctx context.Context, _ *mcp.CallToolRequest, in imageIn) (*mcp.CallToolResult, any, error) {
+// Makes images through the gateway in process as the MCP caller, answering each as image content
+func (n *nebu) image(ctx context.Context, call *mcp.CallToolRequest, in imageIn) (*mcp.CallToolResult, any, error) {
 	req := map[string]any{"model": in.Model, "prompt": in.Prompt, "response_format": "b64_json"}
 	if in.Size != "" {
 		req["size"] = in.Size
@@ -598,7 +660,11 @@ func (n *nebu) image(ctx context.Context, _ *mcp.CallToolRequest, in imageIn) (*
 		req["n"] = in.N
 	}
 	body, _ := json.Marshal(req)
-	raw, err := n.post(ctx, "/v1/images/generations", body)
+	var extra *mcp.RequestExtra
+	if call != nil {
+		extra = call.Extra
+	}
+	raw, err := n.post(ctx, extra, "/v1/images/generations", body)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -624,14 +690,18 @@ func (n *nebu) image(ctx context.Context, _ *mcp.CallToolRequest, in imageIn) (*
 	return out, nil, nil
 }
 
-// Posts to the gateway in process and answers its response for the caller to read and close, its error message on failure
-func (n *nebu) send(ctx context.Context, path string, body []byte) (*http.Response, error) {
+// Posts to the gateway in process as the MCP caller and answers its response for the caller to read and close, its error message on failure
+func (n *nebu) send(ctx context.Context, extra *mcp.RequestExtra, path string, body []byte) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.d.Gateway.LocalBase()+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := n.client.Do(req)
+	var header http.Header
+	if extra != nil {
+		header = extra.Header
+	}
+	resp, err := n.d.Gateway.ClientFor("mcp", header).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -647,9 +717,9 @@ func (n *nebu) send(ctx context.Context, path string, body []byte) (*http.Respon
 	return nil, fmt.Errorf("%s", message)
 }
 
-// Posts to the gateway in process and reads the whole answer
-func (n *nebu) post(ctx context.Context, path string, body []byte) ([]byte, error) {
-	resp, err := n.send(ctx, path, body)
+// Posts to the gateway in process as the MCP caller and reads the whole answer
+func (n *nebu) post(ctx context.Context, extra *mcp.RequestExtra, path string, body []byte) ([]byte, error) {
+	resp, err := n.send(ctx, extra, path, body)
 	if err != nil {
 		return nil, err
 	}

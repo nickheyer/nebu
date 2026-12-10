@@ -13,7 +13,7 @@ import (
 )
 
 // vLLM, serving safetensors checkpoints at high throughput on NVIDIA and AMD GPUs
-type VLLM struct{}
+type VLLM struct{ BaseRuntime }
 
 func (VLLM) ID() string   { return "vllm" }
 func (VLLM) Name() string { return "vLLM" }
@@ -239,9 +239,6 @@ func loraPairs(value string) []string {
 	return out
 }
 
-func (VLLM) Prepares(string) bool             { return false }
-func (VLLM) Prepare(Launch) (*Command, error) { return nil, nil }
-func (VLLM) PrepareTimeout() time.Duration    { return 0 }
 func (VLLM) Health() Health {
 	return Health{Path: "/health", Interval: 2 * time.Second, SlowAfter: 30 * time.Minute}
 }

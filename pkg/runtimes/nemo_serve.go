@@ -1,6 +1,7 @@
 package runtimes
 
 import (
+	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/triage"
 )
@@ -9,29 +10,13 @@ import (
 const nemoDefaultContext = 4096
 
 // Ray Serve's queued and processing gauges from the launch's own Ray cluster, every running request holding a static cache
-func (NeMo) Metrics() *v1.MetricNames {
-	return &v1.MetricNames{
-		QueuedRequests:  "ray_serve_deployment_queued_queries",
-		RunningRequests: "ray_serve_replica_processing_queries",
-		StaticCache:     true,
-		WorkCounter:     "ray_serve_deployment_request_counter_total",
-		MetricsPath:     "/metrics",
-		HealthPath:      "/v1/health",
-	}
-}
+func (NeMo) Metrics() *v1.MetricNames { return metricNamesOf(scrape.RuntimeNeMo) }
 
 // The port after the served port, where the launch pins Ray's metrics export
 func (NeMo) MetricsPort(_ map[string]string, port int) int { return port + 1 }
 
-func (NeMo) AppProtocol(map[string]string) v1.AppProtocol { return v1.AppProtocol_APP_PROTOCOL_HTTP }
-
-func (NeMo) GRPCPort(map[string]string, int) int { return 0 }
-
 // The served port and Ray's metrics export port after it
 func (NeMo) PortSpan(Launch) int { return 2 }
-
-// One rank, NeMo running no data parallel ranks of its own
-func (NeMo) Ranks(map[string]string) int { return 1 }
 
 // The expert tensor parallel size the launch recorded, one when it left Export-Deploy's default
 func (NeMo) ExpertParallel(params map[string]string) int {

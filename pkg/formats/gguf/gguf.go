@@ -90,6 +90,32 @@ func (c *chunkReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
+// Skip advances n bytes without reading skipped ranges from the underlying ReaderAt.
+func (c *chunkReader) Skip(n int64) error {
+	if n <= 0 {
+		return nil
+	}
+	buffered := int64(len(c.buf) - c.pos)
+	if n <= buffered {
+		c.pos += int(n)
+		c.n += n
+		return nil
+	}
+	rem := n - buffered
+	if c.off+rem > c.size {
+		c.n += buffered + (c.size - c.off)
+		c.off = c.size
+		c.buf = c.buf[:0]
+		c.pos = 0
+		return io.ErrUnexpectedEOF
+	}
+	c.off += rem
+	c.buf = c.buf[:0]
+	c.pos = 0
+	c.n += n
+	return nil
+}
+
 // GGML tensor types by number, the names quants go by
 var dtypes = map[uint32]string{
 	0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0", 9: "Q8_1",
@@ -234,6 +260,9 @@ func readValue(r io.Reader, typ uint32, key string, into map[string]string) erro
 		if width := scalarWidth(elemType); width > 0 && n > maxJoined {
 			if n > maxSkipped/width {
 				return fmt.Errorf("array too large")
+			}
+			if sk, ok := r.(interface{ Skip(int64) error }); ok {
+				return sk.Skip(int64(n * width))
 			}
 			_, err := io.CopyN(io.Discard, r, int64(n*width))
 			return err

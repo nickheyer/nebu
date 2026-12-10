@@ -14,6 +14,7 @@ var suffixes = [...]struct {
 	{"/api/chat", KindOllamaChat},
 	{"/api/generate", KindOllamaGenerate},
 	{"/api/embed", KindEmbeddings},
+	{"/api/embeddings", KindEmbeddings},
 	{"/v1/audio/speech", KindSpeech},
 	{"/v1/audio/transcriptions", KindTranscription},
 	{"/v1/audio/translations", KindTranscription},

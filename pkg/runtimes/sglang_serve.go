@@ -5,33 +5,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/triage"
 )
 
 // Queue and running totals, token use and pages per data parallel rank, adapters from model listing and server info
-func (SGLang) Metrics() *v1.MetricNames {
-	return &v1.MetricNames{
-		QueuedRequests:       "sglang:num_queue_reqs",
-		QueuedRequestsMatch:  map[string]string{"priority": ""},
-		RunningRequests:      "sglang:num_running_reqs",
-		RunningRequestsMatch: map[string]string{"priority": ""},
-		KvCacheUtilization:   "sglang:token_usage",
-		BlockSize:            "sglang:page_size",
-		NumBlocks:            "sglang:num_pages",
-		ReplicaLabel:         "dp_rank",
-		AdaptersPath:         "/v1/models",
-		AdaptersFormat:       "openai",
-		MaxLoraPath:          "/server_info",
-		MaxLoraField:         "max_loras_per_batch",
-		WorkCounter:          "sglang:num_requests_total",
-		MetricsPath:          "/metrics",
-		HealthPath:           "/health",
-	}
-}
-
-func (SGLang) MetricsPort(_ map[string]string, port int) int { return port }
+func (SGLang) Metrics() *v1.MetricNames { return metricNamesOf(scrape.RuntimeSGLang) }
 
 // gRPC when the launch serves the native SglangService, HTTP otherwise
 func (SGLang) AppProtocol(params map[string]string) v1.AppProtocol { return grpcProtocol(params) }

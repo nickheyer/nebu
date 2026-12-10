@@ -29,7 +29,7 @@ func TestShippedRuntimesAreComplete(t *testing.T) {
 	for _, rt := range r.List() {
 		// A relay places nothing and reads no log of an engine
 		_, relay := rt.(Relay)
-		if rt.Name() == "" || rt.Description() == "" || len(rt.Formats()) == 0 || len(rt.Methods()) == 0 || (rt.Policy() == nil) != relay || (len(rt.Triage()) == 0) != relay || rt.Health().Path == "" {
+		if rt.Name() == "" || rt.Description() == "" || len(rt.Formats()) == 0 || len(rt.Methods()) == 0 || rt.Remote() != relay || (rt.Policy() == nil) != relay || (len(rt.Triage()) == 0) != relay || rt.Health().Path == "" {
 			t.Fatalf("%s is missing something it describes", rt.ID())
 		}
 		if strings.Contains(strings.ToLower(rt.Description()), "launch_server") || strings.Contains(rt.Description(), "{{") {

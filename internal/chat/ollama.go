@@ -62,7 +62,7 @@ func (ollama) Parse(path string, body []byte) (*Request, error) {
 	}
 	c := &Request{Kind: Chat, Model: req.Model, Stream: req.Stream == nil || *req.Stream, Raw: req.Raw, Extra: req.Extra, Origin: originOf(path, body, req.model, req.Model)}
 	if o := req.Options; o != nil {
-		c.Temperature, c.TopP, c.TopK, c.MaxTokens, c.Stop = o.Temperature, o.TopP, o.TopK, o.NumPredict, o.Stop
+		c.Temperature, c.TopP, c.TopK, c.MaxTokens, c.Stop, c.OptionsExtra = o.Temperature, o.TopP, o.TopK, o.NumPredict, o.Stop, o.Extra
 	}
 	switch path {
 	case OllamaEmbed, OllamaEmbeddings:
@@ -138,8 +138,8 @@ func (ollama) Render(c *Request) (string, []byte, error) {
 		return "", nil, err
 	}
 	req := olRequest{Model: c.Model, Stream: ptr(c.Stream), Extra: c.Extra}
-	if c.Temperature != nil || c.TopP != nil || c.TopK != nil || c.MaxTokens > 0 || len(c.Stop) > 0 {
-		req.Options = &olOptions{Temperature: c.Temperature, TopP: c.TopP, TopK: c.TopK, NumPredict: c.MaxTokens, Stop: c.Stop}
+	if c.Temperature != nil || c.TopP != nil || c.TopK != nil || c.MaxTokens > 0 || len(c.Stop) > 0 || len(c.OptionsExtra) > 0 {
+		req.Options = &olOptions{Temperature: c.Temperature, TopP: c.TopP, TopK: c.TopK, NumPredict: c.MaxTokens, Stop: c.Stop, Extra: c.OptionsExtra}
 	}
 	b := renderBuffer(c)
 	switch c.Kind {
@@ -508,8 +508,6 @@ func (s *olStream) Close() error {
 
 // Ollama takes image bytes and has no tokenizer endpoint
 func (ollama) Traits() Traits { return Traits{InlineImages: true} }
-
-func (o ollama) Native(req *Request) (string, []byte, error) { return native(o, req) }
 
 func (ollama) ErrorMessage(body []byte) string {
 	message := ""

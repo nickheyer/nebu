@@ -12,8 +12,9 @@ type oaiRequest struct {
 	Messages    []oaiMessage
 	Prompt      []Part
 	Input       []Part
-	MaxTokens   int
-	Temperature *float64
+	MaxTokens           int
+	MaxCompletionTokens bool
+	Temperature         *float64
 	TopP        *float64
 	TopK        *int
 	N           int
@@ -45,10 +46,15 @@ func (r *oaiRequest) read(s *scan) error {
 			r.Prompt, err = s.prompts()
 		case "input":
 			r.Input, err = s.prompts()
-		case "max_tokens", "max_completion_tokens":
+		case "max_tokens":
 			var n int
 			n, err = s.integer()
 			r.MaxTokens = max(r.MaxTokens, n)
+		case "max_completion_tokens":
+			var n int
+			n, err = s.integer()
+			r.MaxTokens = max(r.MaxTokens, n)
+			r.MaxCompletionTokens = true
 		case "temperature":
 			r.Temperature, err = s.optFloat()
 		case "top_p":
@@ -108,7 +114,11 @@ func (r *oaiRequest) appendTo(b *[]byte) {
 			*b = appendStr(*b, p.Text)
 		})
 	}
-	o.numIf("max_tokens", r.MaxTokens)
+	if r.MaxCompletionTokens {
+		o.numIf("max_completion_tokens", r.MaxTokens)
+	} else {
+		o.numIf("max_tokens", r.MaxTokens)
+	}
 	o.float("temperature", r.Temperature)
 	o.float("top_p", r.TopP)
 	if r.TopK != nil {

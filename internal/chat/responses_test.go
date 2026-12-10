@@ -130,10 +130,6 @@ func TestResponsesRefusals(t *testing.T) {
 				t.Errorf("%s translated by %T: want a 400 naming %q, got %v", body, rt, want, err)
 			}
 		}
-		path, out, err := (openai{}).Native(req)
-		if err != nil || path != OpenAIResponses || string(out) != body {
-			t.Errorf("%s passes through unchanged: %s %s %v", body, path, out, err)
-		}
 	}
 	if req, err := (openai{}).Parse(OpenAIResponses, []byte(`{"model":"m","input":"hi","store":false,"background":false,"truncation":"disabled"}`)); err != nil || req.Origin.Untranslatable != nil {
 		t.Fatalf("store, background, and truncation off translate: %v %v", err, req.Origin.Untranslatable)

@@ -88,7 +88,11 @@ func (m *Manager) learnTrace(ctx context.Context, t *v1.Trace) {
 	if err != nil {
 		return
 	}
-	m.learnSolo(ctx, device, in.GetPlan(), rt.Policy().ContextParam, stored.GetDescriptor_(), t, ttft, tpt)
+	pol := rt.Policy()
+	if pol == nil {
+		return
+	}
+	m.learnSolo(ctx, device, in.GetPlan(), pol.ContextParam, stored.GetDescriptor_(), t, ttft, tpt)
 }
 
 // The formation conducted here one of whose seats is the instance, nil when none is
@@ -133,7 +137,11 @@ func (m *Manager) learnFormation(ctx context.Context, f *v1.Formation, t *v1.Tra
 		if err != nil {
 			return
 		}
-		m.learnSolo(ctx, head.GetDeviceIds()[0], head.GetMemory(), rt.Policy().ContextParam, stored.GetDescriptor_(), t, ttft, tpt)
+		pol := rt.Policy()
+		if pol == nil {
+			return
+		}
+		m.learnSolo(ctx, head.GetDeviceIds()[0], head.GetMemory(), pol.ContextParam, stored.GetDescriptor_(), t, ttft, tpt)
 	}
 }
 

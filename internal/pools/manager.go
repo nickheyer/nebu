@@ -68,14 +68,17 @@ type Options struct {
 	Scrapes scrape.Observer
 	// Told every KV cache event connection, batch and report
 	KVEvents kvevents.Observer
+	// Skip HTTP health probing for local managed instances whose reconciler already monitors health.
+	SkipManagedProbe bool
 }
 
 // Bridges owners and user resources into the data layer store and resolves client model names to pools
 type Manager struct {
-	db     *db.DB
-	bus    *events.Bus
-	nodeID string
-	log    *slog.Logger
+	db               *db.DB
+	bus              *events.Bus
+	nodeID           string
+	log              *slog.Logger
+	skipManagedProbe bool
 	store  datalayer.Store
 	runner *datalayer.Runner
 	// Subscribes to each local endpoint's KV cache events for the index set before Start
@@ -208,11 +211,12 @@ func New(ctx context.Context, opts Options) (*Manager, error) {
 		return nil, fmt.Errorf("%w: the pool manager needs this node's id", ErrInvalid)
 	}
 	m := &Manager{
-		db:      opts.DB,
-		bus:     opts.Events,
-		nodeID:  opts.NodeID,
-		log:     opts.Log,
-		store:   datalayer.NewStore(),
+		db:               opts.DB,
+		bus:              opts.Events,
+		nodeID:           opts.NodeID,
+		log:              opts.Log,
+		skipManagedProbe: opts.SkipManagedProbe,
+		store:            datalayer.NewStore(),
 		pending: map[eventKey]*pendingEvent{},
 		st: state{
 			pools:           map[datalayer.PoolID]*poolState{},

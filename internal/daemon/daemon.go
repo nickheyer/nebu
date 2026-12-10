@@ -133,6 +133,8 @@ type Daemon struct {
 	Guard *auth.Guard
 	// Single sign-on, nil when auth.oidc is unset
 	SSO *sso.Service
+	// Built-in OAuth 2.1 authorization server for MCP clients, nil when auth.disabled is set
+	OAuth *auth.OAuth
 	// The tool servers Settings hold, run for models by the gateway
 	Tools *tools.Registry
 	// The mesh this node belongs to, the conductor of formations, and the numbers they learn
@@ -337,7 +339,7 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	}
 	staleness := time.Duration(cfg.GetGateway().GetFlowControl().GetMetricsStalenessMs()) * time.Millisecond
 	pace := scrape.Pace{Deciding: flowTick, Working: max(staleness/workingSamples, flowTick)}
-	if d.Pools, err = pools.New(context.Background(), pools.Options{DB: d.DB, Events: bus, NodeID: nodeID, Log: log, Scrape: pace, Scrapes: d.Metrics, Dial: dial}); err != nil {
+	if d.Pools, err = pools.New(context.Background(), pools.Options{DB: d.DB, Events: bus, NodeID: nodeID, Log: log, Scrape: pace, Scrapes: d.Metrics, Dial: dial, SkipManagedProbe: true}); err != nil {
 		return nil, err
 	}
 	drain := time.Duration(cfg.GetGateway().GetDrainTimeoutMs()) * time.Millisecond
@@ -372,11 +374,11 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 		return nil, err
 	}
 	// Voices are kept before the gateway opens, which speaks with them, and made through it once it has
-	d.Voices = &voices.Manager{DB: d.DB, Blobs: blobStore, Log: log, Decode: audio.FFmpeg(), Defaults: func() *v1.VoiceDefaults { return d.Settings.Effective().GetVoice() }}
+	d.Voices = &voices.Manager{DB: d.DB, Blobs: blobStore, Log: log, Events: bus, Decode: audio.FFmpeg(), Defaults: func() *v1.VoiceDefaults { return d.Settings.Effective().GetVoice() }}
 	if err = d.openGateway(rts, bus); err != nil {
 		return nil, err
 	}
-	d.Voices.Speech = &voices.Gateway{Client: d.Gateway.Client("voices"), Base: d.Gateway.LocalBase()}
+	d.Voices.Speech = d.Gateway.VoicesSpeech()
 	d.Pools.SetIndexer(d.Gateway.Index())
 	// Load bots now and connect enabled bots when serving starts
 	d.Bots = bots.New(base, d.DB, d.Gateway, d.Pools, bus, log, cfg.GetDiscord().GetFfmpeg())
@@ -645,6 +647,7 @@ func (d *Daemon) openHandlers(fmts *formats.Registry, rts *runtimes.Registry, re
 		Tokens:        d.Tokens,
 		Credentials:   d.Credentials,
 		SSO:           d.SSO,
+		OAuth:         d.OAuth,
 		Recent:        recent,
 		Log:           d.Log,
 		Mesh:          d.Mesh,

@@ -84,7 +84,9 @@ func (s *slotFiles) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	formation, file := r.URL.Query().Get("formation"), r.URL.Query().Get("file")
-	if formation == "" || file == "" || strings.ContainsAny(formation+file, "/\\") || strings.HasPrefix(file, ".") {
+	if formation == "" || file == "" || strings.ContainsAny(formation+file, "/\\") ||
+		strings.HasPrefix(formation, ".") || strings.HasPrefix(file, ".") ||
+		strings.Contains(formation, "..") || strings.Contains(file, "..") {
 		http.Error(w, "formation and file name the slot", http.StatusBadRequest)
 		return
 	}

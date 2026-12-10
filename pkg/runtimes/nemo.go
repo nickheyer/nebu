@@ -14,7 +14,7 @@ import (
 )
 
 // NeMo serves checkpoints through Export-Deploy and Ray Serve on NVIDIA GPUs.
-type NeMo struct{}
+type NeMo struct{ BaseRuntime }
 
 func (NeMo) ID() string          { return "nemo" }
 func (NeMo) Name() string        { return "NeMo" }

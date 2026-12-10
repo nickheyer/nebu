@@ -1,6 +1,6 @@
 import { capitalize } from '#lib/format.js';
-import { ParamType, type Param } from '#lib/proto/nebu/v1/runtime_pb.js';
-import { VoiceKind, type ModelVoice, type SpeechRoute, type TranscriptionRoute, type Voice } from '#lib/proto/nebu/v1/voice_pb.js';
+import { ParamType, type ModelVoice, type Param } from '#lib/proto/nebu/v1/runtime_pb.js';
+import { VoiceKind, type SpeechRoute, type TranscriptionRoute, type Voice } from '#lib/proto/nebu/v1/voice_pb.js';
 import type { Option } from '#lib/ui/fields/types.js';
 
 // The setting a route lists when its model takes a speaking rate among its own settings

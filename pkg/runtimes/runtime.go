@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nickheyer/nebu/pkg/descriptor"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/speech"
 	"github.com/nickheyer/nebu/pkg/triage"
 )
 
@@ -162,6 +162,8 @@ type Runtime interface {
 	// Supported model kind.
 	Kind() v1.ModelKind
 	API() v1.ApiFlavor
+	// Whether the runtime proxies a remote provider rather than loading local weights on host devices.
+	Remote() bool
 	// Host requirements.
 	Requirements() []string
 	// Unmet host requirements.
@@ -542,6 +544,28 @@ type Catalogued interface {
 // The catalog task of models that transcribe.
 const TaskTranscription = "automatic-speech-recognition"
 
+// A runtime that selects which stored companion artifacts (e.g. VAE, text encoders, audio tokenizers)
+// a launch of stored with params will actually read.
+type CompanionPicker interface {
+	PickCompanions(stored *v1.StoredModel, params map[string]string, companions []*v1.StoredModel) []*v1.StoredModel
+}
+
+// CompanionsFor returns the subset of stored companions a runtime needs to launch stored with params.
+// Runtimes that do not implement CompanionPicker default to same-repo component artifacts.
+func CompanionsFor(rt Runtime, stored *v1.StoredModel, params map[string]string, companions []*v1.StoredModel) []*v1.StoredModel {
+	if picker, ok := rt.(CompanionPicker); ok {
+		return picker.PickCompanions(stored, params, companions)
+	}
+	var out []*v1.StoredModel
+	for _, c := range companions {
+		if c.GetDescriptor_().GetKind() == v1.ModelKind_MODEL_KIND_COMPONENT &&
+			c.GetSourceId() == stored.GetSourceId() && c.GetRepo() == stored.GetRepo() {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // A runtime that serves models of more kinds than its own, its own first.
 type KindServer interface {
 	Kinds() []v1.ModelKind
@@ -606,7 +630,7 @@ func Loads(rt Runtime, formatID string, d *v1.Descriptor) bool {
 	if loader, ok := rt.(DescriptorLoader); ok {
 		return loader.Loads(formatID, d)
 	}
-	if !slices.ContainsFunc(speech.Kinds(d), func(kind v1.ModelKind) bool { return Accepts(rt, formatID, kind) }) {
+	if !slices.ContainsFunc(descriptor.Kinds(d), func(kind v1.ModelKind) bool { return Accepts(rt, formatID, kind) }) {
 		return false
 	}
 	if a, ok := rt.(ArchLoader); ok {
@@ -686,7 +710,7 @@ func Describe(rt Runtime) *v1.Runtime {
 		Api:          rt.API(),
 		Requirements: rt.Requirements(),
 		Params:       rt.Params(),
-		Remote:       rt.Policy() == nil,
+		Remote:       rt.Remote(),
 	}
 	for _, m := range rt.Methods() {
 		out.Methods = append(out.Methods, &v1.InstallMethod{Id: m.ID, Description: m.Description, Kind: m.Kind, Binaries: m.Binaries, Releases: m.Releases, RecipeId: m.RecipeID})

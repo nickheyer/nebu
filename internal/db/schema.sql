@@ -491,6 +491,45 @@ CREATE TABLE api_tokens (
 CREATE UNIQUE INDEX api_tokens_prefix ON api_tokens (prefix);
 CREATE INDEX api_tokens_owner ON api_tokens (provider, subject);
 
+-- OAuth 2.1 clients registered dynamically under RFC 7591. Redirect URIs, grant types,
+-- and response types are kept as JSON arrays; confidential clients store the hex sha256
+-- of their secret.
+CREATE TABLE oauth_clients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  redirect_uris TEXT NOT NULL,
+  auth_method TEXT NOT NULL,
+  secret_hash TEXT NOT NULL DEFAULT '',
+  grant_types TEXT NOT NULL DEFAULT '[]',
+  response_types TEXT NOT NULL DEFAULT '[]',
+  scope TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- OAuth 2.1 access and refresh tokens minted for MCP clients. Only the hex sha256 of the
+-- opaque token is stored. Tokens from one grant share a family_id so refresh replay or
+-- revocation invalidates the whole family.
+CREATE TABLE oauth_tokens (
+  id TEXT PRIMARY KEY,
+  family_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  email TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  resource TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+CREATE UNIQUE INDEX oauth_tokens_hash ON oauth_tokens (hash);
+CREATE INDEX oauth_tokens_family ON oauth_tokens (family_id);
+CREATE INDEX oauth_tokens_owner ON oauth_tokens (provider, subject);
+
 -- Credentials callers keep for providers serving models. The owner is a local account's id, a
 -- single sign-on subject under oidc:, or daemon for the daemon token and auth.disabled. The kind is key or
 -- sign_in, the secret a key or a sign-in's tokens as JSON, and expires_at when those lapse.

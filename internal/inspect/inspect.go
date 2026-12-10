@@ -112,10 +112,20 @@ func planContexts(contexts []uint32, d *v1.Descriptor, named bool) []uint32 {
 }
 
 // Prefers installed runtimes that list themselves for the model. With none installed, every runtime that does.
-// A runtime the request names is planned as named.
+// A runtime the request names is planned as named when it reads the group's format.
 func (i *Inspector) planners(list []runtimes.Runtime, d *v1.Descriptor, named bool) []runtimes.Runtime {
 	if named {
-		return list
+		formatID := d.GetFormatId()
+		if formatID == "" {
+			return list
+		}
+		var out []runtimes.Runtime
+		for _, rt := range list {
+			if slices.Contains(rt.Formats(), formatID) {
+				out = append(out, rt)
+			}
+		}
+		return out
 	}
 	var accepting, installed []runtimes.Runtime
 	for _, rt := range list {
@@ -318,7 +328,7 @@ func servedContext(d *v1.Descriptor) uint32 {
 
 // Builds planning input from resolved overrides, memory, and calibration
 func (i *Inspector) input(ctx context.Context, rt runtimes.Runtime, d *v1.Descriptor, profile *v1.HostProfile, overrides map[string]string, free bool, placement v1.Placement, repo string, self *v1.StoredModel, companions []*v1.StoredModel) (estimate.Input, error) {
-	if rt.Policy() == nil {
+	if rt.Remote() || rt.Policy() == nil {
 		return estimate.Input{}, fmt.Errorf("runtime %s has no estimate policy", rt.ID())
 	}
 	models := companions
@@ -545,7 +555,7 @@ func (i *Inspector) Inspect(ctx context.Context, req *v1.InspectRequest) (*v1.In
 		// Prefer installed runtimes that support the format.
 		for _, rt := range i.planners(list, d, named) {
 			// A provider's model loads nothing here, so it has one row saying so, at the context its provider reports
-			if rt.Policy() == nil {
+			if rt.Remote() || rt.Policy() == nil {
 				resp.Rows = append(resp.Rows, &v1.FitRow{Group: d.GetGroup(), RuntimeId: rt.ID(), Context: servedContext(d), Plan: RemotePlan(false), Free: RemotePlan(true)})
 				continue
 			}
@@ -636,8 +646,11 @@ func (i *Inspector) Estimate(ctx context.Context, req *v1.EstimateRequest) (*v1.
 	if err != nil {
 		return nil, err
 	}
+	if formatID != "" && !slices.Contains(rt.Formats(), formatID) {
+		return nil, fmt.Errorf("%w: %s reads %s, not %s", runtimes.ErrParam, rt.Name(), strings.Join(rt.Formats(), ", "), formatID)
+	}
 	// A runtime that loads nothing onto this host, as the relay of a provider's model, has no memory to plan and fits any host
-	if rt.Policy() == nil {
+	if rt.Remote() || rt.Policy() == nil {
 		return &v1.EstimateResponse{Plan: RemotePlan(req.GetFree()), Descriptor_: d}, nil
 	}
 	// Request params override slot params over the runtime's defaults, an exact request leaving the slot's out

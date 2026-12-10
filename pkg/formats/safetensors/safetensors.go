@@ -4,6 +4,7 @@ package safetensors
 import (
 	"context"
 	"fmt"
+	"path"
 
 	"github.com/nickheyer/nebu/pkg/formats"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -41,16 +42,35 @@ func (f Format) Read(ctx context.Context, open formats.Opener, group *formats.Gr
 			raw.Metadata[k] = v
 		}
 	}
-	for _, a := range group.Files[v1.ArtifactRole_ARTIFACT_ROLE_CONFIG] {
-		data, err := formats.ReadAll(ctx, open, a, maxConfig)
-		if err == nil {
-			err = text.FlattenJSON(data, "", raw.Metadata)
+	// Read auxiliary configs first and config.json last so authoritative model config keys are never clobbered.
+	configs := group.Files[v1.ArtifactRole_ARTIFACT_ROLE_CONFIG]
+	var primary []*v1.Artifact
+	for _, a := range configs {
+		if path.Base(a.GetPath()) == "config.json" {
+			primary = append(primary, a)
+			continue
 		}
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", a.GetPath(), err)
+		if err := readConfig(ctx, open, a, raw.Metadata); err != nil {
+			return nil, err
+		}
+	}
+	for _, a := range primary {
+		if err := readConfig(ctx, open, a, raw.Metadata); err != nil {
+			return nil, err
 		}
 	}
 	return raw, nil
+}
+
+func readConfig(ctx context.Context, open formats.Opener, a *v1.Artifact, into map[string]string) error {
+	data, err := formats.ReadAll(ctx, open, a, maxConfig)
+	if err == nil {
+		err = text.FlattenJSON(data, "", into)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", a.GetPath(), err)
+	}
+	return nil
 }
 
 func readShard(ctx context.Context, open formats.Opener, a *v1.Artifact, raw *v1.RawModel) error {

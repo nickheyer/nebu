@@ -249,8 +249,12 @@ func (h *hosting) ready(context.Context) error {
 	return nil
 }
 
-// The configuration a pool runs, media or disaggregated when called for, else the named or metric fitting default
+// The configuration a pool runs: explicit custom configs bypass selector in byName(); for generic defaults
+// (empty, default, or no-metrics), media or disaggregated builds take precedence when the pool's endpoints call for them.
 func (h *hosting) defaultFor(candidates []datalayer.Endpoint, named string) string {
+	if named != "" && named != pools.SchedulerDefault && named != pools.SchedulerNoMetrics {
+		return named
+	}
 	if len(candidates) == 0 {
 		return firstOf(named, pools.SchedulerDefault)
 	}
@@ -264,10 +268,10 @@ func (h *hosting) defaultFor(candidates []datalayer.Endpoint, named string) stri
 	}) {
 		return pools.SchedulerPD
 	}
-	switch {
-	case named != "":
+	if named != "" {
 		return named
-	case ok && !pool.Metrics.Complete():
+	}
+	if ok && !pool.Metrics.Complete() {
 		return pools.SchedulerNoMetrics
 	}
 	return pools.SchedulerDefault

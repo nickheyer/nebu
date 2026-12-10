@@ -26,7 +26,7 @@ import (
 
 // SDCpp serves image and video models through stable-diffusion.cpp. The planner resolves component
 // files from the store.
-type SDCpp struct{}
+type SDCpp struct{ BaseRuntime }
 
 func (SDCpp) ID() string   { return "sdcpp" }
 func (SDCpp) Name() string { return "stable-diffusion.cpp" }
@@ -656,10 +656,6 @@ func sdPipelineParts(plan *v1.MemoryPlan, d *v1.Descriptor) int {
 	return n
 }
 
-func (SDCpp) Prepares(string) bool             { return false }
-func (SDCpp) Prepare(Launch) (*Command, error) { return nil, nil }
-func (SDCpp) PrepareTimeout() time.Duration    { return 0 }
-
 // The capabilities endpoint responds after all components load.
 func (SDCpp) Health() Health {
 	return Health{Path: "/sdcpp/v1/capabilities", Interval: 2 * time.Second, SlowAfter: 30 * time.Minute}
@@ -870,6 +866,60 @@ func sdSlots(d *v1.Descriptor) []sdSlot {
 func sdTarget(s *estimate.Scope) blueprint.Target {
 	d := s.Descriptor
 	return blueprint.Target{Repo: s.Repo, Group: d.GetGroup(), Family: blueprint.Of(d), Bits: d.GetPrecision().GetBits()}
+}
+
+// PickCompanions selects only the companion artifacts (VAE, text encoders, upscaler) this diffusion launch will use.
+func (r SDCpp) PickCompanions(stored *v1.StoredModel, params map[string]string, companions []*v1.StoredModel) []*v1.StoredModel {
+	d := stored.GetDescriptor_()
+	if d == nil {
+		return nil
+	}
+	p, err := Assume(r, params)
+	if err != nil {
+		p = estimate.Params{}
+		for k, v := range params {
+			p[k] = v
+		}
+	}
+	s := &estimate.Scope{Descriptor: d, Params: p, Companions: companions, Repo: stored.GetRepo()}
+	target := sdTarget(s)
+	bits := d.GetPrecision().GetBits()
+	var out []*v1.StoredModel
+	seen := map[*v1.StoredModel]bool{}
+	add := func(m *v1.StoredModel) {
+		if m != nil && !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	var llm *v1.StoredModel
+	for _, slot := range sdSlots(d) {
+		if slot.param == "" || !p.IsAuto(slot.param) {
+			continue
+		}
+		var chosen *v1.StoredModel
+		if slot.fill.Slot == blueprint.SlotTextEncoderVision && llm != nil && blueprint.Fits(slot.fill, target, candidate(llm)) {
+			chosen = llm
+		} else {
+			chosen, _ = sdPick(slot.fill, target, bits, companions)
+		}
+		if chosen == nil {
+			continue
+		}
+		if slot.fill.Slot == blueprint.SlotTextEncoderLLM {
+			llm = chosen
+		}
+		add(chosen)
+	}
+	if up := p.Str("hires_upscaler"); up != "" {
+		for _, m := range companions {
+			if m.GetGroup() == up && m.GetDescriptor_().GetKind() == v1.ModelKind_MODEL_KIND_COMPONENT && diffusion.PartOf(m.GetDescriptor_()) == "upscaler" {
+				add(m)
+				break
+			}
+		}
+	}
+	return out
 }
 
 // Resolves auto components by blueprint rank, then precision distance. Reuses the selected language

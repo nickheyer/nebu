@@ -30,11 +30,20 @@ func newFileTransport(cfg map[string]string, _ transportEnv) (Transport, error) 
 // The directory files are read under
 func (f *File) Root() string { return f.root }
 
-// Resolves a locator under the root, refusing paths that leave it
+// Resolves a locator under the root, refusing paths and symlinks that leave it
 func (f *File) Path(locator string) (string, error) {
 	full := filepath.Join(f.root, filepath.FromSlash(locator))
 	if rel, err := filepath.Rel(f.root, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%q escapes %s", locator, f.root)
+	}
+	rootReal, err := filepath.EvalSymlinks(f.root)
+	if err != nil {
+		rootReal = f.root
+	}
+	if resolved, err := filepath.EvalSymlinks(full); err == nil {
+		if rel, err := filepath.Rel(rootReal, resolved); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("%q resolves outside %s", locator, f.root)
+		}
 	}
 	return full, nil
 }

@@ -1,17 +1,187 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/pkg/datalayer"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
+
+// Maximum tool-call rounds allowed in one gateway request before aborting to prevent infinite loops.
+const maxToolRounds = 64
+
+// Wraps the response writer to pass rendered chat responses through the director's response hooks
+// (e.g. response guardrails). Non-streaming responses buffer status and body until hooks accept the
+// final chunk so a guardrail block can still answer with an HTTP refusal status.
+type guardWriter struct {
+	x         *exchange
+	ctx       context.Context
+	hold      bool
+	mu        sync.Mutex
+	hdr       http.Header
+	status    int
+	buf       bytes.Buffer
+	committed bool
+	passed    bool
+	err       error
+}
+
+func newGuardWriter(ctx context.Context, x *exchange, stream bool) *guardWriter {
+	gw := &guardWriter{x: x, ctx: ctx, hold: !stream}
+	if gw.hold {
+		gw.hdr = make(http.Header)
+	}
+	return gw
+}
+
+func (g *guardWriter) Header() http.Header {
+	if g.hold {
+		return g.hdr
+	}
+	return g.x.w.Header()
+}
+
+func (g *guardWriter) WriteHeader(code int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.hold {
+		if g.status == 0 {
+			g.status = code
+		}
+		return
+	}
+	if !g.committed {
+		g.committed = true
+		g.x.w.WriteHeader(code)
+	}
+}
+
+func (g *guardWriter) Write(b []byte) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.err != nil {
+		return 0, g.err
+	}
+	if g.passed || (!g.hold && bytes.Equal(b, []byte(": ping\n\n"))) {
+		if g.hold {
+			return g.buf.Write(b)
+		}
+		if !g.committed {
+			g.committed = true
+			g.x.w.WriteHeader(http.StatusOK)
+		}
+		return g.x.w.Write(b)
+	}
+	chunk, err := g.x.chunk(g.ctx, cloned(b), false)
+	if err != nil {
+		g.err = err
+		return 0, err
+	}
+	if len(chunk) == 0 {
+		return len(b), nil
+	}
+	if g.hold {
+		g.buf.Write(chunk)
+		return len(b), nil
+	}
+	if !g.committed {
+		g.committed = true
+		g.x.w.WriteHeader(http.StatusOK)
+	}
+	if _, err := g.x.w.Write(chunk); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+func (g *guardWriter) Flush() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.hold && g.committed {
+		g.x.w.Flush()
+	}
+}
+
+func (g *guardWriter) bypass() {
+	g.mu.Lock()
+	g.passed = true
+	g.mu.Unlock()
+}
+
+func (g *guardWriter) blocked() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.err
+}
+
+// Runs the final response hook flush for streaming answers before [DONE] is written.
+func (g *guardWriter) endStream(ctx context.Context) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.hold || g.passed || g.err != nil {
+		return g.err
+	}
+	g.passed = true
+	tail, err := g.x.chunk(ctx, nil, true)
+	if err != nil {
+		g.err = err
+		return err
+	}
+	if len(tail) > 0 {
+		if !g.committed {
+			g.committed = true
+			g.x.w.WriteHeader(http.StatusOK)
+		}
+		_, _ = g.x.w.Write(tail)
+		g.x.w.Flush()
+	}
+	return nil
+}
+
+// Commits a buffered non-streaming response after running the final response hook flush.
+func (g *guardWriter) finishWhole(ctx context.Context, failed bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.hold {
+		return
+	}
+	if g.err == nil && !g.passed && !failed {
+		g.passed = true
+		tail, err := g.x.chunk(ctx, nil, true)
+		if err != nil {
+			g.err = err
+		} else if len(tail) > 0 {
+			g.buf.Write(tail)
+		}
+	}
+	if g.err != nil {
+		g.x.resp.Err = g.err
+		if g.x.t.Error == "" {
+			g.x.t.Error = g.err.Error()
+		}
+		g.x.fail(g.err)
+		return
+	}
+	maps.Copy(g.x.w.Header(), g.hdr)
+	status := g.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	g.x.w.WriteHeader(status)
+	if g.buf.Len() > 0 {
+		_, _ = g.x.w.Write(g.buf.Bytes())
+	}
+}
 
 // Opens the runtime's answer to one rendered round, the first round relayed or tried down the decision's endpoints
 func (x *exchange) openRound(ctx context.Context, req *chat.Request, path string, body []byte, round int) (*http.Response, error) {
@@ -58,13 +228,20 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 	t, sink := x.t, x.sink
 	defer sink.close()
 	var out chat.Writer
+	var gw *guardWriter
+	var failed, aborted bool
+	hearsAudio := x.upstream == v1.ApiFlavor_API_FLAVOR_OPENAI && slices.Contains(x.route.GetStatus().GetInventory().GetModalities(), "audio")
 	fail := func(f chat.Failure) {
+		failed = true
 		if t.Error == "" {
 			t.Error = f.Message
 		}
 		if out == nil {
 			x.refuse(f)
 			return
+		}
+		if gw != nil {
+			gw.bypass()
 		}
 		out.Write(chat.Event{Kind: chat.Failed, Failure: &f})
 	}
@@ -78,6 +255,10 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 	var allSaid strings.Builder
 	req.NoStreamOptions = x.streamOptionsRefused()
 	for round := 0; ; round++ {
+		if round >= maxToolRounds {
+			fail(chat.Failure{Status: http.StatusBadGateway, Code: chat.CodeUpstream, Message: "tool call loop exceeded maximum rounds"})
+			break
+		}
 		path, body, err := x.runtime.Render(req)
 		if err != nil {
 			fail(chat.FailureOf(err))
@@ -91,11 +272,16 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 			break
 		}
 		if out == nil && resp.StatusCode < http.StatusMultipleChoices {
-			out = x.client.Answer(x.w, req, x.model)
+			var dest http.ResponseWriter = x.w
+			if x.dec != nil {
+				gw = newGuardWriter(ctx, x, req.Stream)
+				dest = gw
+			}
+			out = x.client.Answer(dest, req, x.model)
 		}
 		var said strings.Builder
 		res, err := x.round(resp, req, func(ev chat.Event) error {
-			if ev.Kind == chat.Said {
+			if ev.Kind == chat.Said && ev.Choice == 0 {
 				said.WriteString(ev.Text)
 			}
 			sink.event(ev)
@@ -109,6 +295,15 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 		}
 		allSaid.WriteString(said.String())
 		if err != nil {
+			if gw != nil && gw.blocked() != nil {
+				gerr := gw.blocked()
+				x.resp.Err = gerr
+				if t.Error == "" {
+					t.Error = gerr.Error()
+				}
+				aborted = true
+				break
+			}
 			x.resp.Err = err
 			switch {
 			case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -127,6 +322,11 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 		total.Usage.Cached += res.Usage.Cached
 		total.Usage.DraftOffered, total.Usage.DraftAccepted = total.Usage.DraftOffered+res.Usage.DraftOffered, total.Usage.DraftAccepted+res.Usage.DraftAccepted
 		total.Usage.Rounds = append(total.Usage.Rounds, res.Usage.RoundsOrSelf()...)
+		total.More = nil
+		for _, m := range res.More {
+			mc := *m
+			total.More = append(total.More, &mc)
+		}
 		if len(res.ToolCalls) > 0 {
 			sink.mark()
 		}
@@ -143,8 +343,12 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 			total.Runs = append(total.Runs, run)
 			t.ToolCalls = append(t.ToolCalls, traceRun(run))
 			if err := out.Write(chat.Event{Kind: chat.Ran, Run: run}); err != nil {
-				return
+				aborted = true
+				break
 			}
+		}
+		if aborted {
+			break
 		}
 		var parts []chat.Part
 		if res.Thinking != "" {
@@ -155,30 +359,73 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 		}
 		if len(runs) == 0 || len(held) > 0 {
 			for i, c := range held {
-				if err := out.Write(chat.Event{Kind: chat.Called, Index: i, Tool: &chat.ToolCall{ID: c.ID, Name: c.Name, Args: c.Args}}); err != nil {
-					return
+				if err := out.Write(chat.Event{Kind: chat.Called, Choice: res.Choice, Index: i, Tool: &chat.ToolCall{ID: c.ID, Name: c.Name, Args: c.Args}}); err != nil {
+					aborted = true
+					break
 				}
+			}
+			if !aborted {
+				for _, m := range res.More {
+					for i, c := range m.ToolCalls {
+						if err := out.Write(chat.Event{Kind: chat.Called, Choice: m.Choice, Index: i, Tool: &chat.ToolCall{ID: c.ID, Name: c.Name, Args: c.Args}}); err != nil {
+							aborted = true
+							break
+						}
+					}
+					if aborted {
+						break
+					}
+				}
+			}
+			if aborted {
+				break
 			}
 			total.ToolCalls = held
 			if len(req.Messages) > clientTurns || len(runs) > 0 {
-				x.keepRounds(req, clientTurns, prev, allSaid.String(), parts, runs, held)
+				x.keepRounds(req, clientTurns, prev, allSaid.String(), parts, runs, held, hearsAudio)
 			}
 			if err := out.Write(chat.Event{Kind: chat.Stopped, Res: total}); err != nil {
-				if _, ok := errors.AsType[*chat.ToolArgsError](err); ok {
+				if gw != nil && gw.blocked() != nil {
+					aborted = true
+				} else if _, ok := errors.AsType[*chat.ToolArgsError](err); ok {
 					fail(chat.Failure{Status: http.StatusBadGateway, Code: chat.CodeUpstream, Message: "upstream: " + err.Error()})
 				}
 			}
 			break
 		}
-		req.Messages = append(append(req.Messages, chat.Message{Role: "assistant", Parts: parts, ToolCalls: res.ToolCalls}), toolTurns(runs)...)
+		req.Messages = append(append(req.Messages, chat.Message{Role: "assistant", Parts: parts, ToolCalls: res.ToolCalls}), toolTurns(runs, hearsAudio)...)
 		// A forced first call has been made, the rest of the turn is the model's
 		if req.ToolChoice != "" && req.ToolChoice != "auto" && req.ToolChoice != "none" {
 			req.ToolChoice = "auto"
 		}
 	}
 	sink.result(total)
+	if gw != nil && !gw.hold && !aborted && !failed {
+		if err := gw.endStream(ctx); err != nil {
+			x.resp.Err = err
+			if t.Error == "" {
+				t.Error = err.Error()
+			}
+		}
+	}
 	if out != nil {
 		out.Close()
+	}
+	if gw != nil {
+		if gw.hold {
+			gw.finishWhole(ctx, failed || aborted)
+		} else if gerr := gw.blocked(); gerr != nil {
+			x.resp.Err = gerr
+			if t.Error == "" {
+				t.Error = gerr.Error()
+			}
+			if !gw.committed {
+				x.fail(gerr)
+			} else if event, err := x.client.StreamFailure(chat.StreamAt{Path: x.r.URL.Path, Model: x.model}, x.g.refusal(gerr, x.model, x.route, x.pool.ID)); err == nil {
+				_, _ = x.w.Write(event)
+				x.w.Flush()
+			}
+		}
 	}
 }
 
@@ -204,7 +451,7 @@ func (p *toolPlan) lookup(name string) (*planned, bool) {
 }
 
 // Keeps the answer's tool rounds, the final turn carrying the calls it ran before those handed back
-func (x *exchange) keepRounds(req *chat.Request, clientTurns int, prev *chat.Message, text string, parts []chat.Part, runs []*chat.Run, held []chat.ToolCall) {
+func (x *exchange) keepRounds(req *chat.Request, clientTurns int, prev *chat.Message, text string, parts []chat.Part, runs []*chat.Run, held []chat.ToolCall, hearsAudio bool) {
 	before := append([]chat.Message(nil), req.Messages[clientTurns:]...)
 	final := chat.Message{Role: "assistant", Parts: parts}
 	for _, run := range runs {
@@ -212,7 +459,7 @@ func (x *exchange) keepRounds(req *chat.Request, clientTurns int, prev *chat.Mes
 	}
 	heldFrom := len(final.ToolCalls)
 	final.ToolCalls = append(final.ToolCalls, held...)
-	x.g.rounds.put(roundKey(x.routeName(), prev, text, held), before, final, toolTurns(runs), heldFrom)
+	x.g.rounds.put(roundKey(x.routeName(), prev, text, held), before, final, toolTurns(runs, hearsAudio), heldFrom)
 }
 
 // Adds from's fields to into, later values winning
@@ -245,7 +492,9 @@ func (x *exchange) round(resp *http.Response, req *chat.Request, emit func(chat.
 			case chat.Started, chat.Said:
 				return emit(ev)
 			case chat.Thought:
-				thinking.WriteString(ev.Text)
+				if ev.Choice == 0 {
+					thinking.WriteString(ev.Text)
+				}
 				return emit(ev)
 			case chat.Stopped:
 				final = ev.Res
@@ -272,14 +521,16 @@ func (x *exchange) round(resp *http.Response, req *chat.Request, emit func(chat.
 		}
 		return nil, err
 	}
-	if res.Thinking != "" {
-		if err := emit(chat.Event{Kind: chat.Thought, Text: res.Thinking}); err != nil {
-			return nil, err
+	for _, r := range res.All() {
+		if r.Thinking != "" {
+			if err := emit(chat.Event{Kind: chat.Thought, Text: r.Thinking, Choice: r.Choice}); err != nil {
+				return nil, err
+			}
 		}
-	}
-	if res.Text != "" || len(res.TokenIDs) > 0 {
-		if err := emit(chat.Event{Kind: chat.Said, Text: res.Text, TokenIDs: res.TokenIDs}); err != nil {
-			return nil, err
+		if r.Text != "" || len(r.TokenIDs) > 0 {
+			if err := emit(chat.Event{Kind: chat.Said, Text: r.Text, Choice: r.Choice, TokenIDs: r.TokenIDs}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return res, nil

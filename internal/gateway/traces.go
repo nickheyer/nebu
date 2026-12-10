@@ -491,7 +491,7 @@ func newTap(sink *traceSink, rt chat.Runtime, req *chat.Request) *tap {
 			sink.close()
 			return
 		}
-		raw, err := io.ReadAll(t)
+		raw, err := io.ReadAll(io.LimitReader(t, maxRequestBody))
 		if err == nil {
 			var res *chat.Result
 			if res, err = rt.ParseResult(req, raw); err == nil {

@@ -3,6 +3,7 @@ package onnx
 
 import (
 	"context"
+	"fmt"
 	"path"
 	"strings"
 
@@ -21,6 +22,7 @@ func (Format) Blurb() string {
 
 func (Format) Priority() int               { return 3 }
 func (Format) Requires() []v1.ArtifactRole { return nil }
+func (Format) Opaque() bool                { return true }
 
 const (
 	ext       = ".onnx"
@@ -79,24 +81,67 @@ func (Format) Beside(base string) bool {
 	return false
 }
 
-// Reads the config an export carries. The graphs are not opened: each counts as one tensor of its file size.
+// Reads ONNX graph initializer headers and metadata, falling back to file-size estimates when a file
+// is external weight data or not a full ONNX ModelProto.
 func (Format) Read(ctx context.Context, open formats.Opener, g *formats.Group) (*v1.RawModel, error) {
 	raw := &v1.RawModel{FormatId: g.FormatID, Group: g.Name, Metadata: map[string]string{}}
 	bits := uint64(variants[path.Base(g.Name)])
 	if bits == 0 {
 		bits = 32
 	}
+	external := map[string]bool{}
 	for _, a := range g.Weights {
-		elements := a.GetSizeBytes() * 8 / bits
-		raw.Tensors = append(raw.Tensors, &v1.TensorInfo{Name: path.Base(a.GetPath()), Elements: elements, Bytes: a.GetSizeBytes(), Shape: []uint64{elements}})
+		lower := strings.ToLower(path.Base(a.GetPath()))
+		if strings.HasSuffix(lower, ".onnx.data") || strings.HasSuffix(lower, ".onnx_data") {
+			external[a.GetPath()] = true
+		}
+	}
+	parsedAny := false
+	for _, a := range g.Weights {
+		if external[a.GetPath()] {
+			continue
+		}
+		var parsed bool
+		if open != nil {
+			if blob, err := open(ctx, a); err == nil {
+				meta, tensors, rerr := readONNX(blob, blob.Size())
+				blob.Close()
+				if rerr == nil && len(tensors) > 0 {
+					parsed = true
+					parsedAny = true
+					for k, v := range meta {
+						raw.Metadata[k] = v
+					}
+					raw.Tensors = append(raw.Tensors, tensors...)
+				}
+			}
+		}
+		if !parsed {
+			elements := a.GetSizeBytes() * 8 / bits
+			raw.Tensors = append(raw.Tensors, &v1.TensorInfo{Name: path.Base(a.GetPath()), Elements: elements, Bytes: a.GetSizeBytes(), Shape: []uint64{elements}})
+		}
+	}
+	// Include external weight companions only when their parent .onnx header could not be parsed.
+	if !parsedAny {
+		for _, a := range g.Weights {
+			if !external[a.GetPath()] {
+				continue
+			}
+			elements := a.GetSizeBytes() * 8 / bits
+			raw.Tensors = append(raw.Tensors, &v1.TensorInfo{Name: path.Base(a.GetPath()), Elements: elements, Bytes: a.GetSizeBytes(), Shape: []uint64{elements}})
+		}
 	}
 	for _, files := range g.Files {
 		for _, a := range files {
 			if path.Base(a.GetPath()) != config {
 				continue
 			}
-			if data, err := formats.ReadAll(ctx, open, a, maxConfig); err == nil {
-				_ = text.FlattenJSON(data, strings.TrimSuffix(prefix, "."), raw.Metadata)
+			data, err := formats.ReadAll(ctx, open, a, maxConfig)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", a.GetPath(), err)
+			}
+			if err := text.FlattenJSON(data, strings.TrimSuffix(prefix, "."), raw.Metadata); err != nil {
+				return nil, fmt.Errorf("%s: %w", a.GetPath(), err)
 			}
 		}
 	}

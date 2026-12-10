@@ -21,7 +21,7 @@ func fixture(t *testing.T, path string) string {
 }
 
 // The renderer's corpus of real model templates
-const corpus = "../../internal/gateway/jinja/testdata/templates/"
+const corpus = "../jinja/testdata/templates/"
 
 // A template taking xhigh, medium and low, xhigh by default, and raising on any other level
 const effortTemplate = "testdata/effort_xhigh_medium_low.jinja"

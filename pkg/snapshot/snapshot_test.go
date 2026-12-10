@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/nickheyer/nebu/pkg/proc"
 )
 
 // A fake criu recording its arguments, dump writing an image, restore starting a sleeping child on the inherited fd whose pid it writes
@@ -217,7 +219,11 @@ func TestDumpParksCUDAStateAroundTheDump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the restored tree whose CUDA state failed to be killed", func() bool { return syscall.Kill(left, 0) != nil })
+	wctx, wcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer wcancel()
+	if err := proc.WaitExit(wctx, left); err != nil {
+		t.Fatalf("the restored tree whose CUDA state failed was not killed: %v", err)
+	}
 }
 
 // A failing criu dump removes the half written image and reports the tool's output

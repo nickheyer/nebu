@@ -2,8 +2,10 @@ import { audioFormat, type ModelEntry } from '#lib/api/gateway.js';
 import { SpeechStream } from '#lib/api/speech.js';
 import { reason, rpc } from '#lib/api/transport.js';
 import { decode, PcmPlayer, setVolume, volume, wavOf } from '#lib/audio/pcm.js';
+import { live } from '#lib/live/events.svelte.js';
 import { speaksIn } from '#lib/pages/voices/voices.js';
 import type { ChatTurn } from '#lib/proto/nebu/v1/chat_pb.js';
+import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
 import type { SpeechRoute, TranscriptionRoute, Voice as KeptVoice } from '#lib/proto/nebu/v1/voice_pb.js';
 import { toast } from '#lib/shell/notify.svelte.js';
 
@@ -188,6 +190,9 @@ class Voice {
 	playing = $state('');
 	#run = 0;
 	#loading: Promise<void> | undefined;
+	#activated = false;
+	#retryAt = 0;
+	#retryDelay = 1000;
 	// The stream and player of the reading under way
 	#stream: SpeechStream | undefined;
 	#player: PcmPlayer | undefined;
@@ -209,6 +214,18 @@ class Voice {
 			$effect(() => write('auto', this.auto));
 			$effect(() => setVolume(this.volume));
 			$effect(() => write('listen', this.listen));
+			$effect(() => {
+				if (live.snapshotVersion > 0 && this.#activated) void this.load(true);
+			});
+			$effect(() => {
+				if (live.voicesVersion > 0 && this.#activated) void this.load(true);
+			});
+		});
+		let routeTimer: ReturnType<typeof setTimeout> | undefined;
+		live.on(EventKind.ROUTE, () => {
+			if (!this.#activated) return;
+			clearTimeout(routeTimer);
+			routeTimer = setTimeout(() => void this.load(true), 300);
 		});
 		if (typeof speechSynthesis !== 'undefined') {
 			const load = () => (this.voices = speechSynthesis.getVoices());
@@ -260,7 +277,9 @@ class Voice {
 	}
 
 	// Lists what speaks, what transcribes and the voices kept, quietly: the page works without them
-	load(): Promise<void> {
+	load(force = false): Promise<void> {
+		this.#activated = true;
+		if (!force && Date.now() < this.#retryAt) return Promise.resolve();
 		this.#loading ??= (async () => {
 			try {
 				const [routes, voices] = await Promise.all([rpc.voices.listSpeechRoutes({}), rpc.voices.listVoices({})]);
@@ -269,7 +288,11 @@ class Voice {
 				this.defaults = { speech: routes.defaultSpeech, transcription: routes.defaultTranscription, voice: routes.defaultVoice };
 				this.kept = voices.voices;
 				this.loaded = true;
+				this.#retryAt = 0;
+				this.#retryDelay = 1000;
 			} catch {
+				this.#retryAt = Date.now() + this.#retryDelay;
+				this.#retryDelay = Math.min(this.#retryDelay * 2, 30_000);
 				return;
 			} finally {
 				this.#loading = undefined;
@@ -336,6 +359,7 @@ class Voice {
 			return;
 		}
 		if (!this.loaded) {
+			if (Date.now() < this.#retryAt) return;
 			// Asked before the routes were listed, the answer is taken up from its start the next time it grows
 			void this.load().then(() => {
 				if (turn && this.loaded) this.follow(text, turn);

@@ -210,6 +210,14 @@ async function tell(task: Task): Promise<void> {
 	}
 }
 
+function serverForCall(name: string, serverRef: string | undefined): ToolServerStatus | undefined {
+	if (serverRef) {
+		const byRef = servers.find((s) => (s.ref || s.server?.name) === serverRef);
+		if (byRef) return byRef;
+	}
+	return servers.find((s) => s.tools.some((t) => t.name === name));
+}
+
 // Reads the thread the tab kept, the calls of its last answer nothing answered waiting for the person again
 function restore(): void {
 	try {
@@ -223,7 +231,9 @@ function restore(): void {
 		const last = session.turns.findLastIndex((t) => t.role === 'assistant');
 		if (last < 0 || session.turns.slice(last).some((t) => t.role === 'user')) return;
 		const answered = new Set(session.turns.filter((t) => t.role === 'tool').map((t) => t.toolCallId));
-		session.pending = (session.turns[last]?.toolCalls ?? []).filter((c) => !answered.has(c.id)).map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }));
+		session.pending = (session.turns[last]?.toolCalls ?? [])
+			.filter((c) => !answered.has(c.id))
+			.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments, serverRef: c.server || undefined, server: serverForCall(c.name, c.server) }));
 	} catch {
 		return;
 	}
@@ -255,9 +265,25 @@ $effect.root(() => {
 		untrack(clear);
 		owner = subject;
 	});
+	// Hydrates restored pending calls with their resolved tool server (including mesh nodeId) once servers load
+	$effect(() => {
+		void servers;
+		if (!session.pending.some((c) => !c.server)) return;
+		untrack(() => {
+			let changed = false;
+			const next = session.pending.map((c) => {
+				if (c.server) return c;
+				const resolved = serverForCall(c.name, c.serverRef);
+				if (!resolved) return c;
+				changed = true;
+				return { ...c, server: resolved };
+			});
+			if (changed) session.pending = next;
+		});
+	});
 	// The tools and the routes are listed again when the event stream comes back, as after the daemon restarts
 	$effect(() => {
-		if (live.ready && untrack(() => loaded)) untrack(() => (loading = load()));
+		if (live.snapshotVersion > 0 && untrack(() => loaded)) untrack(() => (loading = load()));
 	});
 	// One followed task that has ended is told once the session is idle
 	$effect(() => {

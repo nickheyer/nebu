@@ -133,10 +133,11 @@
 	const inMesh = $derived(live.inMesh);
 	// Every kind the model is: speech, transcription, both, or any other one
 	const kinds = $derived<ModelKind[]>((model?.descriptor?.kinds.length ? model.descriptor.kinds : [model?.descriptor?.kind ?? ModelKind.UNSPECIFIED]).filter((k) => k !== ModelKind.UNSPECIFIED));
-	// Whether a runtime serves a kind the model is, or lists itself for the model. A model of no known kind is any runtime's
+	// Whether a runtime reads the model's format and serves a kind the model is, or lists itself for the model. A model of no known kind is any format-compatible runtime's
 	function offered(r: RuntimeStatus): boolean {
 		const rt = r.runtime;
 		if (!rt || !model) return true;
+		if (model.formatId && !rt.formats.includes(model.formatId)) return false;
 		return kinds.length === 0 || (model.runtimes & rt.bit) !== 0 || rt.kinds.some((k) => kinds.includes(k));
 	}
 	// Whether a runtime lists itself for the model, by its format and kind
@@ -616,7 +617,17 @@
 			</div>
 		{/if}
 		{#if model && runtimes !== undefined && usable.length === 0}
-			<Empty icon={EngineIcon} text="No runtime installed" action="Install a runtime" href="/runtimes" />
+			<Empty
+				icon={EngineIcon}
+				text="No runtime installed"
+				hint={compatible.length
+					? `Install ${compatible.map((r) => r.runtime?.name || r.runtime?.id).join(' or ')} to run ${model.formatId || 'this'} models.`
+					: model.formatId
+						? `No runtime on this host reads ${model.formatId} models.`
+						: undefined}
+				action="Install a runtime"
+				href="/runtimes"
+			/>
 		{:else if model && runtime}
 			<FieldRow>
 				{#if !swap && !planOnly}

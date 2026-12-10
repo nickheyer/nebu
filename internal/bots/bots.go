@@ -311,6 +311,10 @@ func (m *Manager) Delete(ctx context.Context, ref string) (*v1.Bot, error) {
 	if _, err := m.DB.DeleteBot(ctx, e.bot.GetId()); err != nil {
 		return nil, err
 	}
+	if e.flush != nil {
+		e.flush.Stop()
+		e.flush = nil
+	}
 	delete(m.bots, e.bot.GetId())
 	e.bot.State = v1.BotState_BOT_STATE_STOPPED
 	m.Events.Publish(v1.EventKind_EVENT_KIND_BOT, v1.EventAction_EVENT_ACTION_DELETED, e.bot.GetId(), e.bot)

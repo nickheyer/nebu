@@ -30,6 +30,7 @@ import (
 
 const (
 	// Native stable-diffusion.cpp paths
+	sdcppPrefix       = "/sdcpp/"
 	sdcppCapabilities = "/sdcpp/v1/capabilities"
 	sdcppImageJob     = "/sdcpp/v1/img_gen"
 	sdcppVideoJob     = "/sdcpp/v1/vid_gen"
@@ -233,17 +234,47 @@ func parseMedia(f *form, body []byte) (*mediaRequest, error) {
 		req.Model, req.Prompt, req.NegativePrompt, req.Size, req.OutputFormat, req.ResponseFormat = f.value("model"), f.value("prompt"), f.value("negative_prompt"), f.value("size"), f.value("output_format"), f.value("response_format")
 		req.N, _ = strconv.Atoi(f.value("n"))
 		req.Steps, _ = strconv.Atoi(f.value("steps"))
+		req.Width, _ = strconv.Atoi(f.value("width"))
+		req.Height, _ = strconv.Atoi(f.value("height"))
+		req.Frames, _ = strconv.Atoi(f.value("frames"))
+		req.VideoFrames, _ = strconv.Atoi(f.value("video_frames"))
+		req.FPS, _ = strconv.Atoi(f.value("fps"))
+		if rawSec := strings.TrimSpace(f.value("seconds")); rawSec != "" {
+			if err := req.Seconds.UnmarshalJSON([]byte(rawSec)); err != nil {
+				return nil, bad("%v", err)
+			}
+		}
 		req.Sampler, req.Scheduler = f.value("sampler"), f.value("scheduler")
-		for name, into := range map[string]**float64{"cfg_scale": &req.CfgScale, "guidance": &req.Guidance, "strength": &req.Strength} {
+		req.CacheMode, req.CacheOption = f.value("cache_mode"), f.value("cache_option")
+		for name, into := range map[string]**float64{
+			"cfg_scale": &req.CfgScale, "img_cfg_scale": &req.ImgCfgScale,
+			"guidance": &req.Guidance, "flow_shift": &req.FlowShift,
+			"eta": &req.Eta, "strength": &req.Strength,
+			"control_strength": &req.ControlStrength, "moe_boundary": &req.MoeBoundary,
+			"vace_strength": &req.VaceStrength,
+		} {
 			if v, err := strconv.ParseFloat(f.value(name), 64); err == nil {
 				*into = &v
 			}
+		}
+		for name, into := range map[string]**bool{"vae_tiling": &req.VaeTiling, "temporal_tiling": &req.TemporalTiling} {
+			if v, err := strconv.ParseBool(f.value(name)); err == nil {
+				*into = &v
+			}
+		}
+		if n, err := strconv.Atoi(f.value("clip_skip")); err == nil {
+			req.ClipSkip = &n
 		}
 		if v, err := strconv.ParseInt(f.value("seed"), 10, 64); err == nil {
 			req.Seed = &v
 		}
 		if n, err := strconv.Atoi(f.value("output_compression")); err == nil {
 			req.OutputCompression = &n
+		}
+		if ends := f.files["end_image"]; len(ends) > 0 {
+			req.EndImage = base64.StdEncoding.EncodeToString(ends[0])
+		} else if end := f.value("end_image"); end != "" {
+			req.EndImage = end
 		}
 		for i, img := range f.files["image"] {
 			enc := base64.StdEncoding.EncodeToString(img)
@@ -584,7 +615,7 @@ func (x *exchange) submit(ctx context.Context, path string, job map[string]any) 
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
-		return nil, chat.Refusal(chat.RuntimeOf(v1.ApiFlavor_API_FLAVOR_SDCPP), resp.StatusCode, resp.Header, raw)
+		return nil, chat.Refusal(sdcppErrors{}, resp.StatusCode, resp.Header, raw)
 	}
 	var accepted sdJob
 	if err := json.Unmarshal(raw, &accepted); err != nil || accepted.ID == "" {
@@ -670,7 +701,7 @@ func (g *Gateway) cancelJob(ep datalayer.Endpoint, id string) error {
 	case http.StatusNotFound, http.StatusGone:
 		return nil
 	default:
-		message := chat.RuntimeOf(v1.ApiFlavor_API_FLAVOR_SDCPP).ErrorMessage(raw)
+		message := sdcppErrorMessage(raw)
 		return fmt.Errorf("the runtime refused to cancel job %s (%d): %s", id, status, firstOf(message, strings.TrimSpace(string(raw))))
 	}
 	last := "generating"
@@ -701,9 +732,42 @@ func (g *Gateway) cancelJob(ep datalayer.Endpoint, id string) error {
 	}
 }
 
+// Reads an error message from a stable-diffusion.cpp answer, checking both OpenAI and flat error shapes
+func sdcppErrorMessage(body []byte) string {
+	if m := chat.RuntimeOf(v1.ApiFlavor_API_FLAVOR_OPENAI).ErrorMessage(body); m != "" {
+		return m
+	}
+	return chat.RuntimeOf(v1.ApiFlavor_API_FLAVOR_OLLAMA).ErrorMessage(body)
+}
+
+type sdcppErrors struct{ chat.Runtime }
+
+func (sdcppErrors) ErrorMessage(body []byte) string { return sdcppErrorMessage(body) }
+
+// Whether a non-sdcpp pool can accept OpenAI image or video requests directly over passthrough
+func (x *exchange) passesMedia() bool {
+	inv := x.route.GetStatus().GetInventory()
+	if inv.GetMedia() != nil {
+		return true
+	}
+	mods := inv.GetModalities()
+	want := "image"
+	if x.kind == chat.Video {
+		want = "video"
+	}
+	if x.pool.Runtime == "" || x.pool.Runtime == "relay" {
+		return len(mods) == 0 || slices.Contains(mods, want)
+	}
+	return slices.Contains(mods, want) && !slices.Contains(mods, "text")
+}
+
 // Generates images or starts a video on the decision's endpoint, the job holding the endpoint until it ends
 func (x *exchange) media(ctx context.Context) {
 	if x.upstream != v1.ApiFlavor_API_FLAVOR_SDCPP {
+		if x.passesMedia() {
+			x.passthrough(ctx, nil)
+			return
+		}
 		x.refuse(chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: "model " + x.model + " is a language model and generates no images or video"})
 		return
 	}
@@ -713,13 +777,13 @@ func (x *exchange) media(ctx context.Context) {
 		return
 	}
 	instance := x.dec.Endpoints[0].Labels()[datalayer.LabelInstance]
-	modes := x.g.instances.Modes(instance)
+	modes := x.g.routeModes(x.route, instance)
 	if x.kind == chat.Video {
 		if !slices.Contains(modes, modeVideo) {
 			x.refuse(chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: "model " + x.model + " generates images, not video: send it to " + chat.OpenAIImages})
 			return
 		}
-		takes := x.g.instances.Inputs(instance, modeVideo)
+		takes := x.g.routeInputs(x.route, instance, modeVideo)
 		if err := req.place(req.references, takes, true, x.model); err != nil {
 			x.fail(err)
 			return
@@ -735,7 +799,7 @@ func (x *exchange) media(ctx context.Context) {
 		x.refuse(chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: "model " + x.model + " generates video, not images: send it to " + chat.OpenAIVideos})
 		return
 	}
-	if err := req.place(req.references, x.g.instances.Inputs(instance, modeImage), false, x.model); err != nil {
+	if err := req.place(req.references, x.g.routeInputs(x.route, instance, modeImage), false, x.model); err != nil {
 		x.fail(err)
 		return
 	}
@@ -906,6 +970,7 @@ func (s *videoStore) add(v *video) {
 func (s *videoStore) get(id string, viewer Viewer) (*video, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pruneLocked()
 	v, ok := s.byID[id]
 	if !ok || !viewer.sees(v.owner) {
 		return nil, false
@@ -992,17 +1057,18 @@ func (x *exchange) startVideo(ctx context.Context, req *mediaRequest) {
 
 // The frame rate the endpoint taking the request plays at when the request names none
 func (x *exchange) frameRate() int {
-	return x.g.frameRate(x.dec.Endpoints[0].Labels()[datalayer.LabelInstance])
+	return x.g.frameRateFor(x.route, x.dec.Endpoints[0].Labels()[datalayer.LabelInstance])
 }
 
-// The frame rate an instance plays at when a request names none: the one its server lists, which its launch or its
-// model's recipe set, else the one its launch set, else sd-server's own
-func (g *Gateway) frameRate(instance string) int {
-	if rate := g.instances.MediaDefaults(instance, modeVideo)["fps"]; rate > 0 {
+// The frame rate a route or instance plays at when a request names none: the one its server lists, else its launch param, else sd-server's own
+func (g *Gateway) frameRateFor(rt *v1.Route, instance string) int {
+	if rate := g.routeMediaDefaults(rt, instance, modeVideo)["fps"]; rate > 0 {
 		return rate
 	}
-	if rate, err := strconv.Atoi(g.instances.Param(instance, paramFPS)); err == nil && rate > 0 {
-		return rate
+	if instance != "" {
+		if rate, err := strconv.Atoi(g.instances.Param(instance, paramFPS)); err == nil && rate > 0 {
+			return rate
+		}
 	}
 	return sdcppFPS
 }
@@ -1162,34 +1228,4 @@ func (g *Gateway) VideoContent(ctx context.Context, header http.Header, id strin
 		return nil, fmt.Errorf("video %s has no bytes", id)
 	}
 	return answer.body.Bytes(), nil
-}
-
-// Reads img_gen and vid_gen support from a stable-diffusion.cpp server
-func Capabilities(ctx context.Context, client *http.Client, endpoint string) ([]string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(endpoint, "/")+sdcppCapabilities, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("capabilities answered %d", resp.StatusCode)
-	}
-	var caps struct {
-		SupportedModes []string `json:"supported_modes"`
-	}
-	if err := json.Unmarshal(raw, &caps); err != nil {
-		return nil, fmt.Errorf("capabilities: %w", err)
-	}
-	if len(caps.SupportedModes) == 0 {
-		return nil, errors.New("capabilities list no generation mode")
-	}
-	return caps.SupportedModes, nil
 }

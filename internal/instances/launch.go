@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -586,7 +587,7 @@ func (m *Manager) reinventory(in *instance, p *prepared) error {
 
 // Plans the run again at the values the runtime chose, so the record holds the context it runs
 func (m *Manager) replan(ctx context.Context, logf func(string, ...any), in *instance, p *prepared, picked map[string]string) {
-	if p.plan == nil || p.rt.Policy() == nil {
+	if p.plan == nil || p.rt.Remote() || p.rt.Policy() == nil {
 		return
 	}
 	plan, warning, err := m.Inspector.PlanOn(ctx, p.rt, p.install.GetId(), p.descriptor, p.planned, runtimes.Merge(p.layered, picked), true, p.res.placement(), p.stored.GetRepo(), p.stored, p.companions)
@@ -603,61 +604,84 @@ func (m *Manager) replan(ctx context.Context, logf func(string, ...any), in *ins
 // Whether a runtime loads nothing of the model onto this host, as the relay of a provider's model
 func (m *Manager) remote(runtimeID string) bool {
 	rt, err := m.Runtimes.Get(runtimeID)
-	return err == nil && rt.Policy() == nil
+	return err == nil && rt.Remote()
 }
 
 // Whether a launch answers no chat, so that no template renders a prompt for it whatever its repository carries
-// beside the weights: a speech checkpoint built on a language model ships that model's template
+// beside the weights (e.g. diffusion servers or audio-only speech/transcription models built on an LLM backbone).
 func chatless(rt runtimes.Runtime, rec *v1.Instance) bool {
-	a, ok := rt.(runtimes.AudioServer)
-	if !ok {
-		return false
+	if rt.Kind() == v1.ModelKind_MODEL_KIND_DIFFUSION {
+		return true
 	}
-	_, chats := a.Audio(rec.GetParams(), rec.GetInventory())
-	return !chats
+	if ac := rec.GetInventory().GetAudio(); ac != nil {
+		return !ac.GetChats()
+	}
+	if a, ok := rt.(runtimes.AudioServer); ok {
+		_, chats := a.Audio(rec.GetParams(), rec.GetInventory())
+		return !chats
+	}
+	return false
 }
 
-// Reads the chat template the launch runs, or for a diffusion runtime the generation modes it serves
+// Probes dynamic capabilities (media modes/defaults, speech/transcription traits, live voice/schema listings)
+// into the instance's persisted RuntimeInventory and reads its chat template when applicable.
 func (m *Manager) readTemplate(ctx context.Context, logf func(string, ...any), in *instance) (*v1.ChatTemplate, error) {
 	rec := in.snapshot()
-	if m.Runtimes.API(rec.GetRuntimeId()) == v1.ApiFlavor_API_FLAVOR_SDCPP {
-		return nil, m.readModes(ctx, logf, in)
+	var inv *v1.RuntimeInventory
+	if rec.GetInventory() != nil {
+		inv = proto.Clone(rec.GetInventory()).(*v1.RuntimeInventory)
+	} else {
+		inv = &v1.RuntimeInventory{}
 	}
-	// A provider renders the prompts of its own model, so the relay of one has no template to read
-	if m.remote(rec.GetRuntimeId()) {
-		return nil, nil
+	var install *v1.Install
+	if m.Installs != nil && rec.GetInstallId() != "" {
+		install, _ = m.Installs.Get(ctx, rec.GetInstallId())
 	}
-	if chatless(in.rt, rec) {
-		return nil, nil
+	queries := runtimes.PopulateAudioInventory(in.rt, rec.GetParams(), m.servedDescriptor(in), install, inv)
+	if prober, ok := in.rt.(runtimes.CapabilityProber); ok {
+		if err := m.probeCapabilities(ctx, logf, rec, prober, inv); err != nil {
+			return nil, err
+		}
 	}
-	tpl := chattemplate.Describe(m.launchTemplate(rec))
-	switch {
-	case tpl.GetError() != "":
-		logf("chat template: %s. Tool definitions pass through as the client sends them", tpl.GetError())
-	case tpl.GetTools() == v1.ToolSupport_TOOL_SUPPORT_NATIVE:
-		logf("chat template %s renders tools", tpl.GetSource())
-	default:
-		logf("chat template %s renders no tools. The gateway writes them into the prompt and parses the calls", tpl.GetSource())
+	if len(queries) > 0 && rec.GetEndpoint() != "" {
+		runtimes.ProbeSpeechQueries(ctx, rec.GetEndpoint(), queries, inv)
 	}
+	var tpl *v1.ChatTemplate
+	// A provider renders the prompts of its own model; chatless runtimes (diffusion, audio-only) use no chat template.
+	if !in.rt.Remote() && !chatless(in.rt, &v1.Instance{Params: rec.GetParams(), Inventory: inv}) {
+		tpl = chattemplate.Describe(m.launchTemplate(rec))
+		switch {
+		case tpl.GetError() != "":
+			logf("chat template: %s. Tool definitions pass through as the client sends them", tpl.GetError())
+		case tpl.GetTools() == v1.ToolSupport_TOOL_SUPPORT_NATIVE:
+			logf("chat template %s renders tools", tpl.GetSource())
+		default:
+			logf("chat template %s renders no tools. The gateway writes them into the prompt and parses the calls", tpl.GetSource())
+		}
+		if tpl.GetReadsEffort() {
+			inv.Reasoning = &v1.ReasoningCapabilities{ReadsEffort: true, Efforts: slices.Clone(tpl.GetEfforts())}
+		}
+	}
+	in.update(func(r *v1.Instance) {
+		r.Inventory = inv
+	})
 	return tpl, nil
 }
 
-// Reads the generation modes a diffusion server lists, waiting for the listing up to its timeout
-func (m *Manager) readModes(ctx context.Context, logf func(string, ...any), in *instance) error {
-	rec := in.snapshot()
-	ctx, cancel := context.WithTimeout(ctx, modesTimeout)
+// Polls a runtime's CapabilityProber until it succeeds or modesTimeout elapses.
+func (m *Manager) probeCapabilities(ctx context.Context, logf func(string, ...any), rec *v1.Instance, prober runtimes.CapabilityProber, inv *v1.RuntimeInventory) error {
+	pctx, cancel := context.WithTimeout(ctx, modesTimeout)
 	defer cancel()
 	for {
-		modes, inputs, defaults, err := diffusionModes(ctx, rec.GetEndpoint())
+		err := prober.ProbeCapabilities(pctx, rec.GetEndpoint(), inv)
 		if err == nil {
-			in.mu.Lock()
-			in.modes, in.inputs, in.defaults = modes, inputs, defaults
-			in.mu.Unlock()
-			logf("generates %s", strings.Join(modes, ", "))
+			if modes := runtimes.MediaModesOf(inv); len(modes) > 0 {
+				logf("generates %s", strings.Join(modes, ", "))
+			}
 			return nil
 		}
 		select {
-		case <-ctx.Done():
+		case <-pctx.Done():
 			return fmt.Errorf("capabilities of %s: %w", rec.GetName(), err)
 		case <-time.After(modesPoll):
 		}
@@ -902,7 +926,12 @@ func (m *Manager) adopt(ctx context.Context, in *instance) {
 	if rec.GetState() == v1.InstanceState_INSTANCE_STATE_READY && everyRankHealthy(rec, in.rt.Health().Path) {
 		handle.Sync()
 		measurements := in.rt.Measure(handle.Log().Tail(0))
-		if err := m.publish(ctx, in); err != nil {
+		tpl, tplErr := m.readTemplate(ctx, func(format string, args ...any) {
+			m.Log.Debug(fmt.Sprintf(format, args...), "name", rec.GetName())
+		}, in)
+		if tplErr != nil {
+			m.Log.Warn("adopted instance capabilities not read, verifying it again", "name", rec.GetName(), "err", tplErr)
+		} else if err := m.publish(ctx, in); err != nil {
 			m.Log.Warn("adopted instance not published, verifying it again", "name", rec.GetName(), "err", err)
 		} else {
 			now := time.Now()
@@ -912,6 +941,9 @@ func (m *Manager) adopt(ctx context.Context, in *instance) {
 			gen := rec.GetGeneration()
 			in.update(func(r *v1.Instance) {
 				r.Measurements = mergeMeasurements(r.Measurements, measurements)
+				if tpl != nil {
+					r.Template = tpl
+				}
 				r.Healthy, r.LastHealthAt, r.ObservedGeneration = true, timestamppb.New(now), gen
 				for _, rr := range r.GetRanks() {
 					rr.Healthy = true

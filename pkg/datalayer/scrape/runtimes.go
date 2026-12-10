@@ -4,13 +4,11 @@ import "github.com/nickheyer/nebu/pkg/datalayer"
 
 // Runtime names the capabilities table is keyed by
 const (
-	RuntimeVLLM         = "vllm"
-	RuntimeSGLang       = "sglang"
-	RuntimeTritonTRTLLM = "triton-trtllm"
-	RuntimeTRTLLMServe  = "trtllm-serve"
-	RuntimeLlamaCpp     = "llamacpp"
-	RuntimeNeMo         = "nemo"
-	RuntimeVLLMOmni     = "vllm-omni"
+	RuntimeVLLM     = "vllm"
+	RuntimeSGLang   = "sglang"
+	RuntimeLlamaCpp = "llamacpp"
+	RuntimeNeMo     = "nemo"
+	RuntimeVLLMOmni = "vllm-omni"
 )
 
 // The metric names and paths each supported runtime serves
@@ -46,32 +44,6 @@ var runtimes = map[string]datalayer.MetricCapabilities{
 		WorkCounter:          "sglang:num_requests_total",
 		Path:                 "/metrics",
 		HealthPath:           "/health",
-	},
-	RuntimeTritonTRTLLM: {
-		QueuedRequests:          "nv_trt_llm_request_metrics",
-		QueuedRequestsMatch:     map[string]string{"request_type": "waiting"},
-		RunningRequests:         "nv_trt_llm_request_metrics",
-		RunningRequestsMatch:    map[string]string{"request_type": "scheduled"},
-		KVCacheUtilization:      "nv_trt_llm_kv_cache_block_metrics",
-		KVCacheUtilizationMatch: map[string]string{"kv_cache_block_type": "fraction"},
-		BlockSize:               "nv_trt_llm_kv_cache_block_metrics",
-		BlockSizeMatch:          map[string]string{"kv_cache_block_type": "tokens_per"},
-		NumBlocks:               "nv_trt_llm_kv_cache_block_metrics",
-		NumBlocksMatch:          map[string]string{"kv_cache_block_type": "max"},
-		WorkCounter:             "nv_inference_count",
-		Path:                    "/metrics",
-		MetricsPort:             8002,
-		HealthPath:              "/v2/health/ready",
-	},
-	RuntimeTRTLLMServe: {
-		QueuedRequests:     "trtllm_num_requests_waiting",
-		RunningRequests:    "trtllm_num_requests_running",
-		KVCacheUtilization: "trtllm_kv_cache_utilization",
-		BlockSize:          "trtllm_kv_cache_tokens_per_block",
-		NumBlocks:          "trtllm_kv_cache_max_blocks",
-		WorkCounter:        "trtllm_request_success_total",
-		Path:               "/prometheus/metrics",
-		HealthPath:         "/health",
 	},
 	RuntimeLlamaCpp: {
 		QueuedRequests:  "llamacpp:requests_deferred",

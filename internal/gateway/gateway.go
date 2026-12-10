@@ -13,7 +13,7 @@ import (
 
 	"github.com/nickheyer/nebu/internal/auth"
 	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/gateway/jinja"
+	"github.com/nickheyer/nebu/pkg/jinja"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/internal/tools"
 	"github.com/nickheyer/nebu/internal/voices"

@@ -1,15 +1,29 @@
 package runtimes
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"golang.org/x/text/language"
 	"golang.org/x/text/language/display"
+	"google.golang.org/protobuf/proto"
+)
+
+// Named speech wire dialects serialized in SpeechCapabilities.wire so capabilities survive persistence and mesh export.
+const (
+	WireDefault     = ""
+	WireLiftAll     = "lift_all"
+	WireLlamaCpp    = "llamacpp"
+	WireAudioCpp    = "audiocpp"
+	WireAudioCppRef = "audiocpp_ref"
 )
 
 // Route capabilities beside chat.
@@ -56,6 +70,8 @@ type SpeechTraits struct {
 	Queries []SpeechQuery
 	// Settings the endpoint reads as members of the request instead of in extra_params.
 	Members []string
+	// Named wire dialect for serialization across persistence and mesh export.
+	WireName string
 	// Rewrites a request body into the endpoint's own members, nil for one that reads the gateway's.
 	Wire func(t *SpeechTraits, fields map[string]json.RawMessage) map[string]json.RawMessage
 }
@@ -92,8 +108,230 @@ func (t *SpeechTraits) Body(fields map[string]json.RawMessage) map[string]json.R
 	}
 	if t.Wire != nil {
 		fields = t.Wire(t, fields)
+	} else if fn := wireFunc(t.WireName); fn != nil {
+		fields = fn(t, fields)
 	}
 	return fields
+}
+
+func wireFunc(name string) func(*SpeechTraits, map[string]json.RawMessage) map[string]json.RawMessage {
+	switch name {
+	case WireLiftAll:
+		return func(_ *SpeechTraits, fields map[string]json.RawMessage) map[string]json.RawMessage {
+			return liftAll(fields)
+		}
+	case WireLlamaCpp:
+		return llamaWire
+	case WireAudioCpp:
+		return audioWire(false)
+	case WireAudioCppRef:
+		return audioWire(true)
+	}
+	return nil
+}
+
+// ToProto converts SpeechTraits into its persisted protobuf form.
+func (t *SpeechTraits) ToProto() *v1.SpeechCapabilities {
+	if t == nil {
+		return nil
+	}
+	params := make([]*v1.Param, 0, len(t.Params))
+	for _, p := range t.Params {
+		params = append(params, proto.Clone(p).(*v1.Param))
+	}
+	voices := make([]*v1.ModelVoice, 0, len(t.Voices))
+	for _, v := range t.Voices {
+		voices = append(voices, proto.Clone(v).(*v1.ModelVoice))
+	}
+	return &v1.SpeechCapabilities{
+		Reference:    t.Reference,
+		Transcript:   t.Transcript,
+		Instructions: t.Instructions,
+		Language:     t.Language,
+		Streams:      t.Streams,
+		Seeds:        t.Seeds,
+		Extras:       t.Extras,
+		AnyVoice:     t.AnyVoice,
+		SampleRate:   uint32(max(t.Rate, 0)),
+		Formats:      slices.Clone(t.Formats),
+		Languages:    slices.Clone(t.Languages),
+		Params:       params,
+		Voices:       voices,
+		Members:      slices.Clone(t.Members),
+		Wire:         t.WireName,
+	}
+}
+
+// SpeechTraitsFromProto reconstructs runtime SpeechTraits from persisted SpeechCapabilities.
+func SpeechTraitsFromProto(c *v1.SpeechCapabilities) *SpeechTraits {
+	if c == nil {
+		return nil
+	}
+	params := make([]*v1.Param, 0, len(c.GetParams()))
+	for _, p := range c.GetParams() {
+		params = append(params, proto.Clone(p).(*v1.Param))
+	}
+	voices := make([]*v1.ModelVoice, 0, len(c.GetVoices()))
+	for _, v := range c.GetVoices() {
+		voices = append(voices, proto.Clone(v).(*v1.ModelVoice))
+	}
+	return &SpeechTraits{
+		Reference:    c.GetReference(),
+		Transcript:   c.GetTranscript(),
+		Instructions: c.GetInstructions(),
+		Language:     c.GetLanguage(),
+		Streams:      c.GetStreams(),
+		Seeds:        c.GetSeeds(),
+		Extras:       c.GetExtras(),
+		AnyVoice:     c.GetAnyVoice(),
+		Formats:      slices.Clone(c.GetFormats()),
+		Rate:         int(c.GetSampleRate()),
+		Params:       params,
+		Voices:       voices,
+		Languages:    slices.Clone(c.GetLanguages()),
+		Members:      slices.Clone(c.GetMembers()),
+		WireName:     c.GetWire(),
+		Wire:         wireFunc(c.GetWire()),
+	}
+}
+
+// ToProto converts TranscriptionTraits into its persisted protobuf form.
+func (t *TranscriptionTraits) ToProto() *v1.TranscriptionCapabilities {
+	if t == nil {
+		return nil
+	}
+	return &v1.TranscriptionCapabilities{
+		Languages:  slices.Clone(t.Languages),
+		Translates: t.Translates,
+		Streams:    t.Streams,
+		Timestamps: t.Timestamps,
+		WavOnly:    t.WAV,
+		Formats:    slices.Clone(t.Formats),
+	}
+}
+
+// TranscriptionTraitsFromProto reconstructs TranscriptionTraits from persisted TranscriptionCapabilities.
+func TranscriptionTraitsFromProto(c *v1.TranscriptionCapabilities) *TranscriptionTraits {
+	if c == nil {
+		return nil
+	}
+	return &TranscriptionTraits{
+		Languages:  slices.Clone(c.GetLanguages()),
+		Translates: c.GetTranslates(),
+		Streams:    c.GetStreams(),
+		Timestamps: c.GetTimestamps(),
+		WAV:        c.GetWavOnly(),
+		Formats:    slices.Clone(c.GetFormats()),
+	}
+}
+
+// PopulateAudioInventory captures audio, speech, and transcription traits once onto inv.Audio
+// so query-time callers read persisted capabilities without re-reading disk files or manifests.
+// Returns any live SpeechQuery probes the runtime wants executed against the ready endpoint.
+func PopulateAudioInventory(rt Runtime, params map[string]string, d *v1.Descriptor, install *v1.Install, inv *v1.RuntimeInventory) []SpeechQuery {
+	if rt == nil || inv == nil {
+		return nil
+	}
+	var ac *v1.AudioCapabilities
+	var queries []SpeechQuery
+	if a, ok := rt.(AudioServer); ok {
+		caps, chats := a.Audio(params, inv)
+		ac = &v1.AudioCapabilities{Capabilities: slices.Clone(caps), Chats: chats}
+	}
+	if s, ok := rt.(SpeechServer); ok && d != nil {
+		if traits := s.Speech(params, d); traits != nil {
+			if by, ok := rt.(InstallSpeech); ok && install != nil {
+				by.InstallSpeech(install, traits)
+			}
+			queries = traits.Queries
+			if ac == nil {
+				ac = &v1.AudioCapabilities{Chats: true}
+			}
+			ac.Speech = traits.ToProto()
+		}
+	}
+	if tr, ok := rt.(TranscriptionServer); ok {
+		if traits := tr.Transcription(params, d); traits != nil {
+			if ac == nil {
+				ac = &v1.AudioCapabilities{Chats: true}
+			}
+			ac.Transcription = traits.ToProto()
+		}
+	}
+	if ac != nil {
+		inv.Audio = ac
+	}
+	return queries
+}
+
+// SpeechQueriesOf returns the live HTTP capability probes for a runtime's speech endpoint without reading disk files.
+func SpeechQueriesOf(rt Runtime) []SpeechQuery {
+	switch rt.(type) {
+	case LlamaCpp:
+		return []SpeechQuery{VoicesAt("/props")}
+	case VLLMOmni:
+		return []SpeechQuery{VoicesAt(voicesPath), SchemaAt("/openapi.json")}
+	case SGLangOmni, AudioCpp:
+		return []SpeechQuery{VoicesAt(voicesPath)}
+	}
+	return nil
+}
+
+// ProbeSpeechQueries executes a runtime's live SpeechQuery HTTP probes (such as /v1/audio/voices or /openapi.json)
+// and merges discovered voices, params, and members into traits (and into inv.Audio.Speech when present).
+func ProbeSpeechQueries(ctx context.Context, endpoint string, queries []SpeechQuery, inv *v1.RuntimeInventory) {
+	if endpoint == "" || len(queries) == 0 || inv.GetAudio().GetSpeech() == nil {
+		return
+	}
+	traits := SpeechTraitsFromProto(inv.GetAudio().GetSpeech())
+	client := &http.Client{Timeout: 5 * time.Second}
+	base := strings.TrimSuffix(endpoint, "/")
+	for _, q := range queries {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+q.Path, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if rerr == nil && resp.StatusCode == http.StatusOK {
+			q.Read(raw, traits)
+		}
+	}
+	inv.Audio.Speech = traits.ToProto()
+}
+
+// MediaModesOf returns the supported media generation modes from inv.Media.
+func MediaModesOf(inv *v1.RuntimeInventory) []string {
+	if m := inv.GetMedia(); m != nil && len(m.GetModes()) > 0 {
+		return slices.Clone(m.GetModes())
+	}
+	return nil
+}
+
+// MediaInputsOf returns the supported input flags for mode from inv.Media, or nil when unreported.
+func MediaInputsOf(inv *v1.RuntimeInventory, mode string) map[string]bool {
+	mc := inv.GetMedia().GetByMode()[mode]
+	if mc == nil || len(mc.GetInputs()) == 0 {
+		return nil
+	}
+	return maps.Clone(mc.GetInputs())
+}
+
+// MediaDefaultsOf returns the numeric default settings for mode from inv.Media, or nil when unreported.
+func MediaDefaultsOf(inv *v1.RuntimeInventory, mode string) map[string]int {
+	mc := inv.GetMedia().GetByMode()[mode]
+	if mc == nil || len(mc.GetDefaults()) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(mc.GetDefaults()))
+	for k, v := range mc.GetDefaults() {
+		out[k] = int(v)
+	}
+	return out
 }
 
 // Moves the named settings out of extra_params to the request itself, a member already set winning.

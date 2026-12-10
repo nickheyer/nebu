@@ -115,7 +115,7 @@ func session(t *testing.T, instances gateway.Instances, keepsVoices bool, fill .
 		gw.Run(ctx)
 	}()
 	if kept != nil {
-		kept.Speech = &voices.Gateway{Client: gw.Client("voices"), Base: gw.LocalBase()}
+		kept.Speech = gw.VoicesSpeech()
 	}
 	deps := Deps{Pools: mgr, Gateway: gw, Guard: guard, Events: bus, Voices: kept, Version: "test", Log: log}
 	for _, f := range fill {

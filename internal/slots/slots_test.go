@@ -132,6 +132,8 @@ func (n *slotNode) start(t *testing.T, ctx context.Context) {
 	}
 	n.slots = &Manager{DB: database, Instances: n.instances, Registrar: n.registrar, Routes: n.registrar, Tasks: work, Host: prober, Events: bus, Outcomes: n.outcomes, Clock: n.clock, Log: log}
 	n.instances.Slots = n.slots
+	inst := n.instances
+	t.Cleanup(func() { inst.Close() })
 	if err := n.slots.Load(ctx); err != nil {
 		t.Fatal(err)
 	}

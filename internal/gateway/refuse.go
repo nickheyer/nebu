@@ -40,17 +40,23 @@ func bad(format string, args ...any) error {
 	return &chat.Failure{Status: http.StatusBadRequest, Code: chat.CodeInvalidRequest, Message: "bad request: " + fmt.Sprintf(format, args...)}
 }
 
-// Reads a body whole, whatever its size, as chunks of at most bodyparse.ChunkBytes
+// Maximum HTTP request body accepted by the gateway (128 MiB).
+const maxRequestBody = 128 << 20
+
+// Reads a bounded body as chunks of at most bodyparse.ChunkBytes, refusing payloads over maxRequestBody.
 func readBody(_ http.ResponseWriter, r *http.Request) ([]byte, error) {
 	if r.Body == nil || r.Body == http.NoBody {
 		return nil, nil
 	}
-	chunks := bodyparse.NewReader(r.Body, 0)
+	chunks := bodyparse.NewReader(r.Body, maxRequestBody)
 	var body []byte
 	for {
 		chunk, last, err := chunks.Next()
 		if errors.Is(err, io.EOF) {
 			break
+		}
+		if errors.Is(err, bodyparse.ErrTooLarge) {
+			return nil, &chat.Failure{Status: http.StatusRequestEntityTooLarge, Code: chat.CodeInvalidRequest, Message: fmt.Sprintf("request body exceeds %d MiB limit", maxRequestBody>>20)}
 		}
 		if err != nil {
 			return nil, bad("could not read request body: %v", err)

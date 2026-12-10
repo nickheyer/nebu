@@ -3,6 +3,8 @@ package instances
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/nickheyer/nebu/internal/installs"
 	"github.com/nickheyer/nebu/pkg/chattemplate"
@@ -35,7 +37,7 @@ func (m *Manager) Modes(id string) []string {
 	if err != nil {
 		return nil
 	}
-	return in.modesOf()
+	return runtimes.MediaModesOf(in.snapshot().GetInventory())
 }
 
 // What a request may give a diffusion instance's model to work from in a mode, by the server's own names such as
@@ -45,7 +47,7 @@ func (m *Manager) Inputs(id, mode string) map[string]bool {
 	if err != nil {
 		return nil
 	}
-	return in.inputsOf(mode)
+	return runtimes.MediaInputsOf(in.snapshot().GetInventory(), mode)
 }
 
 // What a diffusion instance makes of a request in a mode that leaves a setting out, by the server's own names: width,
@@ -56,7 +58,7 @@ func (m *Manager) MediaDefaults(id, mode string) map[string]int {
 	if err != nil {
 		return nil
 	}
-	return in.defaultsOf(mode)
+	return runtimes.MediaDefaultsOf(in.snapshot().GetInventory(), mode)
 }
 
 // What the instance's launch set a param to, empty for one left unset and for an instance this node does not run
@@ -73,11 +75,14 @@ func (m *Manager) Audio(id string) ([]string, bool) {
 	if err != nil {
 		return nil, true
 	}
+	rec := in.snapshot()
+	if ac := rec.GetInventory().GetAudio(); ac != nil {
+		return slices.Clone(ac.GetCapabilities()), ac.GetChats()
+	}
 	a, ok := in.rt.(runtimes.AudioServer)
 	if !ok {
 		return nil, true
 	}
-	rec := in.snapshot()
 	return a.Audio(rec.GetParams(), rec.GetInventory())
 }
 
@@ -102,10 +107,19 @@ func (m *Manager) servedDescriptor(in *instance) *v1.Descriptor {
 }
 
 // What the instance's speech endpoint takes, nil for an instance this node does not run or one that does not speak.
+// Reads from the persisted RuntimeInventory.Audio.Speech captured at ready time to avoid disk reads on every query.
 func (m *Manager) Speech(id string) *runtimes.SpeechTraits {
 	in, err := m.find(id)
 	if err != nil {
 		return nil
+	}
+	rec := in.snapshot()
+	if ac := rec.GetInventory().GetAudio(); ac != nil {
+		traits := runtimes.SpeechTraitsFromProto(ac.GetSpeech())
+		if traits != nil {
+			traits.Queries = runtimes.SpeechQueriesOf(in.rt)
+		}
+		return traits
 	}
 	s, ok := in.rt.(runtimes.SpeechServer)
 	if !ok {
@@ -115,7 +129,6 @@ func (m *Manager) Speech(id string) *runtimes.SpeechTraits {
 	if d == nil {
 		return nil
 	}
-	rec := in.snapshot()
 	traits := s.Speech(rec.GetParams(), d)
 	if by, ok := in.rt.(runtimes.InstallSpeech); ok && traits != nil && m.Installs != nil {
 		if install, err := m.Installs.Get(context.Background(), rec.GetInstallId()); err == nil {
@@ -131,11 +144,15 @@ func (m *Manager) Transcription(id string) *runtimes.TranscriptionTraits {
 	if err != nil {
 		return nil
 	}
+	rec := in.snapshot()
+	if ac := rec.GetInventory().GetAudio(); ac != nil {
+		return runtimes.TranscriptionTraitsFromProto(ac.GetTranscription())
+	}
 	s, ok := in.rt.(runtimes.TranscriptionServer)
 	if !ok {
 		return nil
 	}
-	return s.Transcription(in.snapshot().GetParams(), m.servedDescriptor(in))
+	return s.Transcription(rec.GetParams(), m.servedDescriptor(in))
 }
 
 // Reasoning effort levels
@@ -145,6 +162,12 @@ func (m *Manager) Efforts(id string) (levels []string, about map[string]string, 
 		return nil, nil, ""
 	}
 	rec := in.snapshot()
+	if rc := rec.GetInventory().GetReasoning(); rc != nil {
+		if !rc.GetReadsEffort() {
+			return nil, nil, ""
+		}
+		return slices.Clone(rc.GetEfforts()), maps.Clone(rc.GetEffortDescriptions()), rc.GetDefaultEffort()
+	}
 	if tpl := rec.GetTemplate(); tpl != nil {
 		if !tpl.GetReadsEffort() {
 			return nil, nil, ""

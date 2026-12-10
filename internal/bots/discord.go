@@ -1,8 +1,10 @@
 package bots
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -29,7 +31,7 @@ type session interface {
 	Webhooks(channelID string) ([]*discordgo.Webhook, error)
 	CreateWebhook(channelID, name string) (*discordgo.Webhook, error)
 	ExecuteWebhook(id, token, threadID string, data *discordgo.WebhookParams) (*discordgo.Message, error)
-	EditWebhookMessage(id, token, messageID string, data *discordgo.WebhookEdit) (*discordgo.Message, error)
+	EditWebhookMessage(id, token, threadID, messageID string, data *discordgo.WebhookEdit) (*discordgo.Message, error)
 	SetPresence(data discordgo.UpdateStatusData) error
 	Respond(i *discordgo.Interaction, r *discordgo.InteractionResponse) error
 	Followup(i *discordgo.Interaction, data *discordgo.WebhookParams) (*discordgo.Message, error)
@@ -251,8 +253,30 @@ func (d *dgSession) ExecuteWebhook(id, token, threadID string, data *discordgo.W
 	return d.s.WebhookExecute(id, token, true, data)
 }
 
-func (d *dgSession) EditWebhookMessage(id, token, messageID string, data *discordgo.WebhookEdit) (*discordgo.Message, error) {
-	return d.s.WebhookMessageEdit(id, token, messageID, data)
+func (d *dgSession) EditWebhookMessage(id, token, threadID, messageID string, data *discordgo.WebhookEdit) (*discordgo.Message, error) {
+	if threadID == "" {
+		return d.s.WebhookMessageEdit(id, token, messageID, data)
+	}
+	uri := discordgo.EndpointWebhookMessage(id, token, messageID) + "?thread_id=" + url.QueryEscape(threadID)
+	var response []byte
+	var err error
+	if len(data.Files) > 0 {
+		contentType, body, merr := discordgo.MultipartBodyWithJSON(data, data.Files)
+		if merr != nil {
+			return nil, merr
+		}
+		response, err = d.s.RequestRaw("PATCH", uri, contentType, body, uri, 0)
+	} else {
+		response, err = d.s.RequestWithBucketID("PATCH", uri, data, discordgo.EndpointWebhookToken("", ""))
+	}
+	if err != nil {
+		return nil, err
+	}
+	var st *discordgo.Message
+	if err := json.Unmarshal(response, &st); err != nil {
+		return nil, err
+	}
+	return st, nil
 }
 
 func (d *dgSession) SetPresence(data discordgo.UpdateStatusData) error {

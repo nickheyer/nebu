@@ -48,11 +48,16 @@ func (r *runner) onMessage(shardID int, m *discordgo.Message) {
 		return
 	}
 	content := r.clean(m)
-	go r.messageAutomations(sess, m, content)
 	if e.GetPrefix() != "" && strings.HasPrefix(content, e.GetPrefix()) {
-		go r.prefixCommand(sess, m, strings.TrimSpace(strings.TrimPrefix(content, e.GetPrefix())))
+		rest := strings.TrimSpace(strings.TrimPrefix(content, e.GetPrefix()))
+		if r.isBuiltinCommand(rest) {
+			r.spawn(func() { r.prefixCommand(sess, m, rest) })
+			return
+		}
+		r.spawn(func() { r.messageAutomations(sess, m, content) })
 		return
 	}
+	r.spawn(func() { r.messageAutomations(sess, m, content) })
 	p, addressed := r.pick(m, content)
 	h := p.GetHumanize()
 	if !addressed && e.GetRequireMention() && !dm && !roll(h.GetAmbientReplyChance()) {
@@ -71,7 +76,7 @@ func (r *runner) onMessage(shardID int, m *discordgo.Message) {
 	if !r.cooldownOK(m) {
 		return
 	}
-	go r.reply(sess, m, p, content)
+	r.spawn(func() { r.reply(sess, m, p, content) })
 }
 
 // Checks guild, channel, and user permissions.
@@ -431,10 +436,7 @@ func (r *runner) streamed(ctx context.Context, sp *speaker, m *discordgo.Message
 		if sendErr != nil || strings.TrimSpace(text) == "" || text == shown {
 			return
 		}
-		head := text
-		if len(head) > discordMessageMax {
-			head = head[:discordMessageMax]
-		}
+		head := truncateRunes(text, discordMessageMax)
 		if first == nil {
 			first, sendErr = sp.send(head, nil, ref)
 		} else {
@@ -841,8 +843,26 @@ func (sp *speaker) edit(messageID, text string) error {
 		_, err := sp.sess.EditMessage(sp.channel, messageID, text)
 		return err
 	}
-	_, err := sp.sess.EditWebhookMessage(sp.hook.WebhookID, sp.hook.WebhookToken, messageID, &discordgo.WebhookEdit{Content: &text})
+	_, err := sp.sess.EditWebhookMessage(sp.hook.WebhookID, sp.hook.WebhookToken, sp.threadID, messageID, &discordgo.WebhookEdit{Content: &text})
 	return err
+}
+
+// Truncates s to at most maxRunes Unicode code points without splitting multi-byte UTF-8 sequences.
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if len(s) <= maxRunes {
+		return s
+	}
+	n := 0
+	for i := range s {
+		if n == maxRunes {
+			return s[:i]
+		}
+		n++
+	}
+	return s
 }
 
 // One Discord message of an answer, its text and the files attached to it

@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/internal/gateway/jinja"
+	"github.com/nickheyer/nebu/pkg/jinja"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/pkg/chattemplate"
 	"github.com/nickheyer/nebu/pkg/datalayer"
@@ -464,9 +464,6 @@ func TestTokensRuntimeRenders(t *testing.T) {
 				}
 			}
 		})
-	}
-	if _, _, err := rt.Native(&chat.Request{}); err == nil {
-		t.Fatal("a native pass-through was allowed in tokens mode")
 	}
 }
 

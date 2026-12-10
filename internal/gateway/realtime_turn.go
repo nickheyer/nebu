@@ -12,14 +12,12 @@ import (
 	"mime/multipart"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/pkg/audio"
 	"github.com/nickheyer/nebu/pkg/requestcontrol"
-	"github.com/nickheyer/nebu/pkg/runtimes"
 )
 
 // A request the session makes of the gateway as its caller, named so that a search for the session finds every one
@@ -511,12 +509,12 @@ func (a *rtAnswer) make() error {
 	s.mu.Lock()
 	var voice *rtSpeaker
 	if a.speaks {
-		route, traits, failure := s.speakRoute()
+		route, _, failure := s.speakRoute()
 		if failure != nil {
 			s.mu.Unlock()
 			return failure
 		}
-		voice = newRTSpeaker(a, route, traits)
+		voice = newRTSpeaker(a, route)
 	}
 	body, err := a.request(s.hears())
 	s.mu.Unlock()
@@ -659,7 +657,7 @@ type rtSpeaker struct {
 }
 
 // The speaker of an answer. Called with the session locked
-func newRTSpeaker(a *rtAnswer, route string, traits *runtimes.SpeechTraits) *rtSpeaker {
+func newRTSpeaker(a *rtAnswer, route string) *rtSpeaker {
 	width := segmentWidth
 	v := &rtSpeaker{a: a, route: route}
 	// Audio is sent only a little ahead of playback, so an answer talked over costs a segment or two
@@ -702,11 +700,8 @@ func (v *rtSpeaker) synthesize(ctx context.Context, text string, index int) spok
 	if err != nil {
 		return spoke{err: err}
 	}
-	rate, _ := strconv.Atoi(resp.Header.Get(headerSampleRate))
-	if rate <= 0 {
-		rate = defaultSpeechRate
-	}
-	return spoke{samples: audio.Decode16(raw), rate: rate}
+	clip := decodeSpeechSamples(resp.Header, raw)
+	return spoke{samples: clip.Samples, rate: clip.Rate}
 }
 
 // Writes one segment's words and audio to the client and notes them on the answer's message

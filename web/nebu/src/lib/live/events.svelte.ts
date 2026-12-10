@@ -23,9 +23,69 @@ const activityRing = 500;
 
 type Listener = (ev: Event) => void;
 
-function put<T>(map: SvelteMap<string, T>, id: string, value: T, gone: boolean): void {
+function put<T>(map: Map<string, T>, id: string, value: T, gone: boolean): void {
 	if (gone) map.delete(id);
 	else map.set(id, value);
+}
+
+// Reconciles a live SvelteMap with a freshly received snapshot without clearing keys that survived reconnect
+function reconcile<T>(target: SvelteMap<string, T>, next: Map<string, T>): void {
+	for (const k of target.keys()) {
+		if (!next.has(k)) target.delete(k);
+	}
+	for (const [k, v] of next) {
+		target.set(k, v);
+	}
+}
+
+type SnapshotBuffer = {
+	tasks: Map<string, Task>;
+	instances: Map<string, Instance>;
+	slots: Map<string, Slot>;
+	routes: Map<string, Route>;
+	installs: Map<string, Install>;
+	builds: Map<string, Build>;
+	models: Map<string, StoredModel>;
+	sources: Map<string, Source>;
+	bots: Map<string, Bot>;
+	nodes: Map<string, Node>;
+	formations: Map<string, Formation>;
+	toolServers: Map<string, ToolServerStatus>;
+	pools: Map<string, Pool>;
+	objectives: Map<string, Objective>;
+	schedulerConfigs: Map<string, SchedulerConfig>;
+	botActivity: Map<string, BotActivity[]>;
+	traces: Trace[];
+	host: HostProfile | undefined;
+	store: StoreStatus | undefined;
+	settings: Settings | undefined;
+	mesh: MeshStatus | undefined;
+};
+
+function newSnapshot(): SnapshotBuffer {
+	return {
+		tasks: new Map(),
+		instances: new Map(),
+		slots: new Map(),
+		routes: new Map(),
+		installs: new Map(),
+		builds: new Map(),
+		models: new Map(),
+		sources: new Map(),
+		bots: new Map(),
+		nodes: new Map(),
+		formations: new Map(),
+		toolServers: new Map(),
+		pools: new Map(),
+		objectives: new Map(),
+		schedulerConfigs: new Map(),
+		botActivity: new Map(),
+		traces: [],
+		host: undefined,
+		store: undefined,
+		settings: undefined,
+		mesh: undefined
+	};
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -46,8 +106,12 @@ export function modelKey(m: { sourceId: string; repo: string; group: string }): 
 export class Live {
 	connected = $state(false);
 	error = $state<string | null>(null);
-	// Set once the first snapshot has fully arrived on a connection
+	// Set once the first full snapshot has arrived; preserved across reconnects while new snapshots stage
 	ready = $state(false);
+	// Incremented each time a full snapshot commits (initial connect and every reconnect)
+	snapshotVersion = $state(0);
+	// Incremented whenever a voice record is created, updated, or deleted
+	voicesVersion = $state(0);
 	tasks = new SvelteMap<string, Task>();
 	instances = new SvelteMap<string, Instance>();
 	slots = new SvelteMap<string, Slot>();
@@ -108,13 +172,27 @@ export class Live {
 		let delay = 1000;
 		while (!signal.aborted) {
 			try {
-				this.#reset();
+				let snap: SnapshotBuffer | undefined = newSnapshot();
 				for await (const res of rpc.events.watchEvents({ kinds: [], snapshot: true }, { signal })) {
 					this.connected = true;
 					this.error = null;
 					delay = 1000;
-					if (res.event) this.#apply(res.event);
-					this.ready = true;
+					const ev = res.event;
+					if (!ev) continue;
+					if (ev.action === EventAction.SNAPSHOT_DONE) {
+						if (snap) {
+							this.#commit(snap);
+							snap = undefined;
+						}
+						this.ready = true;
+						this.snapshotVersion++;
+						continue;
+					}
+					if (snap) {
+						this.#stage(snap, ev);
+					} else {
+						this.#apply(ev);
+					}
 				}
 			} catch (err) {
 				if (signal.aborted) return;
@@ -126,31 +204,111 @@ export class Live {
 		}
 	}
 
-	#reset(): void {
-		this.ready = false;
-		for (const map of [
-			this.tasks,
-			this.instances,
-			this.slots,
-			this.routes,
-			this.installs,
-			this.builds,
-			this.models,
-			this.sources,
-			this.bots,
-			this.nodes,
-			this.formations,
-			this.toolServers,
-			this.pools,
-			this.objectives,
-			this.schedulerConfigs,
-			this.botActivity
-		]) {
-			map.clear();
+	#commit(snap: SnapshotBuffer): void {
+		reconcile(this.tasks, snap.tasks);
+		reconcile(this.instances, snap.instances);
+		reconcile(this.slots, snap.slots);
+		reconcile(this.routes, snap.routes);
+		reconcile(this.installs, snap.installs);
+		reconcile(this.builds, snap.builds);
+		reconcile(this.models, snap.models);
+		reconcile(this.sources, snap.sources);
+		reconcile(this.bots, snap.bots);
+		reconcile(this.nodes, snap.nodes);
+		reconcile(this.formations, snap.formations);
+		reconcile(this.toolServers, snap.toolServers);
+		reconcile(this.pools, snap.pools);
+		reconcile(this.objectives, snap.objectives);
+		reconcile(this.schedulerConfigs, snap.schedulerConfigs);
+		reconcile(this.botActivity, snap.botActivity);
+		this.traces = snap.traces;
+		this.host = snap.host;
+		this.store = snap.store;
+		this.settings = snap.settings;
+		this.mesh = snap.mesh;
+	}
+
+	#stage(snap: SnapshotBuffer, ev: Event): void {
+		const gone = ev.action === EventAction.DELETED;
+		const p = ev.payload;
+		switch (p.case) {
+			case 'task':
+				put(snap.tasks, ev.id, p.value, gone);
+				break;
+			case 'instance':
+				put(snap.instances, ev.id, p.value, gone);
+				break;
+			case 'slot':
+				put(snap.slots, ev.id, p.value, gone);
+				break;
+			case 'route':
+				put(snap.routes, ev.id, p.value, gone);
+				break;
+			case 'install':
+				put(snap.installs, ev.id, p.value, gone);
+				break;
+			case 'build':
+				put(snap.builds, ev.id, p.value, gone);
+				break;
+			case 'model':
+				put(snap.models, modelKey(p.value), p.value, gone);
+				break;
+			case 'source':
+				put(snap.sources, ev.id, p.value, gone);
+				break;
+			case 'bot':
+				put(snap.bots, ev.id, p.value, gone);
+				break;
+			case 'node':
+				put(snap.nodes, ev.id, p.value, gone);
+				break;
+			case 'formation':
+				put(snap.formations, ev.id, p.value, gone);
+				break;
+			case 'toolServer':
+				put(snap.toolServers, ev.id, p.value, gone);
+				break;
+			case 'pool':
+				put(snap.pools, ev.id, p.value, gone);
+				break;
+			case 'objective':
+				put(snap.objectives, ev.id, p.value, gone);
+				break;
+			case 'schedulerConfig':
+				put(snap.schedulerConfigs, ev.id, p.value, gone);
+				break;
+			case 'botActivity': {
+				const list = snap.botActivity.get(p.value.botId) ?? [];
+				snap.botActivity.set(p.value.botId, [p.value, ...list].slice(0, activityRing));
+				break;
+			}
+			case 'trace': {
+				const i = snap.traces.findIndex((t) => t.id === p.value.id);
+				if (i >= 0) snap.traces[i] = p.value;
+				else snap.traces = [p.value, ...snap.traces].slice(0, traceRing);
+				break;
+			}
+			case 'host':
+				snap.host = gone ? undefined : p.value;
+				break;
+			case 'store':
+				snap.store = gone ? undefined : p.value;
+				break;
+			case 'settings':
+				snap.settings = gone ? undefined : p.value;
+				break;
+			case 'meshStatus':
+				snap.mesh = gone ? undefined : p.value;
+				break;
+			default:
+				break;
 		}
 	}
 
 	#apply(ev: Event): void {
+		if (ev.kind === EventKind.VOICE) {
+			this.voicesVersion++;
+		}
 		const gone = ev.action === EventAction.DELETED;
 		const p = ev.payload;
 		switch (p.case) {

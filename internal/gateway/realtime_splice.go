@@ -31,7 +31,7 @@ func (g *Gateway) splice(w http.ResponseWriter, r *http.Request, rt *v1.Route) {
 	q := r.URL.Query()
 	q.Set("model", servedName(rt))
 	target := url.URL{Scheme: "ws", Host: ep.Address().String(), Path: realtimePath, RawQuery: q.Encode()}
-	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, Subprotocols: []string{realtimeProtocol}}
+	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, Subprotocols: []string{realtimeProtocol}, NetDialContext: g.dial}
 	up, resp, err := dialer.DialContext(r.Context(), target.String(), nil)
 	if err != nil {
 		status := http.StatusBadGateway
@@ -42,12 +42,14 @@ func (g *Gateway) splice(w http.ResponseWriter, r *http.Request, rt *v1.Route) {
 		return
 	}
 	defer up.Close()
+	up.SetReadLimit(realtimeMaxEvent)
 	upgrader := websocket.Upgrader{Subprotocols: []string{realtimeProtocol}, CheckOrigin: func(r *http.Request) bool { return g.socketOrigin(r) }}
 	down, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	defer down.Close()
+	down.SetReadLimit(realtimeMaxEvent)
 	g.log.Info("spoken conversation joined to its runtime", "model", rt.GetName(), "endpoint", ep.Address().String())
 	var wg sync.WaitGroup
 	pipe := func(from, to *websocket.Conn) {

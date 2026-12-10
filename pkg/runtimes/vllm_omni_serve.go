@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nickheyer/nebu/pkg/blueprint"
+	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/speech"
@@ -17,37 +18,9 @@ import (
 )
 
 // The plugin's own gauges. Their model_name label is the loaded directory, so none is matched.
-func (VLLMOmni) Metrics() *v1.MetricNames {
-	return &v1.MetricNames{
-		QueuedRequests:  "vllm_omni:num_requests_waiting",
-		RunningRequests: "vllm_omni:num_requests_running",
-		WorkCounter:     "vllm_omni:requests_success_total",
-		MetricsPath:     "/metrics",
-		HealthPath:      "/health",
-	}
-}
-
-func (VLLMOmni) MetricsPort(_ map[string]string, port int) int { return port }
-
-func (VLLMOmni) AppProtocol(map[string]string) v1.AppProtocol {
-	return v1.AppProtocol_APP_PROTOCOL_HTTP
-}
-
-func (VLLMOmni) GRPCPort(map[string]string, int) int { return 0 }
-
-func (VLLMOmni) PortSpan(Launch) int { return 1 }
-
-func (VLLMOmni) Ranks(map[string]string) int { return 1 }
-
-func (VLLMOmni) ExpertParallel(map[string]string) int { return 1 }
+func (VLLMOmni) Metrics() *v1.MetricNames { return metricNamesOf(scrape.RuntimeVLLMOmni) }
 
 func (VLLMOmni) Capacity(params map[string]string) uint32 { return perEngine(params, "max_num_seqs") }
-
-func (VLLMOmni) KVCapacity(map[string]string, *v1.MemoryPlan) uint32 { return 0 }
-
-func (VLLMOmni) Adapters(string, map[string]string) AdapterClient { return nil }
-
-func (VLLMOmni) Sleeper(string, map[string]string) SleepClient { return nil }
 
 // The tasks the server logged, speech alone until it has.
 func omniTasks(params map[string]string) []string {
@@ -183,6 +156,24 @@ func omniSolve(s *estimate.Scope) {
 		widened.TotalBytes += bytes
 	}
 	s.Descriptor = widened
+}
+
+// PickCompanions returns only the companion parts required by this omni checkpoint.
+func (VLLMOmni) PickCompanions(stored *v1.StoredModel, _ map[string]string, companions []*v1.StoredModel) []*v1.StoredModel {
+	return pickOmniCompanions(stored, companions)
+}
+
+// PickCompanions returns only the companion parts required by this omni checkpoint.
+func (SGLangOmni) PickCompanions(stored *v1.StoredModel, _ map[string]string, companions []*v1.StoredModel) []*v1.StoredModel {
+	return pickOmniCompanions(stored, companions)
+}
+
+func pickOmniCompanions(stored *v1.StoredModel, companions []*v1.StoredModel) []*v1.StoredModel {
+	var out []*v1.StoredModel
+	for _, c := range omniParts(stored, stored.GetDescriptor_(), companions) {
+		out = append(out, c)
+	}
+	return out
 }
 
 // The parts of a plan's checkpoint among the models counted beside it.

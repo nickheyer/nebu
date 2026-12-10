@@ -49,6 +49,9 @@ func (m *Manager) healthURL(id datalayer.EndpointID) (string, bool) {
 	if !ok {
 		return "", false
 	}
+	if m.skipManagedProbe && ep.Labels()[datalayer.LabelNode] == m.nodeID && ep.Labels()[datalayer.LabelInstance] != "" {
+		return "", false
+	}
 	p, ok := m.store.Pool(ep.Pool())
 	if !ok || p.Metrics.HealthPath == "" {
 		return "", false

@@ -45,8 +45,8 @@ type speechSide struct {
 	traits *runtimes.SpeechTraits
 }
 
-// How a pool's endpoints speak: what an instance of the pool says, else the pool's runtime, else OpenAI's.
-func (g *Gateway) poolSide(name string, pool datalayer.Pool, pooled bool) *speechSide {
+// How a pool's endpoints speak: what an instance of the pool says, else the route's persisted inventory, else the pool's runtime, else OpenAI's.
+func (g *Gateway) poolSide(name string, inv *v1.RuntimeInventory, pool datalayer.Pool, pooled bool) *speechSide {
 	out := &speechSide{name: name, pool: pool, pooled: pooled}
 	if pooled {
 		if s, ok := g.instances.(speechInstances); ok {
@@ -56,7 +56,19 @@ func (g *Gateway) poolSide(name string, pool datalayer.Pool, pooled bool) *speec
 				}
 			}
 		}
-		if r, ok := g.runtimes.(speechRuntimes); ok && out.static == nil && pool.Runtime != "" {
+	}
+	if out.static == nil && inv.GetAudio().GetSpeech() != nil {
+		out.static = runtimes.SpeechTraitsFromProto(inv.GetAudio().GetSpeech())
+		if pooled && pool.Runtime != "" {
+			if r, ok := g.runtimes.(speechRuntimes); ok {
+				if rtTraits := r.Speech(pool.Runtime, pool.Model); rtTraits != nil {
+					out.static.Queries = rtTraits.Queries
+				}
+			}
+		}
+	}
+	if pooled && out.static == nil && pool.Runtime != "" {
+		if r, ok := g.runtimes.(speechRuntimes); ok {
 			out.static = r.Speech(pool.Runtime, pool.Model)
 		}
 	}
@@ -69,7 +81,7 @@ func (g *Gateway) poolSide(name string, pool datalayer.Pool, pooled bool) *speec
 
 func (g *Gateway) side(rt *v1.Route) *speechSide {
 	pool, ok := g.routePool(rt)
-	return g.poolSide(rt.GetName(), pool, ok)
+	return g.poolSide(rt.GetName(), rt.GetStatus().GetInventory(), pool, ok)
 }
 
 // How the route of a name speaks, as OpenAI's does for a name no route bears.
@@ -77,7 +89,7 @@ func (g *Gateway) sideOf(name string) *speechSide {
 	if rt, ok := g.pools.Route(name); ok {
 		return g.side(rt)
 	}
-	return g.poolSide(name, datalayer.Pool{}, false)
+	return g.poolSide(name, nil, datalayer.Pool{}, false)
 }
 
 func (g *Gateway) readyRoutes() []*v1.Route {

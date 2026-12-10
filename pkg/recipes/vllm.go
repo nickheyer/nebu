@@ -31,7 +31,7 @@ func (VLLM) Variants() []Variant {
 			Description: "The PyPI wheel, built for CUDA, with the torch build for this driver",
 			Tools:       []string{"python3"},
 			Requires:    "an NVIDIA device",
-			Applies:     func(h *v1.HostProfile) bool { return host.HasVendor(h, "nvidia") },
+			Applies:     func(h *v1.HostProfile) bool { return posix(h) && host.HasVendor(h, "nvidia") },
 			Vars: func(*v1.HostProfile) map[string]string {
 				return map[string]string{"python": "python3", "backend": "--torch-backend=auto"}
 			},
@@ -41,7 +41,7 @@ func (VLLM) Variants() []Variant {
 			Description: "ROCm wheels from vLLM's wheel index, Python 3.12",
 			Tools:       []string{"python3.12"},
 			Requires:    "an AMD device",
-			Applies:     func(h *v1.HostProfile) bool { return host.HasVendor(h, "amd") },
+			Applies:     func(h *v1.HostProfile) bool { return posix(h) && host.HasVendor(h, "amd") },
 			Vars: func(*v1.HostProfile) map[string]string {
 				return map[string]string{"python": "python3.12", "index": "--extra-index-url=https://wheels.vllm.ai/rocm/"}
 			},

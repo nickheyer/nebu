@@ -47,7 +47,7 @@ func TestSpeechPartsOfARepositoryLoadedAsPublished(t *testing.T) {
 	if names := groupNames(parts); !slices.Equal(names, []string{"lora"}) || len(said) != 0 {
 		t.Fatalf("parts %v said %v", names, said)
 	}
-	for _, p := range slices.DeleteFunc(languagePicks(blueprint.Get(blueprint.Speech), g), func(p Pick) bool { return p.Err != nil }) {
+	for _, p := range slices.DeleteFunc(i.languagePicks(blueprint.Get(blueprint.Speech), g), func(p Pick) bool { return p.Err != nil }) {
 		if p.Fill.Slot != blueprint.SlotWeights {
 			t.Fatalf("a group of weights alone lists its weights alone: %v", p.Fill.Slot)
 		}

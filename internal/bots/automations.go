@@ -87,7 +87,7 @@ func (r *runner) schedule() {
 			}
 			p := r.persona(a.a.GetPersonaId())
 			if a.a.GetAction().GetKind() == v1.ActionKind_ACTION_KIND_PRESENCE {
-				go r.fire(sess, a, p, nil, triggerData{Now: now.Format(time.RFC1123), Persona: p.GetName(), Bot: r.name})
+				r.spawn(func() { r.fire(sess, a, p, nil, triggerData{Now: now.Format(time.RFC1123), Persona: p.GetName(), Bot: r.name}) })
 				continue
 			}
 			for _, channelID := range a.a.GetChannelIds() {
@@ -98,7 +98,7 @@ func (r *runner) schedule() {
 						data.Guild = g.Name
 					}
 				}
-				go r.fire(sess, a, p, &discordgo.Message{ChannelID: channelID, GuildID: data.GuildID}, data)
+				r.spawn(func() { r.fire(sess, a, p, &discordgo.Message{ChannelID: channelID, GuildID: data.GuildID}, data) })
 			}
 		}
 	}
@@ -156,7 +156,7 @@ func (r *runner) messageAutomations(sess session, m *discordgo.Message, content 
 		}
 		p := r.persona(a.a.GetPersonaId())
 		data.Persona = p.GetName()
-		go r.fire(sess, a, p, m, data)
+		r.spawn(func() { r.fire(sess, a, p, m, data) })
 	}
 }
 
@@ -188,7 +188,7 @@ func (r *runner) onMemberAdd(shardID int, member *discordgo.Member) {
 			if c, err := sess.Channel(channelID); err == nil {
 				data.Channel = c.Name
 			}
-			go r.fire(sess, a, p, &discordgo.Message{ChannelID: channelID, GuildID: member.GuildID, Author: member.User}, data)
+			r.spawn(func() { r.fire(sess, a, p, &discordgo.Message{ChannelID: channelID, GuildID: member.GuildID, Author: member.User}, data) })
 		}
 	}
 }
@@ -217,7 +217,7 @@ func (r *runner) onReaction(shardID int, ev *discordgo.MessageReactionAdd) {
 		if g, err := sess.Guild(ev.GuildID); err == nil {
 			data.Guild = g.Name
 		}
-		go r.fire(sess, a, p, target, data)
+		r.spawn(func() { r.fire(sess, a, p, target, data) })
 	}
 }
 

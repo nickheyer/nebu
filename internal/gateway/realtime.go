@@ -41,6 +41,8 @@ const (
 	realtimeWrite = 20 * time.Second
 	// How far ahead of the client's playing of an answer its audio is sent
 	realtimeLead = 6 * time.Second
+	// Maximum size of one inbound realtime WebSocket event (32 MiB)
+	realtimeMaxEvent = 32 << 20
 
 	formatG711U = "audio/pcmu"
 	formatG711A = "audio/pcma"
@@ -712,6 +714,7 @@ func (s *rtSession) expires() time.Time {
 // Holds the conversation until it ends: writes events, reads the client's, and keeps its clocks
 func (s *rtSession) run(r *http.Request) {
 	defer s.conn.Close()
+	s.conn.SetReadLimit(realtimeMaxEvent)
 	s.open(r)
 	defer s.close()
 	var wg sync.WaitGroup
@@ -803,14 +806,16 @@ func (s *rtSession) touch() {
 	}
 	s.idle = time.AfterFunc(s.limits.Idle, func() {
 		s.mu.Lock()
-		busy := s.answer != nil
-		s.mu.Unlock()
-		if busy {
-			s.mu.Lock()
+		if s.ctx.Err() != nil {
+			s.mu.Unlock()
+			return
+		}
+		if s.answer != nil {
 			s.touch()
 			s.mu.Unlock()
 			return
 		}
+		s.mu.Unlock()
 		s.fail("", &rtError{kind: "invalid_request_error", code: "session_idle", message: fmt.Sprintf("the conversation sat for %s with no audio and no event", s.limits.Idle)})
 		s.end("it sat idle")
 	})

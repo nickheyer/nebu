@@ -30,14 +30,6 @@ func ResponsesOnly(rules ResponsesRules) Runtime { return responsesOnly{rules: r
 // One choice a call and no tokenizer, the provider serving neither n nor a count
 func (responsesOnly) Traits() Traits { return Traits{Responses: true, ResponsesOnly: true} }
 
-// A Responses request of the client's own passes as it is, any other needing rendering
-func (r responsesOnly) Native(req *Request) (string, []byte, error) {
-	if o := req.Origin; o != nil && o.Path != OpenAIResponses {
-		return "", nil, bad("the provider serves %s alone, so the request needs translating", OpenAIResponses)
-	}
-	return native(r, req)
-}
-
 // The message of an error object with the parameter it blames, or the detail a refusal ahead of the stream carries instead
 func (responsesOnly) ErrorMessage(body []byte) string {
 	var message, param, detail string

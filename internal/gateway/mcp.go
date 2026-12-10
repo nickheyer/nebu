@@ -2,14 +2,12 @@ package gateway
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -102,41 +100,7 @@ func (s *source) Call(ctx context.Context, c tools.Call) (*tools.Result, error) 
 	if err != nil {
 		return &tools.Result{Parts: []tools.Part{{Type: "text", Text: "The tool could not be called: " + err.Error()}}, Failed: true, Asked: true}, fmt.Errorf("mcp server %s, %s: %w", s.name, s.tools[i].Inner, err)
 	}
-	return resultOf(res), nil
-}
-
-// A call result as the gateway reads it, every content kind as text or an image
-func resultOf(res *mcp.CallToolResult) *tools.Result {
-	out := &tools.Result{Failed: res.IsError, Asked: true}
-	for _, c := range res.Content {
-		switch v := c.(type) {
-		case *mcp.TextContent:
-			out.Parts = append(out.Parts, tools.Part{Type: "text", Text: v.Text})
-		case *mcp.ImageContent:
-			out.Parts = append(out.Parts, tools.Part{Type: "image", MediaType: v.MIMEType, Data: base64.StdEncoding.EncodeToString(v.Data)})
-		case *mcp.AudioContent:
-			out.Parts = append(out.Parts, tools.Part{Type: "text", Text: "[audio " + v.MIMEType + ", which the model cannot hear]"})
-		case *mcp.EmbeddedResource:
-			switch {
-			case v.Resource == nil:
-			case v.Resource.Text != "":
-				out.Parts = append(out.Parts, tools.Part{Type: "text", Text: v.Resource.Text})
-			case strings.HasPrefix(v.Resource.MIMEType, "image/"):
-				out.Parts = append(out.Parts, tools.Part{Type: "image", MediaType: v.Resource.MIMEType, Data: base64.StdEncoding.EncodeToString(v.Resource.Blob)})
-			default:
-				out.Parts = append(out.Parts, tools.Part{Type: "text", Text: "[resource " + v.Resource.URI + " of type " + v.Resource.MIMEType + "]"})
-			}
-		case *mcp.ResourceLink:
-			out.Parts = append(out.Parts, tools.Part{Type: "text", Text: "[resource " + v.URI + "] " + strings.TrimSpace(v.Name+" "+v.Description)})
-		}
-	}
-	if len(out.Parts) == 0 && res.StructuredContent != nil {
-		if data, err := json.Marshal(res.StructuredContent); err == nil {
-			out.Parts = append(out.Parts, tools.Part{Type: "text", Text: string(data)})
-		}
-	}
-	if len(out.Parts) == 0 {
-		out.Parts = []tools.Part{{Type: "text", Text: "The tool answered with nothing."}}
-	}
-	return out
+	out := tools.FromMCP(res)
+	out.Asked = true
+	return out, nil
 }

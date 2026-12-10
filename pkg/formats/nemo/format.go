@@ -20,6 +20,7 @@ func (Packed) Blurb() string {
 }
 func (Packed) Priority() int               { return 6 }
 func (Packed) Requires() []v1.ArtifactRole { return nil }
+func (Packed) SelfContained() bool         { return true }
 
 func (Packed) Classify(p string) (formats.Claim, bool) {
 	_, base := formats.Split(p)

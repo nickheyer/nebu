@@ -23,7 +23,7 @@ import (
 )
 
 // AudioCpp serves the model families of audio.cpp, speech and transcription among them, through audiocpp_server.
-type AudioCpp struct{}
+type AudioCpp struct{ BaseRuntime }
 
 func (AudioCpp) ID() string   { return "audiocpp" }
 func (AudioCpp) Name() string { return "audio.cpp" }
@@ -620,10 +620,6 @@ func (r AudioCpp) Launch(in Launch) (*Command, error) {
 	cmd.Devices = devices
 	return cmd, nil
 }
-
-func (AudioCpp) Prepares(string) bool             { return false }
-func (AudioCpp) Prepare(Launch) (*Command, error) { return nil, nil }
-func (AudioCpp) PrepareTimeout() time.Duration    { return 0 }
 
 func (AudioCpp) Health() Health {
 	return Health{Path: "/health", Interval: time.Second, SlowAfter: 10 * time.Minute}

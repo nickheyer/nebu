@@ -298,20 +298,29 @@ func (n *nebu) transcribe(ctx context.Context, req *mcp.CallToolRequest, in tran
 	}
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	mw.WriteField("model", model)
-	mw.WriteField("response_format", "json")
-	if in.Language != "" {
-		mw.WriteField("language", in.Language)
-	}
-	if in.Prompt != "" {
-		mw.WriteField("prompt", in.Prompt)
+	for _, kv := range [][2]string{
+		{"model", model},
+		{"response_format", "json"},
+		{"language", in.Language},
+		{"prompt", in.Prompt},
+	} {
+		if kv[1] == "" {
+			continue
+		}
+		if err := mw.WriteField(kv[0], kv[1]); err != nil {
+			return nil, nil, err
+		}
 	}
 	fw, err := mw.CreateFormFile("file", "recording."+extensionOf(data))
 	if err != nil {
 		return nil, nil, err
 	}
-	fw.Write(data)
-	mw.Close()
+	if _, err := fw.Write(data); err != nil {
+		return nil, nil, err
+	}
+	if err := mw.Close(); err != nil {
+		return nil, nil, err
+	}
 	raw, _, err := n.sendAs(ctx, req.Extra, chat.OpenAITranscriptions, mw.FormDataContentType(), buf.Bytes())
 	if err != nil {
 		return nil, nil, err
@@ -361,6 +370,8 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		if v.GetKind() == v1.VoiceKind_VOICE_KIND_CLONED && v.GetTranscript() == "" && len(sample) > 0 {
 			if r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()})); terr == nil {
 				v.Transcript = r.Msg.GetText()
+			} else if n.d.Log != nil {
+				n.d.Log.Warn("auto-transcribe of voice sample failed; saving without transcript", "voice", v.GetName(), "err", terr)
 			}
 		}
 		msg := &v1.CreateVoiceRequest{Voice: v, Sample: sample, Text: in.Text}
@@ -392,6 +403,8 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 			v.Transcript = ""
 			if r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()})); terr == nil {
 				v.Transcript = r.Msg.GetText()
+			} else if n.d.Log != nil {
+				n.d.Log.Warn("auto-transcribe of updated voice sample failed; saving without transcript", "voice", v.GetName(), "err", terr)
 			}
 		}
 		msg := &v1.UpdateVoiceRequest{Voice: v, Sample: sample}

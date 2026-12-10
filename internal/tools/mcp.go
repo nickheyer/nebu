@@ -233,13 +233,13 @@ func (m *mcpServer) Call(ctx context.Context, c Call) (*Result, error) {
 		out.Asked = true
 		return out, fmt.Errorf("tool server %s, %s: %w", m.spec.GetName(), inner, err)
 	}
-	out := fromMCP(res)
+	out := FromMCP(res)
 	out.Asked = true
 	return out, nil
 }
 
-// A call result as the gateway reads it, every content kind as text or an image
-func fromMCP(res *mcp.CallToolResult) *Result {
+// FromMCP converts an MCP CallToolResult into a tools.Result, preserving text, image, and audio parts.
+func FromMCP(res *mcp.CallToolResult) *Result {
 	out := &Result{Failed: res.IsError}
 	for _, c := range res.Content {
 		switch v := c.(type) {
@@ -248,16 +248,19 @@ func fromMCP(res *mcp.CallToolResult) *Result {
 		case *mcp.ImageContent:
 			out.Parts = append(out.Parts, Part{Type: "image", MediaType: v.MIMEType, Data: base64.StdEncoding.EncodeToString(v.Data)})
 		case *mcp.AudioContent:
-			out.Parts = append(out.Parts, Part{Type: "text", Text: "[audio " + v.MIMEType + ", which the model cannot hear]"})
+			out.Parts = append(out.Parts, Part{Type: "audio", MediaType: audioFormatOf(v.MIMEType), Data: base64.StdEncoding.EncodeToString(v.Data)})
 		case *mcp.EmbeddedResource:
 			if v.Resource == nil {
 				continue
 			}
-			if v.Resource.Text != "" {
+			switch {
+			case v.Resource.Text != "":
 				out.Parts = append(out.Parts, Part{Type: "text", Text: v.Resource.Text})
-			} else if strings.HasPrefix(v.Resource.MIMEType, "image/") {
+			case strings.HasPrefix(v.Resource.MIMEType, "image/"):
 				out.Parts = append(out.Parts, Part{Type: "image", MediaType: v.Resource.MIMEType, Data: base64.StdEncoding.EncodeToString(v.Resource.Blob)})
-			} else {
+			case strings.HasPrefix(v.Resource.MIMEType, "audio/"):
+				out.Parts = append(out.Parts, Part{Type: "audio", MediaType: audioFormatOf(v.Resource.MIMEType), Data: base64.StdEncoding.EncodeToString(v.Resource.Blob)})
+			default:
 				out.Parts = append(out.Parts, Part{Type: "text", Text: "[resource " + v.Resource.URI + " of type " + v.Resource.MIMEType + "]"})
 			}
 		case *mcp.ResourceLink:
@@ -273,6 +276,30 @@ func fromMCP(res *mcp.CallToolResult) *Result {
 		out.Parts = []Part{{Type: "text", Text: "The tool answered with nothing."}}
 	}
 	return out
+}
+
+// Normalizes an audio MIME type (e.g. "audio/wav", "audio/mpeg") to the short format name expected by input_audio.
+func audioFormatOf(mimeType string) string {
+	mimeType = strings.ToLower(strings.TrimSpace(strings.Split(mimeType, ";")[0]))
+	switch mimeType {
+	case "audio/wav", "audio/x-wav", "audio/wave", "wav":
+		return "wav"
+	case "audio/mpeg", "audio/mp3", "mp3":
+		return "mp3"
+	case "audio/ogg", "ogg":
+		return "ogg"
+	case "audio/flac", "audio/x-flac", "flac":
+		return "flac"
+	case "audio/webm", "webm":
+		return "webm"
+	}
+	if after, ok := strings.CutPrefix(mimeType, "audio/"); ok && after != "" {
+		return after
+	}
+	if mimeType != "" {
+		return mimeType
+	}
+	return "wav"
 }
 
 // Closes the session, the command with it

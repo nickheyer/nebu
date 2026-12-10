@@ -143,22 +143,3 @@ func SettingsOf(params []*v1.Param) []Setting {
 	}
 	return out
 }
-
-// The settings the voices path answered.
-func paramsOf(settings []Setting) []*v1.Param {
-	out := make([]*v1.Param, 0, len(settings))
-	for _, s := range settings {
-		p := &v1.Param{Name: s.Name, Label: s.Label, Type: v1.ParamType_PARAM_TYPE_STRING, Default: s.Default, Placeholder: s.Placeholder,
-			Min: s.Min, Max: s.Max, Step: s.Step, Choices: s.Choices, Unit: s.Unit, Group: s.Group, Advanced: s.Advanced, Description: s.Description}
-		for kind, name := range settingTypes {
-			if name == s.Type && kind != v1.ParamType_PARAM_TYPE_PATH {
-				p.Type = kind
-			}
-		}
-		for _, n := range s.Names {
-			p.Names = append(p.Names, &v1.ParamName{Value: n.Value, Label: n.Label})
-		}
-		out = append(out, p)
-	}
-	return out
-}

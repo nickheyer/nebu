@@ -228,6 +228,11 @@ func (s *EventService) WatchEvents(ctx context.Context, req *connect.Request[v1.
 				return err
 			}
 		}
+		if err := stream.Send(&v1.WatchEventsResponse{
+			Event: &v1.Event{Action: v1.EventAction_EVENT_ACTION_SNAPSHOT_DONE},
+		}); err != nil {
+			return err
+		}
 	}
 	for {
 		select {

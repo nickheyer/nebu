@@ -37,7 +37,7 @@ func (VLLMOmni) Variants() []Variant {
 			ID:          "cuda",
 			Description: "The PyPI wheels, built for CUDA, with the torch build for this driver",
 			Requires:    "an NVIDIA device",
-			Applies:     func(h *v1.HostProfile) bool { return host.HasVendor(h, "nvidia") },
+			Applies:     func(h *v1.HostProfile) bool { return posix(h) && host.HasVendor(h, "nvidia") },
 			Vars: func(*v1.HostProfile) map[string]string {
 				return map[string]string{"backend": "--torch-backend=auto"}
 			},

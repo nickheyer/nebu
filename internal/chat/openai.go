@@ -59,7 +59,7 @@ func (openai) Parse(path string, body []byte) (*Request, error) {
 	if err := decodeRequest(body, req.read); err != nil {
 		return nil, bad("%v", err)
 	}
-	c := &Request{Kind: Chat, Model: req.Model, MaxTokens: req.MaxTokens, Temperature: req.Temperature, TopP: req.TopP, TopK: req.TopK, N: req.N, Stop: req.Stop, Stream: req.Stream, Extra: req.Extra, Origin: originOf(path, body, req.model, req.Model)}
+	c := &Request{Kind: Chat, Model: req.Model, MaxTokens: req.MaxTokens, MaxCompletionTokens: req.MaxCompletionTokens, Temperature: req.Temperature, TopP: req.TopP, TopK: req.TopK, N: req.N, Stop: req.Stop, Stream: req.Stream, Extra: req.Extra, Origin: originOf(path, body, req.model, req.Model)}
 	c.IncludeUsage = req.Stream && req.IncludeUsage
 	switch path {
 	case OpenAIEmbeddings:
@@ -213,7 +213,7 @@ func (openai) Render(c *Request) (string, []byte, error) {
 		o.close(nil)
 		return openai{}.Traits().TokenizePath, b, nil
 	}
-	req := oaiRequest{Model: c.Model, MaxTokens: c.MaxTokens, Temperature: c.Temperature, TopP: c.TopP, TopK: c.TopK, N: c.N, Stop: c.Stop, Stream: c.Stream, Extra: c.Extra}
+	req := oaiRequest{Model: c.Model, MaxTokens: c.MaxTokens, MaxCompletionTokens: c.MaxCompletionTokens, Temperature: c.Temperature, TopP: c.TopP, TopK: c.TopK, N: c.N, Stop: c.Stop, Stream: c.Stream, Extra: c.Extra}
 	switch {
 	case c.Kind == Embed:
 		req.Input, req.Stream = c.Inputs, false
@@ -843,8 +843,6 @@ func (s *oaiStream) Close() error {
 func (openai) Traits() Traits {
 	return Traits{Responses: true, Choices: true, TokenizePath: openaiTokenize}
 }
-
-func (o openai) Native(req *Request) (string, []byte, error) { return native(o, req) }
 
 func (openai) ErrorMessage(body []byte) string { return errorField(body) }
 

@@ -155,6 +155,25 @@
 		font-weight: 500;
 		cursor: pointer;
 	}
+	.markdown :global(details.thinking) {
+		padding: 8px 12px;
+		font-size: var(--nebu-text-secondary);
+		color: var(--nebu-text-muted);
+		border-left: 2px solid var(--nebu-steel);
+		border-radius: 0 6px 6px 0;
+		background: color-mix(in srgb, var(--neo-background-color-secondary) 55%, transparent);
+	}
+	.markdown :global(details.thinking > summary) {
+		font-size: var(--nebu-text-caption);
+		color: var(--nebu-text-muted);
+		user-select: none;
+	}
+	.markdown :global(details.thinking .thinking-body) {
+		margin-top: 8px;
+	}
+	.markdown :global(details.thinking .thinking-body > :last-child) {
+		margin-bottom: 0;
+	}
 	.markdown :global(kbd) {
 		padding: 1px 4px;
 		font-family: var(--nebu-font-mono);

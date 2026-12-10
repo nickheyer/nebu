@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { create } from '@bufbuild/protobuf';
 	import { Code } from '@connectrpc/connect';
-	import { untrack } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { isCode, reason, rpc } from '#lib/api/transport.js';
 	import { canRecord, clock, Recorder, toWav } from '#lib/pages/chat/voice.svelte.js';
@@ -131,6 +131,13 @@
 	function free(url: string) {
 		if (url) URL.revokeObjectURL(url);
 	}
+
+	onDestroy(() => {
+		recorder.cancel();
+		free(clipUrl);
+		free(takeUrl);
+		free(trial);
+	});
 
 	function reset() {
 		recorder.cancel();

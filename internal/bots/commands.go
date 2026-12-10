@@ -193,7 +193,13 @@ func (r *runner) onInteraction(shardID int, i *discordgo.Interaction) {
 		count = int(o.IntValue())
 	}
 	in := &invocation{sess: sess, channelID: i.ChannelID, guildID: i.GuildID, user: user, interaction: i, private: private}
-	go r.command(in, role, str("prompt"), str("persona"), str("name"), attachment, count)
+	r.spawn(func() { r.command(in, role, str("prompt"), str("persona"), str("name"), attachment, count) })
+}
+
+func (r *runner) isBuiltinCommand(rest string) bool {
+	word, _, _ := strings.Cut(rest, " ")
+	role := r.roleOf(strings.ToLower(word))
+	return role != "" && !contains(r.spec.GetCommands().GetDisabled(), role)
 }
 
 // Handles a prefix command such as !imagine
@@ -444,8 +450,8 @@ func (r *runner) namedText(u *discordgo.User, text string) string {
 
 // Generation caption.
 func (r *runner) caption(who, prompt string) string {
-	if len(prompt) > 200 {
-		prompt = prompt[:200] + "…"
+	if cut := truncateRunes(prompt, 200); len(cut) < len(prompt) {
+		prompt = cut + "…"
 	}
 	return fmt.Sprintf("**%s** · %s", who, prompt)
 }

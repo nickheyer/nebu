@@ -217,7 +217,7 @@ func TestRetryAfter(t *testing.T) {
 		t.Fatalf("refusal %+v", f)
 	}
 	f.RetryAfter = 2100 * time.Millisecond
-	for _, c := range []Client{openai{}, anthropic{}, ollama{}, sdcpp{}} {
+	for _, c := range []Client{openai{}, anthropic{}, ollama{}} {
 		w := httptest.NewRecorder()
 		c.Error(w, *f)
 		if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "3" || !strings.Contains(w.Body.String(), "slow down") {

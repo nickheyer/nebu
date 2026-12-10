@@ -89,6 +89,7 @@ type olOptions struct {
 	TopK        *int
 	NumPredict  int
 	Stop        []string
+	Extra       map[string]json.RawMessage
 }
 
 func (o *olOptions) read(s *scan) error {
@@ -106,7 +107,7 @@ func (o *olOptions) read(s *scan) error {
 		case "stop":
 			o.Stop, err = s.strs()
 		default:
-			err = s.skip()
+			err = s.extra(&o.Extra, k)
 		}
 		return err
 	})
@@ -121,7 +122,7 @@ func (o *olOptions) appendTo(b *[]byte) {
 	}
 	w.numIf("num_predict", o.NumPredict)
 	w.strList("stop", o.Stop)
-	w.close(nil)
+	w.close(o.Extra)
 }
 
 type olRequest struct {

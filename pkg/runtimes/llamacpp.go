@@ -20,7 +20,7 @@ import (
 )
 
 // LlamaCpp serves GGUF models on CPU and supported GPU backends.
-type LlamaCpp struct{}
+type LlamaCpp struct{ BaseRuntime }
 
 func (LlamaCpp) ID() string   { return "llamacpp" }
 func (LlamaCpp) Name() string { return "llama.cpp" }
@@ -542,9 +542,6 @@ func llamaFile(p estimate.Params, name string) string {
 	return ""
 }
 
-func (LlamaCpp) Prepares(string) bool             { return false }
-func (LlamaCpp) Prepare(Launch) (*Command, error) { return nil, nil }
-func (LlamaCpp) PrepareTimeout() time.Duration    { return 0 }
 func (LlamaCpp) Health() Health {
 	return Health{Path: "/health", Interval: time.Second, SlowAfter: 10 * time.Minute}
 }

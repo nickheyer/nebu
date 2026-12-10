@@ -27,11 +27,6 @@ func (e emulated) Render(c *Request) (string, []byte, error) {
 	return e.Runtime.Render(foldTools(c))
 }
 
-// Takes no request natively, since the runtime it wraps cannot read the tools the client sent
-func (e emulated) Native(*Request) (string, []byte, error) {
-	return "", nil, bad("the runtime reads tools only from the prompt, so the request needs translating")
-}
-
 // Reads a whole answer, the calls the model wrote taken out of each choice's text
 func (e emulated) ParseResult(c *Request, body []byte) (*Result, error) {
 	res, err := e.Runtime.ParseResult(c, body)

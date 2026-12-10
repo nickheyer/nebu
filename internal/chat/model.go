@@ -48,7 +48,9 @@ type Request struct {
 	// The turns of a chat, or for Generate any system turns then one user turn per prompt
 	Messages    []Message
 	MaxTokens   int
-	Temperature *float64
+	// Preserves OpenAI max_completion_tokens spelling when the client used it.
+	MaxCompletionTokens bool
+	Temperature         *float64
 	TopP        *float64
 	TopK        *int
 	Stop        []string
@@ -72,6 +74,8 @@ type Request struct {
 	Inputs []Part
 	// Fields of the wire request no protocol maps, carried as they are
 	Extra map[string]json.RawMessage
+	// Extra Ollama options keys (seed, num_ctx, repeat_penalty, etc.) preserved across round-trips
+	OptionsExtra map[string]json.RawMessage
 	// The request as the client sent it, for a runtime that serves the client's endpoint itself
 	Origin *Origin
 }
@@ -256,29 +260,6 @@ func (r *Result) RunsOf(kind v1.ToolServerKind) int {
 // This choice and every one after it, in index order
 func (r *Result) All() []*Result {
 	return append([]*Result{r}, r.More...)
-}
-
-// Joins answers from separate calls into one answer of several choices, the i-th answer becoming choice i
-func Combine(answers []*Result) *Result {
-	out := *answers[0]
-	out.Choice, out.More, out.Usage = 0, nil, Usage{}
-	for i, a := range answers {
-		out.Usage.In += a.Usage.In
-		out.Usage.Out += a.Usage.Out
-		out.Usage.Cached += a.Usage.Cached
-		out.Usage.DraftOffered += a.Usage.DraftOffered
-		out.Usage.DraftAccepted += a.Usage.DraftAccepted
-		for _, round := range a.Usage.RoundsOrSelf() {
-			round.Choice = i
-			out.Usage.Rounds = append(out.Usage.Rounds, round)
-		}
-		if i > 0 {
-			c := *a
-			c.Choice, c.More, c.Usage = i, nil, Usage{}
-			out.More = append(out.More, &c)
-		}
-	}
-	return &out
 }
 
 // The answer's rounds, the answer itself as one round when the runtime lists none

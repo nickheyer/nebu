@@ -39,8 +39,9 @@ func (NebuHear) Variants() []Variant {
 	return []Variant{
 		{
 			ID:          "cpu",
-			Description: "CPU library",
-			Applies:     func(*v1.HostProfile) bool { return true },
+			Description: "CPU library on Linux",
+			Requires:    "Linux",
+			Applies:     func(h *v1.HostProfile) bool { return h.GetOs() == "linux" },
 			Vars:        func(*v1.HostProfile) map[string]string { return nil },
 		},
 	}
@@ -51,17 +52,19 @@ func (NebuHear) Sandbox() Sandbox {
 }
 
 func (NebuHear) Steps(b *Build) []Step {
-	boot := b.Out + "/boot"
+	tmp := b.Src + "/.ort-build"
+	boot := tmp + "/boot"
 	uv := boot + "/bin/uv"
-	env := map[string]string{"UV_PYTHON_INSTALL_DIR": b.Out + "/python"}
+	venv := tmp + "/venv"
+	env := map[string]string{"UV_PYTHON_INSTALL_DIR": tmp + "/python"}
 	return []Step{
 		{Name: "server", Command: command("go", "build", "-trimpath", "-ldflags=-s -w -X main.releaseVersion="+strings.TrimPrefix(b.Ref, "v"), "-o", b.Out+"/nebu-hear", "./cmd/nebu-hear"),
 			Env: map[string]string{"CGO_ENABLED": "0"}},
 		{Name: "boot", Command: command("python3", "-m", "venv", boot)},
 		{Name: "uv", Command: command(boot+"/bin/python", "-m", "pip", "install", "--upgrade", "pip", "uv")},
-		{Name: "venv", Command: command(uv, "venv", "--python", arg(b.Vars, "python"), b.Out+"/venv"), Env: env},
-		{Name: "install", Command: command(uv, "pip", "install", "--python", b.Out+"/venv/bin/python", pin("onnxruntime", arg(b.Vars, "onnxruntime"))), Env: env},
-		{Name: "library", Command: command("sh", "-c", `ln -sf "$(ls "$0"/venv/lib/python*/site-packages/onnxruntime/capi/libonnxruntime.so.* | head -n 1)" "$0"/libonnxruntime.so && test -e "$0"/libonnxruntime.so`, b.Out)},
+		{Name: "venv", Command: command(uv, "venv", "--python", arg(b.Vars, "python"), venv), Env: env},
+		{Name: "install", Command: command(uv, "pip", "install", "--python", venv+"/bin/python", pin("onnxruntime", arg(b.Vars, "onnxruntime"))), Env: env},
+		{Name: "library", Command: command("sh", "-c", `lib="$(ls "$1"/lib/python*/site-packages/onnxruntime/capi/libonnxruntime.so.* | head -n 1)" && cp -L "$lib" "$0"/libonnxruntime.so && test -s "$0"/libonnxruntime.so`, b.Out, venv)},
 	}
 }
 

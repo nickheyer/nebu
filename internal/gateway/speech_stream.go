@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,9 +61,8 @@ type streamConfig struct {
 	split  string
 	answer bool
 	paced  bool
-	// The route that speaks and what it takes, settled when the config is taken
-	route  string
-	traits *runtimes.SpeechTraits
+	// The route that speaks, settled when the config is taken
+	route string
 }
 
 // One thing written to the client: an event as JSON text, or audio as bytes
@@ -453,6 +451,9 @@ func (s *speechSocket) synthesize(ctx context.Context, cfg *streamConfig, u *str
 	if samples {
 		asked = formatPCM
 	}
+	if cfg.route != "" && !hasNonNull(req, "model") {
+		req["model"], _ = json.Marshal(cfg.route)
+	}
 	req["input"], _ = json.Marshal(text)
 	req["response_format"], _ = json.Marshal(asked)
 	body, err := json.Marshal(req)
@@ -480,12 +481,8 @@ func (s *speechSocket) synthesize(ctx context.Context, cfg *streamConfig, u *str
 	if !samples {
 		return spoke{file: raw}
 	}
-	rate, _ := strconv.Atoi(resp.Header.Get(headerSampleRate))
-	if rate <= 0 {
-		rate = defaultSpeechRate
-	}
-	clip := audio.Clip{Rate: rate, Samples: audio.Decode16(raw)}
-	if cfg.rate > 0 && cfg.rate != rate {
+	clip := decodeSpeechSamples(resp.Header, raw)
+	if cfg.rate > 0 && cfg.rate != clip.Rate {
 		clip = audio.Resample(clip, cfg.rate)
 	}
 	return spoke{samples: clip.Samples, rate: clip.Rate}
@@ -623,12 +620,31 @@ func (s *speechSocket) config(raw []byte) (*streamConfig, error) {
 			return nil, errors.New("sample_rate applies only to PCM and WAV, which the gateway can resample. Compressed audio uses the model sample rate.")
 		}
 	}
-	route, traits, failure := s.g.speakingRoute(s.ctx, s.who, cfg.model, cfg.voice)
+	route, _, failure := s.g.speakingRoute(s.ctx, s.who, cfg.model, cfg.voice)
 	if failure != nil {
 		return nil, failure
 	}
-	cfg.route, cfg.traits = route, traits
+	cfg.route = route
 	return cfg, nil
+}
+
+func hasNonNull(m map[string]json.RawMessage, key string) bool {
+	v, ok := m[key]
+	return ok && !isNull(v)
+}
+
+// Decodes a /v1/audio/speech PCM or WAV response into samples with its actual sample rate.
+func decodeSpeechSamples(h http.Header, raw []byte) audio.Clip {
+	if audio.IsWAV(raw) {
+		if clip, err := audio.ReadWAV(raw); err == nil && clip.Rate > 0 {
+			return clip
+		}
+	}
+	rate := answeredRate(h)
+	if rate <= 0 {
+		rate = defaultSpeechRate
+	}
+	return audio.Clip{Rate: rate, Samples: audio.Decode16(raw)}
 }
 
 // Why no route can speak for a request

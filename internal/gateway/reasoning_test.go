@@ -12,7 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/gateway/jinja"
+	"github.com/nickheyer/nebu/pkg/jinja"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/pkg/chattemplate"
 	"github.com/nickheyer/nebu/pkg/datalayer"

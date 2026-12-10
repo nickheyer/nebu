@@ -3,12 +3,9 @@ package instances
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net"
-	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -31,9 +28,6 @@ const (
 	// The model name the endpoint answers to, what a split route's target selects by
 	LabelServed = "served"
 )
-
-// Where a stable-diffusion.cpp server lists the generation modes it supports
-const sdcppCapabilities = "/sdcpp/v1/capabilities"
 
 // The model name a launch answers to, its served name param, else the formation name, else the instance name
 func ServedName(rec *v1.Instance) string {
@@ -208,7 +202,7 @@ func (m *Manager) endpoints(ctx context.Context, in *instance) ([]pools.Publishe
 	if rec.GetSlotId() != "" {
 		labels[LabelSlot] = rec.GetSlotId()
 	}
-	if modes := in.modesOf(); len(modes) > 0 {
+	if modes := runtimes.MediaModesOf(rec.GetInventory()); len(modes) > 0 {
 		labels[LabelModes] = strings.Join(modes, ",")
 	}
 	chattemplate.SetLabels(labels, m.chatTemplate(in))
@@ -253,7 +247,7 @@ func (m *Manager) chatTemplate(in *instance) *v1.ChatTemplate {
 	if tp.GetError() != "" || chattemplate.Probed(tp) {
 		return tp
 	}
-	if m.Store == nil || m.Runtimes.API(rec.GetRuntimeId()) == v1.ApiFlavor_API_FLAVOR_SDCPP || m.remote(rec.GetRuntimeId()) || chatless(in.rt, rec) {
+	if m.Store == nil || in.rt.Remote() || chatless(in.rt, rec) {
 		return nil
 	}
 	probed := chattemplate.Describe(m.launchTemplate(rec))
@@ -333,84 +327,6 @@ func (m *Manager) dropRoute(ctx context.Context, in *instance) {
 	}
 	m.Registrar.DropRoutes(ctx, ownerOf(rec.GetId()))
 	m.Registrar.Unpublish(ctx, ownerOf(rec.GetId()))
-}
-
-// Reads the img_gen and vid_gen modes a stable-diffusion.cpp server supports and, by mode, what a request may give
-// its model to work from: init_image, end_image, ref_images, ref_videos, ref_audios and the rest by the server's own
-// names, nil from a server that lists none, and what it makes of a request that leaves a setting out
-func diffusionModes(ctx context.Context, endpoint string) ([]string, map[string]map[string]bool, map[string]map[string]int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(endpoint, "/")+sdcppCapabilities, nil)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, nil, nil, fmt.Errorf("capabilities answered %d", resp.StatusCode)
-	}
-	return readCapabilities(raw)
-}
-
-// The settings of a generation a server lists its default for, by the server's own names
-var generationDefaults = []string{"width", "height", "batch_count", "video_frames", "fps"}
-
-// The modes, inputs and defaults in a capabilities answer, a feature that is not plainly on or off left out. The
-// defaults are by mode the size, count, frame count, frame rate and sample_steps a request that names none is made
-// at, one the server lists no number above zero for left out
-func readCapabilities(raw []byte) ([]string, map[string]map[string]bool, map[string]map[string]int, error) {
-	var caps struct {
-		SupportedModes []string                  `json:"supported_modes"`
-		FeaturesByMode map[string]map[string]any `json:"features_by_mode"`
-		DefaultsByMode map[string]map[string]any `json:"defaults_by_mode"`
-	}
-	if err := json.Unmarshal(raw, &caps); err != nil {
-		return nil, nil, nil, fmt.Errorf("capabilities: %w", err)
-	}
-	if len(caps.SupportedModes) == 0 {
-		return nil, nil, nil, fmt.Errorf("capabilities list no generation mode")
-	}
-	var defaults map[string]map[string]int
-	for mode, listed := range caps.DefaultsByMode {
-		set := map[string]int{}
-		for _, name := range generationDefaults {
-			if n, ok := listed[name].(float64); ok && n >= 1 {
-				set[name] = int(n)
-			}
-		}
-		if sampling, ok := listed["sample_params"].(map[string]any); ok {
-			if n, ok := sampling["sample_steps"].(float64); ok && n >= 1 {
-				set["sample_steps"] = int(n)
-			}
-		}
-		if len(set) > 0 {
-			if defaults == nil {
-				defaults = map[string]map[string]int{}
-			}
-			defaults[mode] = set
-		}
-	}
-	var inputs map[string]map[string]bool
-	for mode, features := range caps.FeaturesByMode {
-		for name, on := range features {
-			if on, plain := on.(bool); plain {
-				if inputs == nil {
-					inputs = map[string]map[string]bool{}
-				}
-				if inputs[mode] == nil {
-					inputs[mode] = map[string]bool{}
-				}
-				inputs[mode][name] = on
-			}
-		}
-	}
-	return caps.SupportedModes, inputs, defaults, nil
 }
 
 // Adds the KV event and replay addresses of a rank to its labels when its runtime publishes them

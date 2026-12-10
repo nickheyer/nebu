@@ -87,7 +87,7 @@ const (
 )
 
 // A runtime whose processes are fake
-type Runtime struct{}
+type Runtime struct{ runtimes.BaseRuntime }
 
 func (Runtime) ID() string                     { return RuntimeID }
 func (Runtime) Name() string                   { return "Fake" }

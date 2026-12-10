@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
@@ -42,7 +43,7 @@ func (NeMo) Variants() []Variant {
 			ID:          "py312",
 			Description: "Python 3.12, required by the Export-Deploy wheels",
 			Tools:       []string{"python3.12"},
-			Applies:     func(*v1.HostProfile) bool { return true },
+			Applies:     func(h *v1.HostProfile) bool { return h.GetOs() == "linux" && host.HasVendor(h, "nvidia") },
 			Vars:        func(*v1.HostProfile) map[string]string { return map[string]string{"python": "python3.12"} },
 		},
 	}

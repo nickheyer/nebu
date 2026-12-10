@@ -62,10 +62,34 @@ const inlineMath = {
 	}
 };
 
+const thinkBlock = {
+	name: 'thinkBlock',
+	level: 'block' as const,
+	start(src: string) {
+		const i = src.search(/<think>/i);
+		return i < 0 ? undefined : i;
+	},
+	tokenizer(this: { lexer: { blockTokens: (src: string, tokens?: Tokens.Generic[]) => Tokens.Generic[] } }, src: string) {
+		const m = /^<think>([\s\S]*?)(?:<\/think>[ \t]*(?:\r?\n|$)|$)/i.exec(src);
+		if (!m) return undefined;
+		const closed = /<\/think>[ \t]*(?:\r?\n|$)/i.test(m[0]);
+		const inner = (m[1] ?? '').trim();
+		const tokens = inner ? this.lexer.blockTokens(inner, []) : [];
+		return { type: 'thinkBlock', raw: m[0], text: inner, closed, tokens };
+	},
+	renderer(this: { parser: { parse: (tokens: Tokens.Generic[]) => string } }, token: Tokens.Generic) {
+		const closed = Boolean(token['closed']);
+		const inner = token.tokens ? this.parser.parse(token.tokens) : '';
+		const open = closed ? '' : ' open';
+		const label = closed ? 'Reasoning' : 'Reasoning…';
+		return `<details class="thinking"${open}><summary>${label}</summary><div class="thinking-body">${inner}</div></details>\n`;
+	}
+};
+
 const marked = new Marked({
 	gfm: true,
 	breaks: false,
-	extensions: [blockMath, inlineMath],
+	extensions: [thinkBlock, blockMath, inlineMath],
 	renderer: {
 		code({ text, lang }) {
 			const name = (lang ?? '').trim().split(/\s+/)[0] ?? '';

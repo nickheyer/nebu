@@ -230,16 +230,40 @@ type Client struct {
 	cfg        map[string]string
 	transports map[string]Transport
 	facets     Memo[[]*v1.Facet]
-	cache      sync.Map
+	cacheMu    sync.Mutex
+	cache      map[string]any
+	cacheOrder []string
 }
 
-// Initializes and caches a value for this client.
+const maxClientCache = 512
+
+// Initializes and caches a value for this client, evicting oldest entries past maxClientCache.
 func Cached[T any](c *Client, key string, build func() T) T {
-	if v, ok := c.cache.Load(key); ok {
+	c.cacheMu.Lock()
+	if v, ok := c.cache[key]; ok {
+		c.cacheMu.Unlock()
 		return v.(T)
 	}
-	v, _ := c.cache.LoadOrStore(key, build())
-	return v.(T)
+	c.cacheMu.Unlock()
+
+	built := build()
+
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+	if v, ok := c.cache[key]; ok {
+		return v.(T)
+	}
+	if c.cache == nil {
+		c.cache = map[string]any{}
+	}
+	if len(c.cacheOrder) >= maxClientCache {
+		evict := c.cacheOrder[0]
+		c.cacheOrder = c.cacheOrder[1:]
+		delete(c.cache, evict)
+	}
+	c.cache[key] = built
+	c.cacheOrder = append(c.cacheOrder, key)
+	return built
 }
 
 // Builds a client with source overrides applied to provider defaults.

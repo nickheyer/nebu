@@ -59,13 +59,13 @@ func (s *VoiceService) GetVoice(ctx context.Context, req *connect.Request[v1.Get
 
 func (s *VoiceService) CreateVoice(ctx context.Context, req *connect.Request[v1.CreateVoiceRequest]) (*connect.Response[v1.CreateVoiceResponse], error) {
 	owner, share := s.caller(req.Header())
-	v, err := s.voices.Create(ctx, owner, req.Msg.GetVoice(), req.Msg.GetSample(), req.Msg.GetText(), share)
+	v, err := s.voices.Create(voices.WithCallerHeaders(ctx, req.Header()), owner, req.Msg.GetVoice(), req.Msg.GetSample(), req.Msg.GetText(), share)
 	return reply(&v1.CreateVoiceResponse{Voice: v}, err)
 }
 
 func (s *VoiceService) UpdateVoice(ctx context.Context, req *connect.Request[v1.UpdateVoiceRequest]) (*connect.Response[v1.UpdateVoiceResponse], error) {
 	owner, share := s.caller(req.Header())
-	v, err := s.voices.Update(ctx, owner, req.Msg.GetVoice(), req.Msg.GetSample(), share)
+	v, err := s.voices.Update(voices.WithCallerHeaders(ctx, req.Header()), owner, req.Msg.GetVoice(), req.Msg.GetSample(), share)
 	return reply(&v1.UpdateVoiceResponse{Voice: v}, err)
 }
 
@@ -82,12 +82,12 @@ func (s *VoiceService) GetVoiceSample(ctx context.Context, req *connect.Request[
 
 func (s *VoiceService) PreviewVoice(ctx context.Context, req *connect.Request[v1.PreviewVoiceRequest]) (*connect.Response[v1.PreviewVoiceResponse], error) {
 	owner, _ := s.caller(req.Header())
-	clip, sample, err := s.voices.Preview(ctx, owner, req.Msg.GetVoice(), req.Msg.GetSample(), req.Msg.GetText())
+	clip, sample, err := s.voices.Preview(voices.WithCallerHeaders(ctx, req.Header()), owner, req.Msg.GetVoice(), req.Msg.GetSample(), req.Msg.GetText())
 	return reply(&v1.PreviewVoiceResponse{Audio: clip, Sample: sample}, err)
 }
 
 func (s *VoiceService) TranscribeSample(ctx context.Context, req *connect.Request[v1.TranscribeSampleRequest]) (*connect.Response[v1.TranscribeSampleResponse], error) {
-	text, sample, model, err := s.voices.Transcribe(ctx, req.Msg.GetSample(), req.Msg.GetLanguage())
+	text, sample, model, err := s.voices.Transcribe(voices.WithCallerHeaders(ctx, req.Header()), req.Msg.GetSample(), req.Msg.GetLanguage())
 	return reply(&v1.TranscribeSampleResponse{Text: text, Sample: sample, Model: model}, err)
 }
 

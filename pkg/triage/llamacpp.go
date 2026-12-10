@@ -143,6 +143,12 @@ func (LlamaCpp) Rules() []Rule {
 			},
 		},
 		{
+			ID:      "not-gguf",
+			Summary: "the file is not a GGUF model",
+			Hint:    "llama.cpp only loads GGUF files. Pull a GGUF quantization, or use a runtime that reads this model's format such as vLLM or SGLang",
+			Match:   allOf("invalid magic characters", "expected 'gguf'"),
+		},
+		{
 			// llama.cpp closes every failed load with these lines, whatever stopped it, so a rule that named the cause stands alone
 			ID:       "model-load",
 			Summary:  "the model failed to load",

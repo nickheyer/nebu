@@ -44,8 +44,13 @@ func weightBytes(g *formats.Group) uint64 {
 	return n
 }
 
-// Formats whose files do not say what model they are.
-func bare(g *formats.Group) bool { return g.FormatID == "diffusion" || g.FormatID == "onnx" }
+// Formats whose files do not self-describe what model kind they are.
+func (i *Inspector) bare(g *formats.Group) bool {
+	if i.Formats != nil {
+		return formats.IsOpaque(i.Formats.Get(g.FormatID))
+	}
+	return g.FormatID == "diffusion" || g.FormatID == "onnx"
+}
 
 // Paths a runtime names, a directory by its closing slash.
 type namedPaths map[string]bool
@@ -194,11 +199,11 @@ func (i *Inspector) checkpointOf(ctx context.Context, src sources.Source, model 
 		// always, and beside it when the repository is a speech model's or the group says nothing of itself
 		silent := true
 		for _, cg := range level {
-			if bare(cg) {
+			if i.bare(cg) {
 				continue
 			}
 			silent = false
-			if same(cg, g) || own && !filed && !bare(g) {
+			if same(cg, g) || own && !filed && !i.bare(g) {
 				continue
 			}
 			cd, err := i.own(ctx, src, model, cg)
@@ -304,7 +309,7 @@ func (i *Inspector) Beside(model *v1.Model, g *formats.Group, d *v1.Descriptor) 
 // What a speech checkpoint's slots resolve to: the files its group holds, and each part, stored already or pulled
 // with it. A part is required where a runtime says it loads it.
 func (i *Inspector) speechPicks(ctx context.Context, src sources.Source, model *v1.Model, g *formats.Group, f *blueprint.Family) []Pick {
-	picks := slices.DeleteFunc(languagePicks(f, g), func(p Pick) bool { return p.Err != nil })
+	picks := slices.DeleteFunc(i.languagePicks(f, g), func(p Pick) bool { return p.Err != nil })
 	d, err := i.Describe(ctx, src, model, g)
 	if err != nil {
 		return picks

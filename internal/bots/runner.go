@@ -47,9 +47,12 @@ type runner struct {
 	// Fetches attachments
 	web *http.Client
 
-	ctx    context.Context
-	cancel context.CancelFunc
-	done   chan struct{}
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan struct{}
+	wgMu    sync.Mutex
+	stopped bool
+	wg      sync.WaitGroup
 
 	mu     sync.Mutex
 	shards []*shard
@@ -220,14 +223,33 @@ func (r *runner) run() {
 				return
 			}
 			r.shardError(sh, err.Error())
-			go r.reopen(sh)
+			r.spawn(func() { r.reopen(sh) })
 		}
 	}
-	go r.presence()
-	go r.schedule()
-	go r.heartbeat()
+	r.spawn(r.presence)
+	r.spawn(r.schedule)
+	r.spawn(r.heartbeat)
 	<-r.ctx.Done()
 	r.closeAll()
+	r.wgMu.Lock()
+	r.stopped = true
+	r.wgMu.Unlock()
+	r.wg.Wait()
+}
+
+// Tracks a runner-owned background or handler goroutine so stop() waits for it to finish.
+func (r *runner) spawn(fn func()) {
+	r.wgMu.Lock()
+	if r.stopped {
+		r.wgMu.Unlock()
+		return
+	}
+	r.wg.Add(1)
+	r.wgMu.Unlock()
+	go func() {
+		defer r.wg.Done()
+		fn()
+	}()
 }
 
 // Opens one shard, reporting its state
@@ -388,7 +410,7 @@ func (r *runner) onReady(shardID int, ready *discordgo.Ready) {
 	r.activity("info", "shard", fmt.Sprintf("shard %d connected as %s", shardID, ready.User.Username), "", "", "", "")
 	r.refreshState()
 	if register {
-		go r.registerCommands(r.sessionOf(shardID))
+		r.spawn(func() { r.registerCommands(r.sessionOf(shardID)) })
 	}
 	// Compare actual shard count with Discord's recommendation.
 	if sess := r.sessionOf(shardID); sess != nil && shardID == r.firstShard() {

@@ -386,7 +386,7 @@ func (d *Daemon) tlsConfig() (*tls.Config, error) {
 	var err error
 	created := false
 	if t.GetCertFile() == generatedCert && t.GetKeyFile() == generatedKey {
-		hosts := auth.CertHosts(d.Config.GetListen(), d.Config.GetGateway().GetListen(), d.Config.GetMetrics().GetListen(), d.Config.GetMesh().GetListen(), d.Config.GetMesh().GetAdvertise())
+		hosts := auth.CertHosts(d.Config.GetListen(), d.Config.GetGateway().GetListen(), d.Config.GetMetrics().GetListen(), d.Config.GetScheduler().GetListen(), d.Config.GetMesh().GetListen(), d.Config.GetMesh().GetAdvertise())
 		cert, created, err = auth.LoadOrCreateCert(generatedCert, generatedKey, hosts, time.Now())
 	} else {
 		cert, err = tls.LoadX509KeyPair(t.GetCertFile(), t.GetKeyFile())

@@ -55,7 +55,17 @@ func (Format) Classify(p string) (formats.Claim, bool) {
 // Reads weight headers and adapter config metadata.
 func (Format) Read(ctx context.Context, open formats.Opener, g *formats.Group) (*v1.RawModel, error) {
 	raw, err := formats.EachWeight(ctx, open, g, func(ra io.ReaderAt, size int64) (map[string]string, []*v1.TensorInfo, error) {
-		if isTorch(g) {
+		torchFile := isTorch(g)
+		var head [9]byte
+		if n, _ := ra.ReadAt(head[:], 0); n == len(head) {
+			switch {
+			case head[0] == 'P' && head[1] == 'K':
+				torchFile = true
+			case head[8] == '{':
+				torchFile = false
+			}
+		}
+		if torchFile {
 			ck, err := torch.ReadZip(ra, size)
 			if err != nil {
 				return nil, nil, err

@@ -42,7 +42,7 @@ func (SDCpp) Variants() []Variant {
 			Requires:    "an NVIDIA device",
 			Applies:     func(h *v1.HostProfile) bool { return posix(h) && host.HasVendor(h, "nvidia") },
 			Vars: func(h *v1.HostProfile) map[string]string {
-				return map[string]string{"backend": "-DSD_CUDA=ON", "archs": "-DCMAKE_CUDA_ARCHITECTURES=" + cudaArchitectures(h)}
+				return map[string]string{"backend": "-DSD_CUDA=ON", "archs": cudaArchFlag(h)}
 			},
 		},
 		{
@@ -112,5 +112,5 @@ const sdcppQwen3VLEmbedTokens = `--- a/src/name_conversion.cpp
 `
 
 func (SDCpp) Patches() []Patch {
-	return []Patch{{ID: "qwen3-vl-hf-embed-tokens", Description: "Reads the token embeddings of Qwen3-VL text encoders saved in the Hugging Face layout", Content: []byte(sdcppQwen3VLEmbedTokens)}}
+	return []Patch{{ID: "qwen3-vl-hf-embed-tokens", Description: "Reads the token embeddings of Qwen3-VL text encoders saved in the Hugging Face layout", Content: []byte(sdcppQwen3VLEmbedTokens), Optional: true}}
 }

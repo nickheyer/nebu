@@ -240,9 +240,10 @@ func TestScalars(t *testing.T) {
 		{"completions", KindCompletions, `{"max_tokens":3,"max_output_tokens":9}`, false, 3},
 		{"responses", KindResponses, `{"max_output_tokens":9,"max_tokens":3}`, false, 9},
 		{"anthropic", KindAnthropicMessages, `{"max_tokens":1024,"stream":true}`, true, 1024},
-		{"ollama", KindOllamaChat, `{"options":{"temperature":0,"num_predict":64}}`, false, 64},
-		{"ollama infinite", KindOllamaGenerate, `{"options":{"num_predict":-1}}`, false, 0},
-		{"ollama ignores max_tokens", KindOllamaGenerate, `{"max_tokens":5}`, false, 0},
+		{"ollama", KindOllamaChat, `{"options":{"temperature":0,"num_predict":64}}`, true, 64},
+		{"ollama stream false", KindOllamaChat, `{"stream":false,"options":{"num_predict":64}}`, false, 64},
+		{"ollama infinite", KindOllamaGenerate, `{"options":{"num_predict":-1}}`, true, 0},
+		{"ollama ignores max_tokens", KindOllamaGenerate, `{"max_tokens":5}`, true, 0},
 		{"float bound", KindCompletions, `{"max_tokens":256.0}`, false, 256},
 		{"huge bound", KindCompletions, `{"max_tokens":1e40}`, false, 1<<31 - 1},
 		{"negative bound", KindCompletions, `{"max_tokens":-4}`, false, 0},
@@ -250,8 +251,8 @@ func TestScalars(t *testing.T) {
 		{"stream string", KindCompletions, `{"stream":"true"}`, false, 0},
 		{"embeddings", KindEmbeddings, `{"max_tokens":4}`, false, 0},
 		{"unknown", KindUnknown, `{"options":{"num_predict":8}}`, false, 8},
-		{"ollama options without bound", KindOllamaChat, `{"options":{"temperature":1}}`, false, 0},
-		{"ollama options not an object", KindOllamaChat, `{"options":null}`, false, 0},
+		{"ollama options without bound", KindOllamaChat, `{"options":{"temperature":1}}`, true, 0},
+		{"ollama options not an object", KindOllamaChat, `{"options":null}`, true, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

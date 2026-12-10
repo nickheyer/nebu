@@ -43,6 +43,30 @@ type Words struct {
 	Notes  []string
 }
 
+// A format that embeds model config and tokenizer inside its weight archive (such as GGUF or NeMo .nemo).
+type SelfContainedFormat interface {
+	Format
+	SelfContained() bool
+}
+
+// A format whose raw weight files carry no self-describing model kind metadata without repo/sidecar context.
+type OpaqueFormat interface {
+	Format
+	Opaque() bool
+}
+
+// IsSelfContained reports whether f embeds config and tokenizer inside its weight files.
+func IsSelfContained(f Format) bool {
+	sc, ok := f.(SelfContainedFormat)
+	return ok && sc.SelfContained()
+}
+
+// IsOpaque reports whether f's weight files lack self-describing model kind headers.
+func IsOpaque(f Format) bool {
+	op, ok := f.(OpaqueFormat)
+	return ok && op.Opaque()
+}
+
 // A format whose group is every weights file of a variant in a directory, with files beside them that another
 // format may claim.
 type Bundle interface {

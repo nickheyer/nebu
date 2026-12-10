@@ -97,7 +97,10 @@ func (d *DB) SetUserRole(ctx context.Context, provider, username string, role v1
 		if err := exec(`UPDATE users SET role = ? WHERE id = ?`, enumCol(role), id); err != nil {
 			return err
 		}
-		return exec(`UPDATE api_tokens SET role = ? WHERE provider = ? AND subject = ?`, enumCol(role), provider, id)
+		if err := exec(`UPDATE api_tokens SET role = ? WHERE provider = ? AND subject = ?`, enumCol(role), provider, id); err != nil {
+			return err
+		}
+		return exec(`UPDATE oauth_tokens SET role = ? WHERE provider = ? AND subject = ?`, enumCol(role), provider, id)
 	})
 }
 
@@ -117,6 +120,9 @@ func (d *DB) DeleteUser(ctx context.Context, username string) (string, error) {
 		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM api_tokens WHERE provider = ? AND subject = ?`, LocalProvider, id); err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM oauth_tokens WHERE provider = ? AND subject = ?`, LocalProvider, id); err != nil {
 		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id); err != nil {

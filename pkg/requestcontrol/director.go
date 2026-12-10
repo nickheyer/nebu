@@ -587,6 +587,16 @@ func (d *director) AttachBody(ctx context.Context, dec *Decision, body bodyparse
 	if in.Body, err = mutate(body, dec.TargetModel); err != nil {
 		return err
 	}
+	if in.Body != nil {
+		dec.Request.Prompt = in.Body.PromptText()
+		dec.Request.PromptTokenIDs = in.Body.PromptTokenIDs()
+		dec.Request.Streaming = in.Body.Stream()
+		dec.Request.PromptTokens = len(dec.Request.PromptTokenIDs)
+		if dec.Request.PromptTokens == 0 {
+			dec.Request.PromptTokens = (len(dec.Request.Prompt) + charsPerToken - 1) / charsPerToken
+		}
+		dec.Request.ExpectedOutputTokens = cmp.Or(in.Body.MaxTokens(), d.defaultOutput)
+	}
 	for _, batch := range d.topology.Batches(StagePreRequest) {
 		for _, p := range batch {
 			if err := d.preMutate(ctx, p, in, dec.Request); err != nil {
@@ -621,27 +631,31 @@ func (d *director) preMutate(ctx context.Context, p framework.Plugin, in *Inboun
 // Runs pre request batches in order, each plugin on its own copy merged back in batch order, then the batch's body mutators one by one
 func (d *director) preRequest(ctx context.Context, in *Inbound, req *framework.Request) error {
 	for _, batch := range d.topology.Batches(StagePreRequest) {
-		run := func(ctx context.Context, p framework.Plugin, r *framework.Request) error {
-			pp, ok := p.(PreRequestPlugin)
-			if !ok {
-				return nil
+		var pre []PreRequestPlugin
+		for _, p := range batch {
+			if pp, ok := p.(PreRequestPlugin); ok {
+				pre = append(pre, pp)
 			}
-			if err := guard(p, func() error { return pp.PreRequest(ctx, in, r) }); err != nil {
-				return fmt.Errorf("pre request plugin %s: %w", p.TypedName(), err)
+		}
+		run := func(ctx context.Context, pp PreRequestPlugin, r *framework.Request) error {
+			if err := guard(pp, func() error { return pp.PreRequest(ctx, in, r) }); err != nil {
+				return fmt.Errorf("pre request plugin %s: %w", pp.TypedName(), err)
 			}
 			return nil
 		}
-		if len(batch) == 1 {
-			if err := run(ctx, batch[0], req); err != nil {
+		switch len(pre) {
+		case 0:
+		case 1:
+			if err := run(ctx, pre[0], req); err != nil {
 				return err
 			}
-		} else {
+		default:
 			base := isolate(req)
-			copies := make([]*framework.Request, len(batch))
+			copies := make([]*framework.Request, len(pre))
 			for i := range copies {
 				copies[i] = isolate(req)
 			}
-			if err := parallel(ctx, len(batch), func(ctx context.Context, i int) error { return run(ctx, batch[i], copies[i]) }); err != nil {
+			if err := parallel(ctx, len(pre), func(ctx context.Context, i int) error { return run(ctx, pre[i], copies[i]) }); err != nil {
 				return err
 			}
 			for _, c := range copies {

@@ -7,31 +7,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/triage"
 )
 
 // Queue, running and KV gauges, the cache config and LoRA info gauges with their labels
-func (VLLM) Metrics() *v1.MetricNames {
-	return &v1.MetricNames{
-		QueuedRequests:       "vllm:num_requests_waiting",
-		RunningRequests:      "vllm:num_requests_running",
-		KvCacheUtilization:   "vllm:kv_cache_usage_perc",
-		CacheConfigInfo:      "vllm:cache_config_info",
-		BlockSizeLabel:       "block_size",
-		NumBlocksLabel:       "num_gpu_blocks",
-		LoraInfo:             "vllm:lora_requests_info",
-		MaxLoraLabel:         "max_lora",
-		RunningAdaptersLabel: "running_lora_adapters",
-		WaitingAdaptersLabel: "waiting_lora_adapters",
-		WorkCounter:          "vllm:prompt_tokens_total",
-		MetricsPath:          "/metrics",
-		HealthPath:           "/health",
-	}
-}
-
-func (VLLM) MetricsPort(_ map[string]string, port int) int { return port }
+func (VLLM) Metrics() *v1.MetricNames { return metricNamesOf(scrape.RuntimeVLLM) }
 
 // gRPC when the launch serves the Rust frontend's services, HTTP otherwise
 func (VLLM) AppProtocol(params map[string]string) v1.AppProtocol { return grpcProtocol(params) }

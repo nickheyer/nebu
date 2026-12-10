@@ -179,8 +179,43 @@ func parse(t *testing.T, text string) map[string]*dto.MetricFamily {
 	return fams
 }
 
+var (
+	customLabeledCaps = datalayer.MetricCapabilities{
+		QueuedRequests:          "nv_trt_llm_request_metrics",
+		QueuedRequestsMatch:     map[string]string{"request_type": "waiting"},
+		RunningRequests:         "nv_trt_llm_request_metrics",
+		RunningRequestsMatch:    map[string]string{"request_type": "scheduled"},
+		KVCacheUtilization:      "nv_trt_llm_kv_cache_block_metrics",
+		KVCacheUtilizationMatch: map[string]string{"kv_cache_block_type": "fraction"},
+		BlockSize:               "nv_trt_llm_kv_cache_block_metrics",
+		BlockSizeMatch:          map[string]string{"kv_cache_block_type": "tokens_per"},
+		NumBlocks:               "nv_trt_llm_kv_cache_block_metrics",
+		NumBlocksMatch:          map[string]string{"kv_cache_block_type": "max"},
+		WorkCounter:             "nv_inference_count",
+		Path:                    "/metrics",
+		MetricsPort:             8002,
+		HealthPath:              "/v2/health/ready",
+	}
+	customPathCaps = datalayer.MetricCapabilities{
+		QueuedRequests:     "trtllm_num_requests_waiting",
+		RunningRequests:    "trtllm_num_requests_running",
+		KVCacheUtilization: "trtllm_kv_cache_utilization",
+		BlockSize:          "trtllm_kv_cache_tokens_per_block",
+		NumBlocks:          "trtllm_kv_cache_max_blocks",
+		WorkCounter:        "trtllm_request_success_total",
+		Path:               "/prometheus/metrics",
+		HealthPath:         "/health",
+	}
+)
+
 func caps(t *testing.T, runtime string) datalayer.MetricCapabilities {
 	t.Helper()
+	switch runtime {
+	case "custom-labeled":
+		return customLabeledCaps.Clone()
+	case "custom-path":
+		return customPathCaps.Clone()
+	}
 	c, ok := Capabilities(runtime)
 	if !ok {
 		t.Fatalf("no capabilities for %s", runtime)
@@ -217,10 +252,10 @@ func TestExtractPerRuntime(t *testing.T) {
 			QueuedRequests: 7, RunningRequests: 2, KVCacheUtilization: 0.25, BlockSize: 1, NumGPUBlocks: 500000,
 			MaxLoRA: 8, RunningAdapters: set("sql"), WaitingAdapters: set(), Work: 12,
 		}},
-		{"triton", RuntimeTritonTRTLLM, tritonText, nil, nil, nil, labeled{}, datalayer.ServerMetrics{
+		{"custom labeled metrics", "custom-labeled", tritonText, nil, nil, nil, labeled{}, datalayer.ServerMetrics{
 			QueuedRequests: 9, RunningRequests: 6, KVCacheUtilization: 0.5, BlockSize: 64, NumGPUBlocks: 6000, Work: 80,
 		}},
-		{"trtllm-serve", RuntimeTRTLLMServe, trtllmServeText, nil, nil, nil, labeled{}, datalayer.ServerMetrics{
+		{"custom path metrics", "custom-path", trtllmServeText, nil, nil, nil, labeled{}, datalayer.ServerMetrics{
 			QueuedRequests: 4, RunningRequests: 8, KVCacheUtilization: 0.3, BlockSize: 32, NumGPUBlocks: 2000, Work: 9,
 		}},
 		{"llamacpp split slots", RuntimeLlamaCpp, llamaText, llamaSlots, llamaAdapters, nil, labeled{datalayer.LabelKVCapacity: "16384"}, datalayer.ServerMetrics{
@@ -466,7 +501,7 @@ func TestExtractFailures(t *testing.T) {
 }
 
 func TestCapabilitiesTable(t *testing.T) {
-	for _, rt := range []string{RuntimeVLLM, RuntimeSGLang, RuntimeTritonTRTLLM, RuntimeTRTLLMServe, RuntimeLlamaCpp, RuntimeNeMo} {
+	for _, rt := range []string{RuntimeVLLM, RuntimeSGLang, RuntimeLlamaCpp, RuntimeNeMo} {
 		t.Run(rt, func(t *testing.T) {
 			c := caps(t, rt)
 			if !c.Complete() || c.Path == "" || c.HealthPath == "" {
@@ -477,9 +512,9 @@ func TestCapabilitiesTable(t *testing.T) {
 	if _, ok := Capabilities("unknown"); ok {
 		t.Fatal("unknown runtime resolved")
 	}
-	c := caps(t, RuntimeTritonTRTLLM)
-	c.QueuedRequestsMatch["request_type"] = "mutated"
-	if caps(t, RuntimeTritonTRTLLM).QueuedRequestsMatch["request_type"] != "waiting" {
+	c := caps(t, RuntimeSGLang)
+	c.QueuedRequestsMatch["priority"] = "mutated"
+	if caps(t, RuntimeSGLang).QueuedRequestsMatch["priority"] != "" {
 		t.Fatal("caller mutation reached the table")
 	}
 }

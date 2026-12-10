@@ -13,6 +13,7 @@ import (
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/pkg/bodyparse"
 	"github.com/nickheyer/nebu/pkg/datalayer"
+	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
 	"github.com/nickheyer/nebu/pkg/requestcontrol"
 	"github.com/nickheyer/nebu/pkg/telemetry"
 	"github.com/nickheyer/nebu/pkg/transcode"
@@ -24,8 +25,8 @@ import (
 
 // Runtimes whose endpoints the gateway reaches over gRPC
 const (
-	runtimeVLLM   = "vllm"
-	runtimeSGLang = "sglang"
+	runtimeVLLM   = scrape.RuntimeVLLM
+	runtimeSGLang = scrape.RuntimeSGLang
 )
 
 // One shared gRPC connection per endpoint address, opened through the dialer when one is set
@@ -121,17 +122,20 @@ func (x *exchange) vllmCall(ctx context.Context, client *vllm.Client, ep datalay
 		if err != nil {
 			return nil, transcode.BadRequest("chat_template_kwargs: %v", err)
 		}
-		return client.ChatCompletions(ctx, body, tpl.With(kwargs), out.stream, call)
+		return client.ChatCompletions(ctx, body, tpl.WithOptions(kwargs, x.g.instances.StripsBillingHeader(ep.Labels()[datalayer.LabelInstance])), out.stream, call)
 	case chat.OpenAICompletions:
 		return client.Completions(ctx, out.body, out.stream, call)
 	}
 	return nil, transcode.NewError(http.StatusNotFound, "vLLM serves "+out.path+" over HTTP alone, and pool "+string(x.pool.ID)+" speaks gRPC")
 }
 
-// Takes chat_template_kwargs out of a chat body for the renderer through the body's document, leaving the body the transcoder reads
+// Takes chat_template_kwargs, reasoning_effort, and documents out of a chat body for the Jinja renderer,
+// leaving a clean OpenAI body the vLLM transcoder accepts.
 func templateKwargs(body []byte, doc bodyparse.Document) ([]byte, map[string]any, error) {
 	if doc == nil {
-		if !bytes.Contains(body, []byte(`"chat_template_kwargs"`)) {
+		if !bytes.Contains(body, []byte(`"chat_template_kwargs"`)) &&
+			!bytes.Contains(body, []byte(`"reasoning_effort"`)) &&
+			!bytes.Contains(body, []byte(`"documents"`)) {
 			return body, nil, nil
 		}
 		var err error
@@ -139,19 +143,50 @@ func templateKwargs(body []byte, doc bodyparse.Document) ([]byte, map[string]any
 			return nil, nil, err
 		}
 	}
-	raw, ok := doc.Field("chat_template_kwargs")
-	if !ok || string(raw) == "null" {
-		return doc.Bytes(), nil, nil
-	}
 	var kwargs map[string]any
-	if err := json.Unmarshal(raw, &kwargs); err != nil {
-		return nil, nil, err
+	cur := doc
+	if raw, ok := cur.Field("chat_template_kwargs"); ok && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &kwargs); err != nil {
+			return nil, nil, err
+		}
+		var err error
+		if cur, err = cur.WithField("chat_template_kwargs", []byte("null")); err != nil {
+			return nil, nil, err
+		}
 	}
-	stripped, err := doc.WithField("chat_template_kwargs", []byte("null"))
-	if err != nil {
-		return nil, nil, err
+	if raw, ok := cur.Field("reasoning_effort"); ok && string(raw) != "null" {
+		var effort string
+		if err := json.Unmarshal(raw, &effort); err != nil {
+			return nil, nil, err
+		}
+		if kwargs == nil {
+			kwargs = map[string]any{}
+		}
+		if _, set := kwargs["reasoning_effort"]; !set {
+			kwargs["reasoning_effort"] = effort
+		}
+		var err error
+		if cur, err = cur.WithField("reasoning_effort", []byte("null")); err != nil {
+			return nil, nil, err
+		}
 	}
-	return stripped.Bytes(), kwargs, nil
+	if raw, ok := cur.Field("documents"); ok && string(raw) != "null" {
+		var docs any
+		if err := json.Unmarshal(raw, &docs); err != nil {
+			return nil, nil, err
+		}
+		if kwargs == nil {
+			kwargs = map[string]any{}
+		}
+		if _, set := kwargs["documents"]; !set {
+			kwargs["documents"] = docs
+		}
+		var err error
+		if cur, err = cur.WithField("documents", []byte("null")); err != nil {
+			return nil, nil, err
+		}
+	}
+	return cur.Bytes(), kwargs, nil
 }
 
 // A transcoder reply as an HTTP response, its failures carried as their status and OpenAI error body

@@ -17,7 +17,7 @@ import (
 )
 
 // SGLangOmni serves speech and transcription models through SGLang's Omni pipelines on NVIDIA GPUs.
-type SGLangOmni struct{}
+type SGLangOmni struct{ BaseRuntime }
 
 func (SGLangOmni) ID() string   { return "sglang-omni" }
 func (SGLangOmni) Name() string { return "SGLang-Omni" }
@@ -133,10 +133,6 @@ func sglOverrides(raw string) ([]string, error) {
 	}
 	return args, nil
 }
-
-func (SGLangOmni) Prepares(string) bool             { return false }
-func (SGLangOmni) Prepare(Launch) (*Command, error) { return nil, nil }
-func (SGLangOmni) PrepareTimeout() time.Duration    { return 0 }
 
 // Health answers 503 until the warmup is done.
 func (SGLangOmni) Health() Health {

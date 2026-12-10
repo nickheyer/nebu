@@ -7,12 +7,13 @@ import { ChatFileSchema, ChatSettingsSchema, ChatTurnSchema, ConversationSchema,
 import { TraceToolCallSchema, type Trace, type TraceToolCall } from '#lib/proto/nebu/v1/gateway_pb.js';
 import type { ToolServerStatus } from '#lib/proto/nebu/v1/tools_pb.js';
 import type { Option } from '#lib/ui/fields/types.js';
+import { typeOf } from '#lib/pages/chat/voice.svelte.js';
 import { toast } from '#lib/shell/notify.svelte.js';
 
 export type Mode = 'text' | 'image' | 'video' | 'other';
 
 // A tool call waiting for the person to run or skip it
-export type PendingCall = { id: string; name: string; arguments: string; server?: ToolServerStatus };
+export type PendingCall = { id: string; name: string; arguments: string; server?: ToolServerStatus; serverRef?: string };
 
 // What a session does differently from the chat page's, every one unset there
 export type ChatOptions = {
@@ -66,6 +67,23 @@ function bytesOf(url: string): Uint8Array {
 	return out;
 }
 
+function mediaTypeOfDataUrl(url: string, fallback = 'image/png'): string {
+	const m = /^data:([^;,]+)/.exec(url);
+	return m?.[1]?.trim() || fallback;
+}
+
+function extOfMediaType(mt: string): string {
+	const sub = mt.toLowerCase().split(';')[0]?.split('/')[1] ?? 'png';
+	if (sub === 'jpeg') return 'jpg';
+	return sub.replace(/[^a-z0-9]/g, '') || 'png';
+}
+
+// Removes completed <think>...</think> blocks from prior assistant turns sent back in history when answer text remains
+function historyText(text: string): string {
+	const stripped = text.replace(/<think>[\s\S]*?<\/think>\s*/gi, '').trim();
+	return stripped || text;
+}
+
 // One open conversation, its turns, the request in flight, and the files it shows
 export class ChatSession {
 	conversation = $state<Conversation>(create(ConversationSchema, { id: crypto.randomUUID(), settings: create(ChatSettingsSchema, { dialect: 'openai', stream: true }) }));
@@ -106,8 +124,28 @@ export class ChatSession {
 		return this.#saved;
 	}
 
+	#setFile(id: string, url: string): void {
+		const prev = this.files[id];
+		if (prev && prev !== url && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+		this.files[id] = url;
+	}
+
+	#revokeFiles(keep?: Set<string>): void {
+		for (const [id, url] of Object.entries(this.files)) {
+			if (keep?.has(id)) continue;
+			if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+			delete this.files[id];
+		}
+	}
+
+	dispose(): void {
+		this.stop();
+		this.#revokeFiles();
+	}
+
 	newConversation(): void {
 		this.stop();
+		this.#revokeFiles();
 		const settings = clone(ChatSettingsSchema, this.settings);
 		this.conversation = create(ConversationSchema, { id: crypto.randomUUID(), settings });
 		this.#saved = '';
@@ -121,6 +159,7 @@ export class ChatSession {
 		try {
 			const res = await rpc.chat.getConversation({ id });
 			if (!res.conversation) throw new Error(`conversation ${id} not found`);
+			this.#revokeFiles();
 			this.conversation = res.conversation;
 			if (!this.conversation.settings) this.conversation.settings = create(ChatSettingsSchema, { dialect: 'openai', stream: true });
 			this.#saved = id;
@@ -136,7 +175,7 @@ export class ChatSession {
 		try {
 			const res = await rpc.chat.getChatFile({ id: f.id });
 			const blob = new Blob([new Uint8Array(res.data)], { type: f.mediaType });
-			this.files[f.id] = f.mediaType.startsWith('video/') ? URL.createObjectURL(blob) : await dataUrl(blob);
+			this.#setFile(f.id, f.mediaType.startsWith('video/') ? URL.createObjectURL(blob) : await dataUrl(blob));
 		} catch (err) {
 			toast.error(`${f.name || 'File'} failed to load`, reason(err));
 		}
@@ -167,6 +206,9 @@ export class ChatSession {
 			this.newConversation();
 			return false;
 		}
+		const keep = new Set<string>();
+		for (const t of c.turns) for (const f of [...t.images, ...t.media]) keep.add(f.id);
+		this.#revokeFiles(keep);
 		this.conversation.turns = c.turns;
 		this.conversation.title = c.title;
 		this.conversation.updatedAt = c.updatedAt;
@@ -253,11 +295,31 @@ export class ChatSession {
 		this.busy = false;
 	}
 
+	// Ensures all image and audio attachments referenced by existing turns are loaded as data URLs before sending
+	async #ensureTurnFiles(): Promise<void> {
+		const jobs: Promise<void>[] = [];
+		for (const t of this.turns) {
+			for (const f of t.images) {
+				if ((f.mediaType.startsWith('image/') || isAudio(f)) && !this.fileUrl(f)) {
+					jobs.push(this.loadFile(f));
+				}
+			}
+		}
+		if (jobs.length) await Promise.all(jobs);
+	}
+
 	// The messages the gateway sees for the turns so far, calls no tool turn answers left out
 	#messages(): ChatMessage[] {
 		const answered = new Set(this.turns.filter((t) => t.role === 'tool').map((t) => t.toolCallId));
 		return this.turns.map((t) => {
 			const calls = t.toolCalls.filter((c) => answered.has(c.id));
+			const images = t.images.filter((f) => f.mediaType.startsWith('image/')).map((f) => {
+				const url = this.fileUrl(f);
+				if (!url.startsWith('data:') && !url.startsWith('http://') && !url.startsWith('https://')) {
+					throw new Error(`${f.name || 'An image'} has not loaded, so it cannot be sent`);
+				}
+				return url;
+			});
 			const audio = t.images.filter(isAudio).map((f) => {
 				const url = this.fileUrl(f);
 				if (!url.startsWith('data:')) throw new Error(`${f.name || 'A recording'} has not loaded, so it cannot be sent`);
@@ -265,8 +327,8 @@ export class ChatSession {
 			});
 			return {
 				role: t.role as ChatMessage['role'],
-				text: t.text,
-				images: t.images.filter((f) => f.mediaType.startsWith('image/')).map((f) => this.fileUrl(f)).filter((u) => u.startsWith('data:') || u.startsWith('blob:')),
+				text: t.role === 'assistant' ? historyText(t.text) : t.text,
+				images: images.length ? images : undefined,
 				audio: audio.length ? audio : undefined,
 				toolCalls: calls.length ? calls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })) : undefined,
 				toolCallId: t.toolCallId || undefined
@@ -311,10 +373,11 @@ export class ChatSession {
 	// Keeps the files a person attached to a turn with the conversation, each shown from what was attached
 	async #keep(turn: ChatTurn, attachments: File[]): Promise<void> {
 		for (const file of attachments) {
-			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: file.type || 'image/png', sizeBytes: BigInt(file.size), name: file.name }), data: new Uint8Array(await file.arrayBuffer()) });
+			const mediaType = typeOf(file) || 'image/png';
+			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType, sizeBytes: BigInt(file.size), name: file.name }), data: new Uint8Array(await file.arrayBuffer()) });
 			if (!stored.file) continue;
 			turn.images.push(stored.file);
-			this.files[stored.file.id] = file.type.startsWith('video/') ? URL.createObjectURL(file) : await dataUrl(file);
+			this.#setFile(stored.file.id, mediaType.startsWith('video/') ? URL.createObjectURL(file) : await dataUrl(file));
 		}
 	}
 
@@ -361,21 +424,40 @@ export class ChatSession {
 		// Set once the answer has joined the turns, nothing that fails after it being a failure of the answer
 		let joined = false;
 		try {
+			await this.#ensureTurnFiles();
 			const calls: PendingCall[] = [];
+			let thinking = false;
 			for await (const ev of chat(params, this.#messages(), this.settings.approveTools, abort.signal)) {
 				switch (ev.type) {
 					case 'trace':
 						assistant.traceId = ev.id;
 						this.draftTrace = ev.id;
 						break;
+					case 'reasoning':
+						if (!assistant.firstTokenAt) assistant.firstTokenAt = timestampNow();
+						if (!thinking) {
+							this.draft += '<think>\n';
+							thinking = true;
+						}
+						this.draft += ev.text;
+						break;
 					case 'text':
 						if (!assistant.firstTokenAt) assistant.firstTokenAt = timestampNow();
+						if (thinking) {
+							this.draft += '\n</think>\n\n';
+							thinking = false;
+						}
 						this.draft += ev.text;
 						break;
 					case 'tool_call': {
+						if (thinking) {
+							this.draft += '\n</think>';
+							thinking = false;
+						}
 						const def = this.#serverOf(ev.name, servers);
-						calls.push({ id: ev.id, name: ev.name, arguments: ev.arguments, server: def });
-						assistant.toolCalls.push(create(TraceToolCallSchema, { id: ev.id, name: ev.name, arguments: ev.arguments, server: def ? def.ref || def.server?.name || '' : '' }));
+						const serverRef = def ? def.ref || def.server?.name || '' : '';
+						calls.push({ id: ev.id, name: ev.name, arguments: ev.arguments, server: def, serverRef });
+						assistant.toolCalls.push(create(TraceToolCallSchema, { id: ev.id, name: ev.name, arguments: ev.arguments, server: serverRef }));
 						break;
 					}
 					case 'usage':
@@ -387,6 +469,7 @@ export class ChatSession {
 						break;
 				}
 			}
+			if (thinking) this.draft += '\n</think>';
 			assistant.text = this.draft;
 			assistant.finishedAt = timestampNow();
 			this.#takeRan(assistant);
@@ -505,10 +588,11 @@ export class ChatSession {
 			const res = await images({ model: this.model, prompt, ...set({ width, height, steps, count }), references: await this.#references(asked) }, abort.signal);
 			assistant.traceId = res.trace;
 			for (const [i, url] of res.urls.entries()) {
-				const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: 'image/png', name: `image-${i + 1}.png` }), data: bytesOf(url) });
+				const mediaType = mediaTypeOfDataUrl(url, 'image/png');
+				const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType, name: `image-${i + 1}.${extOfMediaType(mediaType)}` }), data: bytesOf(url) });
 				if (stored.file) {
 					assistant.media.push(stored.file);
-					this.files[stored.file.id] = url;
+					this.#setFile(stored.file.id, url);
 				}
 			}
 			assistant.stop = 'stop';
@@ -557,7 +641,7 @@ export class ChatSession {
 				assistant.media.push(stored.file);
 				// Kept, so a download that fails here costs nothing: the video loads from the conversation instead
 				try {
-					this.files[stored.file.id] = URL.createObjectURL(await videoContent(job.id, abort.signal));
+					this.#setFile(stored.file.id, URL.createObjectURL(await videoContent(job.id, abort.signal)));
 				} catch {
 					void this.loadFile(stored.file);
 				}
@@ -607,12 +691,12 @@ function isAudio(f: ChatFile): boolean {
 	return f.mediaType.startsWith('audio/');
 }
 
-// Whether a gateway model takes images, makes images, or makes videos
+// Whether a gateway model chats, makes images, or makes videos. Omni models with completion stay text-capable.
 export function modelMode(m: ModelEntry | undefined): Mode {
 	if (!m) return 'text';
+	if (m.capabilities.includes('completion')) return 'text';
 	if (m.capabilities.includes('videos')) return 'video';
 	if (m.capabilities.includes('images')) return 'image';
-	if (m.capabilities.includes('completion')) return 'text';
 	return 'other';
 }
 

@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -23,20 +22,15 @@ import (
 	runtimev1 "github.com/nickheyer/nebu/pkg/transcode/gen/sglang/runtime/v1"
 )
 
-// fakeSGLang records pass-through requests and answers with scripted chunks, responses and info
+// fakeSGLang records pass-through requests and answers with scripted chunks and responses
 type fakeSGLang struct {
 	runtimev1.UnimplementedSglangServiceServer
-	mu      sync.Mutex
-	method  string
-	got     *runtimev1.OpenAIRequest
-	chunks  []*runtimev1.OpenAIStreamChunk
-	err     error
-	embed   *runtimev1.OpenAIResponse
-	healthy bool
-	load    string
-	rank    *int32
-	info    string
-	models  []*runtimev1.ModelCard
+	mu     sync.Mutex
+	method string
+	got    *runtimev1.OpenAIRequest
+	chunks []*runtimev1.OpenAIStreamChunk
+	err    error
+	embed  *runtimev1.OpenAIResponse
 }
 
 func (f *fakeSGLang) relay(method string, req *runtimev1.OpenAIRequest, s grpc.ServerStreamingServer[runtimev1.OpenAIStreamChunk]) error {
@@ -65,25 +59,6 @@ func (f *fakeSGLang) OpenAIEmbed(_ context.Context, req *runtimev1.OpenAIRequest
 	defer f.mu.Unlock()
 	f.method, f.got = "OpenAIEmbed", req
 	return f.embed, f.err
-}
-
-func (f *fakeSGLang) HealthCheck(context.Context, *runtimev1.HealthCheckRequest) (*runtimev1.HealthCheckResponse, error) {
-	return &runtimev1.HealthCheckResponse{Healthy: f.healthy}, f.err
-}
-
-func (f *fakeSGLang) GetLoad(_ context.Context, req *runtimev1.GetLoadRequest) (*runtimev1.GetLoadResponse, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.rank = req.DpRank
-	return &runtimev1.GetLoadResponse{JsonInfo: f.load}, nil
-}
-
-func (f *fakeSGLang) GetServerInfo(context.Context, *runtimev1.GetServerInfoRequest) (*runtimev1.GetServerInfoResponse, error) {
-	return &runtimev1.GetServerInfoResponse{JsonInfo: f.info}, nil
-}
-
-func (f *fakeSGLang) ListModels(context.Context, *runtimev1.ListModelsRequest) (*runtimev1.ListModelsResponse, error) {
-	return &runtimev1.ListModelsResponse{Models: f.models}, nil
 }
 
 func (f *fakeSGLang) seen() (string, *runtimev1.OpenAIRequest) {
@@ -281,51 +256,5 @@ func TestEmbeddings(t *testing.T) {
 	var te *transcode.Error
 	if !errors.As(err, &te) || te.Status != 400 || string(te.Body) != `{"error":{"message":"no"}}` {
 		t.Fatalf("error %v", err)
-	}
-}
-
-func TestInfo(t *testing.T) {
-	f := &fakeSGLang{
-		healthy: true,
-		load:    `[{"dp_rank":1,"num_reqs":3}]`,
-		info:    `{"max_total_num_tokens":4096}`,
-		models: []*runtimev1.ModelCard{
-			{Id: "base", Root: "/models/base", MaxModelLen: proto.Int32(8192)},
-			{Id: "lora-a", Root: "/adapters/a", Parent: proto.String("base")},
-		},
-	}
-	c := newClient(t, f)
-	ctx := context.Background()
-	if err := c.HealthCheck(ctx); err != nil {
-		t.Fatal(err)
-	}
-	load, err := c.GetLoad(ctx, proto.Int32(1))
-	if err != nil || string(load) != f.load || f.rank == nil || *f.rank != 1 {
-		t.Fatalf("load %s %v rank %v", load, err, f.rank)
-	}
-	if _, err := c.GetLoad(ctx, nil); err != nil || f.rank != nil {
-		t.Fatalf("all ranks load %v rank %v", err, f.rank)
-	}
-	info, err := c.GetServerInfo(ctx)
-	if err != nil || string(info) != f.info {
-		t.Fatalf("info %s %v", info, err)
-	}
-	models, err := c.ListModels(ctx)
-	want := []Model{{ID: "base", Root: "/models/base", MaxModelLen: 8192}, {ID: "lora-a", Root: "/adapters/a", Parent: "base"}}
-	if err != nil || !slices.Equal(models, want) {
-		t.Fatalf("models %+v %v", models, err)
-	}
-	f.healthy = false
-	if err := c.HealthCheck(ctx); !errors.Is(err, ErrUnhealthy) {
-		t.Fatalf("unhealthy check returned %v", err)
-	}
-	f.info = `{not json`
-	var te *transcode.Error
-	if _, err := c.GetServerInfo(ctx); !errors.As(err, &te) || te.Status != 502 || !strings.Contains(string(te.Body), "server info is not valid JSON") {
-		t.Fatalf("invalid info returned %v", err)
-	}
-	f.err = status.Error(codes.Unavailable, "down")
-	if err := c.HealthCheck(ctx); !errors.As(err, &te) || te.Status != 503 {
-		t.Fatalf("failed check returned %v", err)
 	}
 }

@@ -291,6 +291,9 @@ func partTokens(p Part) int {
 		return len(p.Tokens)
 	case "image":
 		return imageTokens(p)
+	case "audio":
+		// Approximate ~25-32 tokens/sec for encoded audio (~600 base64 chars/token for 16kHz PCM/WAV).
+		return max(1, len(p.Data)/600)
 	}
 	return 0
 }
@@ -312,19 +315,6 @@ func EstimateTokens(req *Request) int {
 	}
 	for _, in := range req.Inputs {
 		n += partTokens(in)
-	}
-	return n
-}
-
-// Estimates image tokens by area across every turn
-func ImageTokens(req *Request) int {
-	n := 0
-	for _, m := range req.Messages {
-		for _, p := range m.Parts {
-			if p.Type == "image" {
-				n += imageTokens(p)
-			}
-		}
 	}
 	return n
 }

@@ -111,18 +111,22 @@ type transcriptionRuntimes interface {
 // What a route's transcription endpoint does, nil when nothing says, which is taken as OpenAI's.
 func (g *Gateway) routeTranscription(rt *v1.Route) *runtimes.TranscriptionTraits {
 	pool, ok := g.routePool(rt)
-	if !ok {
-		return nil
-	}
-	if s, ok := g.instances.(transcriptionInstances); ok {
-		for _, ep := range g.store.Endpoints(pool.ID, nil) {
-			if t := s.Transcription(ep.Labels()[datalayer.LabelInstance]); t != nil {
-				return t
+	if ok {
+		if s, ok := g.instances.(transcriptionInstances); ok {
+			for _, ep := range g.store.Endpoints(pool.ID, nil) {
+				if t := s.Transcription(ep.Labels()[datalayer.LabelInstance]); t != nil {
+					return t
+				}
 			}
 		}
 	}
-	if r, ok := g.runtimes.(transcriptionRuntimes); ok && pool.Runtime != "" {
-		return r.Transcription(pool.Runtime, pool.Model)
+	if tc := rt.GetStatus().GetInventory().GetAudio().GetTranscription(); tc != nil {
+		return runtimes.TranscriptionTraitsFromProto(tc)
+	}
+	if ok && pool.Runtime != "" {
+		if r, ok := g.runtimes.(transcriptionRuntimes); ok {
+			return r.Transcription(pool.Runtime, pool.Model)
+		}
 	}
 	return nil
 }
