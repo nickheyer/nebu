@@ -14,7 +14,7 @@ import (
 // Server tools parse as provided tools with their limits, MCP endpoints as sources, and the API's rules hold
 func TestAnthropicProvidedTools(t *testing.T) {
 	body := func(tools string) []byte {
-		return []byte(fmt.Sprintf(`{"model":"m","max_tokens":10,"messages":[{"role":"user","content":"hi"}],"tools":[%s],"mcp_servers":[{"type":"url","url":"http://127.0.0.1:1/mcp","name":"tools","authorization_token":"tok","tool_configuration":{"allowed_tools":["echo"]}}]}`, tools))
+		return fmt.Appendf(nil, `{"model":"m","max_tokens":10,"messages":[{"role":"user","content":"hi"}],"tools":[%s],"mcp_servers":[{"type":"url","url":"http://127.0.0.1:1/mcp","name":"tools","authorization_token":"tok","tool_configuration":{"allowed_tools":["echo"]}}]}`, tools)
 	}
 	req, err := (anthropic{}).Parse(AnthropicMessages, body(`{"type":"web_search_20250305","name":"web_search","max_uses":8,"allowed_domains":["a.example"],"user_location":{"type":"approximate","country":"US"}},{"type":"web_fetch_20250910","name":"web_fetch","max_content_tokens":100},{"name":"Read","input_schema":{"type":"object"}}`))
 	if err != nil {

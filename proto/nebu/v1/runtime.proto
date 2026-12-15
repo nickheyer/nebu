@@ -234,6 +234,8 @@ message ReasoningCapabilities {
   repeated string efforts = 2;
   map<string, string> effort_descriptions = 3;
   string default_effort = 4;
+  // Whether thinking can be toggled on and off (for example via a chat template switch or provider flag).
+  bool toggle = 5;
 }
 
 // Launch capabilities shown in routes and model listings.

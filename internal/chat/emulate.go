@@ -210,13 +210,16 @@ func toolPrompt(tools []Tool, choice string) string {
 	for _, t := range tools {
 		fmt.Fprintf(&b, "\n## %s\n", t.Name)
 		if t.Description != "" {
-			b.WriteString(t.Description + "\n")
+			b.WriteString(t.Description)
+			b.WriteString("\n")
 		}
 		schema := strings.TrimSpace(string(t.Schema))
 		if schema == "" {
 			schema = `{"type":"object","properties":{}}`
 		}
-		b.WriteString("Arguments, as a JSON schema: " + schema + "\n")
+		b.WriteString("Arguments, as a JSON schema: ")
+		b.WriteString(schema)
+		b.WriteString("\n")
 	}
 	return strings.TrimSpace(b.String())
 }

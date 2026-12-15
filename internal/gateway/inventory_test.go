@@ -38,23 +38,26 @@ func publishLaunch(t *testing.T, h *harness, name string, params map[string]stri
 	}
 }
 
-// A model lists the reasoning effort levels it takes highest first, the provider's word on them and its default, and one that takes none lists nothing of them
+// A model lists the reasoning effort levels it takes highest first, the provider's word on them, its default, and whether thinking toggles, and one that takes none lists nothing of them
 func TestModelsListReasoning(t *testing.T) {
 	h := newHarness(t)
 	h.inst.mu.Lock()
 	h.inst.efforts = map[string]fakeEfforts{
-		"thinks": {levels: []string{"low", "medium", "high"}, about: map[string]string{"low": "Quick work"}, standard: "medium"},
-		"reads":  {levels: []string{"minimal", "max"}},
+		"thinks":  {levels: []string{"low", "medium", "high"}, about: map[string]string{"low": "Quick work"}, standard: "medium"},
+		"reads":   {levels: []string{"none", "minimal", "max"}, toggle: true},
+		"toggles": {toggle: true},
 	}
 	h.inst.mu.Unlock()
 	publishLaunch(t, h, "thinks", map[string]string{"n_ctx": "8192"}, 18011)
 	publishLaunch(t, h, "reads", map[string]string{"n_ctx": "8192"}, 18012)
-	publishLaunch(t, h, "plain", map[string]string{"n_ctx": "8192"}, 18013)
+	publishLaunch(t, h, "toggles", map[string]string{"n_ctx": "8192"}, 18013)
+	publishLaunch(t, h, "plain", map[string]string{"n_ctx": "8192"}, 18014)
 	waitFor(t, "every route listed", func() bool {
 		_, a := h.g.pools.Route("thinks")
 		_, b := h.g.pools.Route("reads")
-		_, c := h.g.pools.Route("plain")
-		return a && b && c
+		_, c := h.g.pools.Route("toggles")
+		_, d := h.g.pools.Route("plain")
+		return a && b && c && d
 	})
 	var listed struct {
 		Data []struct {
@@ -63,23 +66,28 @@ func TestModelsListReasoning(t *testing.T) {
 				Supported    []string          `json:"supported_efforts"`
 				Default      *string           `json:"default_effort"`
 				Descriptions map[string]string `json:"descriptions"`
+				Toggle       bool              `json:"toggle"`
 			} `json:"reasoning"`
 		} `json:"data"`
 	}
 	r := h.do(http.MethodGet, "/v1/models", "")
-	if err := json.Unmarshal(r.body, &listed); r.status != http.StatusOK || err != nil || len(listed.Data) != 3 {
+	if err := json.Unmarshal(r.body, &listed); r.status != http.StatusOK || err != nil || len(listed.Data) != 4 {
 		t.Fatalf("models %d %s %v", r.status, r.body, err)
 	}
 	for _, m := range listed.Data {
 		got := m.Reasoning
 		switch m.ID {
 		case "thinks":
-			if got == nil || !slices.Equal(got.Supported, []string{"high", "medium", "low"}) || got.Default == nil || *got.Default != "medium" || got.Descriptions["low"] != "Quick work" || len(got.Descriptions) != 1 {
+			if got == nil || !slices.Equal(got.Supported, []string{"high", "medium", "low"}) || got.Default == nil || *got.Default != "medium" || got.Descriptions["low"] != "Quick work" || len(got.Descriptions) != 1 || got.Toggle {
 				t.Fatalf("a model with a default listed as %+v in %s", got, r.body)
 			}
 		case "reads":
-			if got == nil || !slices.Equal(got.Supported, []string{"max", "minimal"}) || got.Default != nil || got.Descriptions != nil {
-				t.Fatalf("a model with no default listed as %+v in %s", got, r.body)
+			if got == nil || !slices.Equal(got.Supported, []string{"max", "minimal", "none"}) || got.Default != nil || got.Descriptions != nil || !got.Toggle {
+				t.Fatalf("a switched model with efforts listed as %+v in %s", got, r.body)
+			}
+		case "toggles":
+			if got == nil || len(got.Supported) != 0 || got.Default != nil || !got.Toggle {
+				t.Fatalf("a toggle-only model listed as %+v in %s", got, r.body)
 			}
 		default:
 			if got != nil {

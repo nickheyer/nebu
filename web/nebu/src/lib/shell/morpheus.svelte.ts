@@ -9,7 +9,7 @@ import { session as account } from '#lib/auth/session.svelte.js';
 import { enumLabel, plural } from '#lib/format.js';
 import { live } from '#lib/live/events.svelte.js';
 import { ChatSession, modelMode, type PendingCall } from '#lib/pages/chat/chat.svelte.js';
-import { effortOf } from '#lib/pages/chat/effort.svelte.js';
+import { reasoningRequest } from '#lib/pages/chat/effort.svelte.js';
 import { ChatTurnSchema, ConversationSchema, type ChatTurn } from '#lib/proto/nebu/v1/chat_pb.js';
 import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
 import { RouteState } from '#lib/proto/nebu/v1/gateway_pb.js';
@@ -65,7 +65,7 @@ let owner = $state('');
 // Whether what an ended task left behind is being read, no other one told meanwhile
 let telling = $state(false);
 
-const session = new ChatSession({ kept: false, runs, auto, effort: () => effortOf(entry()) });
+const session = new ChatSession({ kept: false, runs, auto, reasoning: () => reasoningRequest(entry()) });
 
 // The chosen route as the gateway lists it, with the reasoning effort levels its model takes
 function entry(): ModelEntry | undefined {

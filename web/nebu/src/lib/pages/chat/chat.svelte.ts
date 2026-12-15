@@ -23,8 +23,8 @@ export type ChatOptions = {
 	runs?: (call: PendingCall, signal?: AbortSignal) => Promise<{ text: string; failed: boolean } | undefined>;
 	// Whether a call the model made runs without waiting for the person
 	auto?: (call: PendingCall) => boolean;
-	// The reasoning effort every request asks for, empty for the route's own default
-	effort?: () => string;
+	// The reasoning effort or explicit thinking toggle every request asks for, empty for the route's own default
+	reasoning?: () => { effort?: string; thinking?: boolean };
 	answered?: (turn: ChatTurn) => void;
 };
 
@@ -340,6 +340,7 @@ export class ChatSession {
 	#params(servers: ToolServerStatus[]): ChatParams {
 		const s = this.settings;
 		const approved = s.approveTools ? servers.filter((x) => s.toolServers.includes(x.ref || x.server?.name || '')).flatMap((x) => x.tools.filter((t) => s.mutatingTools || t.readOnly).map((t) => ({ name: t.name, description: t.description, schema: t.schema }))) : [];
+		const r = this.#options.reasoning?.();
 		return {
 			model: this.model,
 			dialect: this.carriesAudio ? 'openai' : dialectOf(s.dialect),
@@ -354,7 +355,8 @@ export class ChatSession {
 			tools: approved,
 			toolServers: s.approveTools ? [] : s.toolServers,
 			mutatingTools: s.mutatingTools,
-			effort: this.#options.effort?.() || undefined
+			effort: r?.effort || undefined,
+			thinking: r?.thinking
 		};
 	}
 

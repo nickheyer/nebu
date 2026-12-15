@@ -9,6 +9,7 @@
 	import { routeNote, transcriberOptions, unsetVoice, voiceOptions as routeVoices } from '#lib/pages/voices/voices.js';
 	import { ChatImageSettingsSchema, ChatVideoSettingsSchema, type ChatSettings } from '#lib/proto/nebu/v1/chat_pb.js';
 	import { ToolServerState, type ToolServerStatus } from '#lib/proto/nebu/v1/tools_pb.js';
+	import { prefs } from '#lib/state/prefs.svelte.js';
 	import Checklist from '#lib/ui/fields/Checklist.svelte';
 	import Chips from '#lib/ui/fields/Chips.svelte';
 	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
@@ -145,6 +146,9 @@
 		</FieldRow>
 	</FormSection>
 	{#if !media}
+		<FormSection title="Display" info="Display settings apply to all conversations in this browser.">
+			<Switch bind:checked={prefs.chatHideThinking} label="Hide thinking" info="Visually hides reasoning blocks from the thread without changing what the model writes" />
+		</FormSection>
 		<FormSection title="Sampling" info="Leave settings empty to use the server defaults.">
 			<Slider bind:value={() => read('temperature'), (n) => write('temperature', n)} min={0} max={2} step={0.05} label="Temperature" resting="Server default" optional bounded={false} />
 			<Slider bind:value={() => read('topP'), (n) => write('topP', n)} min={0} max={1} step={0.01} label="Top p" resting="Server default" optional />

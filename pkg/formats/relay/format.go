@@ -19,9 +19,10 @@ const (
 	KeyAPI      = "relay.api"
 	KeyModel    = "relay.model"
 	KeyContext  = "relay.context"
-	// The reasoning effort levels the model takes as the JSON the reference holds them in, and its default among them
+	// The reasoning effort levels the model takes as the JSON the reference holds them in, its default among them, and whether thinking toggles
 	KeyEfforts = "relay.efforts"
 	KeyEffort  = "relay.effort"
+	KeyToggle  = "relay.toggle"
 )
 
 // The reasoning effort levels a stored reference's metadata names, lowest first, and the default among them, none when it names none
@@ -32,6 +33,9 @@ func Efforts(meta map[string]string) ([]sources.Effort, string) {
 	}
 	return levels, meta[KeyEffort]
 }
+
+// Whether a stored reference's metadata says thinking can be toggled on and off
+func Toggle(meta map[string]string) bool { return meta[KeyToggle] == "true" }
 
 // Largest reference file read
 const maxReference = 64 << 10
@@ -101,6 +105,9 @@ func (Format) Read(ctx context.Context, open formats.Opener, g *formats.Group) (
 			raw.Metadata[KeyEffort] = ref.Effort
 		}
 	}
+	if ref.Toggle {
+		raw.Metadata[KeyToggle] = "true"
+	}
 	return raw, nil
 }
 
@@ -120,7 +127,7 @@ func (Format) Precision(*v1.RawModel, string) formats.Words { return formats.Wor
 
 func (Format) Metadata(raw *v1.RawModel) map[string]string {
 	out := map[string]string{}
-	for _, k := range []string{KeyEndpoint, KeyAPI, KeyModel, KeyContext, KeyEfforts, KeyEffort} {
+	for _, k := range []string{KeyEndpoint, KeyAPI, KeyModel, KeyContext, KeyEfforts, KeyEffort, KeyToggle} {
 		if v := raw.GetMetadata()[k]; v != "" {
 			out[k] = v
 		}

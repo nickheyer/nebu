@@ -602,7 +602,11 @@ func (x *exchange) chat(ctx context.Context) {
 	}
 	x.t.Translated = !same
 	if traits.Strict && !same {
-		chat.DropExtras(creq)
+		if x.upstream == v1.ApiFlavor_API_FLAVOR_ANTHROPIC {
+			chat.ToAnthropic(creq)
+		} else {
+			chat.DropExtras(creq)
+		}
 	}
 	if creq.Kind == chat.Count {
 		x.count(ctx, creq)

@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -661,8 +660,8 @@ func (m *Manager) readTemplate(ctx context.Context, logf func(string, ...any), i
 		default:
 			logf("chat template %s renders no tools. The gateway writes them into the prompt and parses the calls", tpl.GetSource())
 		}
-		if tpl.GetReadsEffort() {
-			inv.Reasoning = &v1.ReasoningCapabilities{ReadsEffort: true, Efforts: slices.Clone(tpl.GetEfforts())}
+		if levels, toggle := chattemplate.ReasoningOptions(tpl); len(levels) > 0 || toggle {
+			inv.Reasoning = &v1.ReasoningCapabilities{ReadsEffort: tpl.GetReadsEffort(), Efforts: levels, Toggle: toggle}
 		}
 	}
 	in.update(func(r *v1.Instance) {

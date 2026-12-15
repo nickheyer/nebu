@@ -192,6 +192,8 @@ type Reference struct {
 	Efforts []Effort `json:"efforts,omitempty"`
 	// The level the provider lists as the model's default, empty when it lists none
 	Effort string `json:"effort,omitempty"`
+	// Whether thinking can be toggled on and off (e.g. non-mandatory OpenRouter reasoning or Anthropic thinking)
+	Toggle bool `json:"toggle,omitempty"`
 }
 
 // One reasoning effort level a model takes, with what its provider says of it
@@ -271,9 +273,10 @@ func (e modelEntry) context() uint64 {
 // https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs. OpenRouter lists reasoning.supported_efforts
 // and reasoning.default_effort: https://openrouter.ai/docs/api/api-reference/models/get-models. Anthropic lists capabilities.effort
 // with each level supported or not and no default: https://platform.claude.com/docs/en/api/models/list
-func (e modelEntry) efforts() ([]Effort, string) {
+func (e modelEntry) efforts() ([]Effort, string, bool) {
 	var levels []Effort
 	var standard string
+	var toggle bool
 	var own []Effort
 	if json.Unmarshal(e.SupportedReasoningLevels, &own) == nil {
 		levels = own
@@ -282,15 +285,22 @@ func (e modelEntry) efforts() ([]Effort, string) {
 	var router struct {
 		Default   string   `json:"default_effort"`
 		Supported []string `json:"supported_efforts"`
+		Mandatory *bool    `json:"mandatory"`
 	}
 	if json.Unmarshal(e.Reasoning, &router) == nil {
 		for _, l := range router.Supported {
 			levels = append(levels, Effort{Level: l})
 		}
 		standard = cmp.Or(standard, router.Default)
+		if router.Mandatory != nil && !*router.Mandatory {
+			toggle = true
+		}
 	}
 	var caps struct {
-		Effort map[string]json.RawMessage `json:"effort"`
+		Effort   map[string]json.RawMessage `json:"effort"`
+		Thinking struct {
+			Supported bool `json:"supported"`
+		} `json:"thinking"`
 	}
 	if json.Unmarshal(e.Capabilities, &caps) == nil {
 		for _, name := range slices.Sorted(maps.Keys(caps.Effort)) {
@@ -300,6 +310,9 @@ func (e modelEntry) efforts() ([]Effort, string) {
 			if name != "supported" && json.Unmarshal(caps.Effort[name], &level) == nil && level.Supported {
 				levels = append(levels, Effort{Level: name})
 			}
+		}
+		if caps.Thinking.Supported {
+			toggle = true
 		}
 	}
 	seen := map[string]bool{}
@@ -318,7 +331,7 @@ func (e modelEntry) efforts() ([]Effort, string) {
 	if !seen[standard] {
 		standard = ""
 	}
-	return levels, standard
+	return levels, standard, toggle
 }
 
 // Every model the provider lists to the caller
@@ -417,7 +430,7 @@ func (modelsAPI) Resolve(ctx context.Context, c *Client, repo, _ string) (*v1.Mo
 		for _, e := range list {
 			if e.ID == repo {
 				found, ref.Context = true, e.context()
-				ref.Efforts, ref.Effort = e.efforts()
+				ref.Efforts, ref.Effort, ref.Toggle = e.efforts()
 				break
 			}
 		}

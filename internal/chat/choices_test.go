@@ -174,7 +174,10 @@ func TestChoiceTraits(t *testing.T) {
 func BenchmarkParseStream(b *testing.B) {
 	var sse strings.Builder
 	for i := range 2000 {
-		sse.WriteString(`data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","system_fingerprint":"fp","choices":[{"index":0,"delta":{"content":"tok` + strings.Repeat("x", i%7) + `"},"finish_reason":null}]}` + "\n\n")
+		sse.WriteString(`data: {"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"m","system_fingerprint":"fp","choices":[{"index":0,"delta":{"content":"tok`)
+		sse.WriteString(strings.Repeat("x", i%7))
+		sse.WriteString(`"},"finish_reason":null}]}`)
+		sse.WriteString("\n\n")
 	}
 	sse.WriteString("data: [DONE]\n\n")
 	body := sse.String()

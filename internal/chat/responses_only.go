@@ -114,7 +114,9 @@ func (r responsesOnly) Render(c *Request) (string, []byte, error) {
 		o.key("reasoning")
 		w := begin(&b)
 		w.str("effort", effort)
-		w.str("summary", "auto")
+		if effort != "none" {
+			w.str("summary", "auto")
+		}
 		w.close(nil)
 	}
 	format, err := textFormat(c.Extra["response_format"])

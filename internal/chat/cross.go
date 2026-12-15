@@ -12,6 +12,10 @@ var antOnly = []string{"thinking", "output_config", "output_format", "metadata",
 
 // Rewrites what only the client's protocol defines into what a runtime speaking another protocol reads, reasoning fit to the template
 func Cross(req *Request, from v1.ApiFlavor, tpl *v1.ChatTemplate) error {
+	if from == v1.ApiFlavor_API_FLAVOR_OLLAMA {
+		crossOllamaThink(req)
+		return nil
+	}
 	if from != v1.ApiFlavor_API_FLAVOR_ANTHROPIC {
 		return nil
 	}

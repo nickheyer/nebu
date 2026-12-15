@@ -150,3 +150,28 @@ func TestReasoningLabels(t *testing.T) {
 		t.Fatalf("an unknown thinking label read as %v", got)
 	}
 }
+
+// ReasoningOptions prepends none when a template with efforts has a thinking switch and exposes toggle for switch-only templates
+func TestReasoningOptionsAndExplicitNone(t *testing.T) {
+	switchedEfforts := probed(fixture(t, effortTemplate))
+	levels, toggle := ReasoningOptions(switchedEfforts)
+	if !toggle || !slices.Equal(levels, []string{"none", "low", "medium", "xhigh"}) {
+		t.Fatalf("switched+efforts: levels %v toggle %v", levels, toggle)
+	}
+	switchedOnly := probed(fixture(t, corpus+"qwen3.jinja"))
+	levels, toggle = ReasoningOptions(switchedOnly)
+	if !toggle || len(levels) != 0 {
+		t.Fatalf("switched-only: levels %v toggle %v", levels, toggle)
+	}
+	always := probed(fixture(t, corpus+"gptoss.jinja"))
+	levels, toggle = ReasoningOptions(always)
+	if toggle || slices.Contains(levels, "none") || len(levels) != len(EffortLevels) {
+		t.Fatalf("always: levels %v toggle %v", levels, toggle)
+	}
+	// A template explicitly branching on reasoning_effort == 'none' records none without a separate thinking switch
+	noneTpl := `{%- set e = reasoning_effort | default('medium') %}{%- if e not in ('none', 'low', 'medium') %}{{ raise_exception('bad ' ~ e) }}{%- endif %}{%- for m in messages %}{{ m.content }}{%- endfor %}{%- if e == 'none' %}<think></think>{%- else %}<think>{{ e }}{%- endif %}`
+	got := probed(noneTpl)
+	if got.GetReasoningError() != "" || !slices.Equal(got.GetEfforts(), []string{"none", "low", "medium"}) {
+		t.Fatalf("explicit none template: %v", got)
+	}
+}

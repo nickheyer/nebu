@@ -42,13 +42,15 @@
 	import { canListen } from '#lib/audio/pcm.js';
 	import SettingsPanel from '#lib/pages/chat/SettingsPanel.svelte';
 	import Effort from '#lib/pages/chat/Effort.svelte';
-	import { effortOf } from '#lib/pages/chat/effort.svelte.js';
+	import { reasoningRequest } from '#lib/pages/chat/effort.svelte.js';
 	import Turn from '#lib/pages/chat/Turn.svelte';
 	import ArrowDownIcon from 'phosphor-svelte/lib/ArrowDownIcon';
 	import ArrowsInIcon from 'phosphor-svelte/lib/ArrowsInIcon';
 	import ArrowsOutIcon from 'phosphor-svelte/lib/ArrowsOutIcon';
 	import ChatsCircleIcon from 'phosphor-svelte/lib/ChatsCircleIcon';
 	import ChatsIcon from 'phosphor-svelte/lib/ChatsIcon';
+	import EyeIcon from 'phosphor-svelte/lib/EyeIcon';
+	import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlashIcon';
 	import MicrophoneIcon from 'phosphor-svelte/lib/MicrophoneIcon';
 	import MicrophoneSlashIcon from 'phosphor-svelte/lib/MicrophoneSlashIcon';
 	import PhoneCallIcon from 'phosphor-svelte/lib/PhoneCallIcon';
@@ -65,7 +67,7 @@
 	let { id = '' }: { id?: string } = $props();
 
 	const session = new ChatSession({
-		effort: (): string => effortOf(entry),
+		reasoning: () => reasoningRequest(entry),
 		// An answer read aloud as it was written is whole now
 		answered: (turn) => {
 			if (voice.auto && !call.on) voice.follow(turn.text, turn);
@@ -254,6 +256,7 @@
 	const quiet = $derived(shown.length === 0 && !session.busy);
 	// Theater gives the whole window to the thread, the app's rail and bars and the columns beside it standing down
 	const theater = $derived(prefs.chatTheater);
+	const hideThinking = $derived(prefs.chatHideThinking);
 	const columns = $derived(viewport.ultrawide && !theater);
 	// The settings stand beside the thread they tune wherever the window has the room, and open over it only on a narrow one
 	const settingsBeside = $derived(!viewport.mobile);
@@ -599,6 +602,11 @@
 		</span>
 		<Effort model={entry} />
 		<span class="tools">
+			{#if !media}
+				<NeoButton text aria-label={hideThinking ? 'Show thinking' : 'Hide thinking'} title={hideThinking ? 'Show thinking' : 'Hide thinking'} aria-pressed={hideThinking} color={hideThinking ? 'primary' : undefined} onclick={() => (prefs.chatHideThinking = !hideThinking)}>
+					{#snippet icon()}{#if hideThinking}<EyeSlashIcon size={20} />{:else}<EyeIcon size={20} />{/if}{/snippet}
+				</NeoButton>
+			{/if}
 			<NeoButton text aria-label={theater ? 'Leave theater mode' : 'Theater mode'} title={theater ? 'Leave theater mode (t)' : 'Theater mode (t)'} aria-pressed={theater} color={theater ? 'primary' : undefined} onclick={() => (prefs.chatTheater = !theater)}>
 				{#snippet icon()}{#if theater}<ArrowsInIcon size={20} />{:else}<ArrowsOutIcon size={20} />{/if}{/snippet}
 			</NeoButton>
@@ -639,6 +647,7 @@
 			{turn}
 			{session}
 			name={turn.role === 'user' ? userName : assistantName}
+			{hideThinking}
 			traceLinks={account.reads}
 			pending={turn === lastAssistant ? session.pending : []}
 			later={laterThan(turn)}
@@ -666,7 +675,7 @@
 				</div>
 			</Turn>
 		{:else}
-			<Turn turn={draftTurn} {session} name={assistantName} streaming />
+			<Turn turn={draftTurn} {session} name={assistantName} {hideThinking} streaming />
 		{/if}
 	{/if}
 {/snippet}

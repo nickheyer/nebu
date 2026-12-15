@@ -84,8 +84,8 @@ type Instances interface {
 	// batch_count, video_frames, fps and sample_steps, nil when the server listed none
 	MediaDefaults(instanceID, mode string) map[string]int
 	Audio(instanceID string) (caps []string, chats bool)
-	// The reasoning effort levels the instance's model takes, lowest first, what its provider says of each, and the default its provider lists, none when it takes none
-	Efforts(instanceID string) (levels []string, about map[string]string, standard string)
+	// The reasoning effort levels the instance's model takes, lowest first, what its provider says of each, the default its provider lists, and whether thinking toggles on and off
+	Efforts(instanceID string) (levels []string, about map[string]string, standard string, toggle bool)
 	// The chat template the instance's model carries, rendered for prompts sent over gRPC
 	Template(instanceID string) (*chattemplate.Template, error)
 	// Loads an adapter from its directory into a ready instance under the name requests use for it

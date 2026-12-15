@@ -79,10 +79,13 @@ func antReasoning(req *Request, tpl *v1.ChatTemplate) (map[string]json.RawMessag
 		return nil, unrendered(req.Model, tpl)
 	}
 	switch {
-	case ask.off && tpl.GetThinking() == v1.Thinking_THINKING_ALWAYS:
-		return nil, bad("thinking cannot be disabled for model %s. Its chat template has no option to disable reasoning.", req.Model)
 	case ask.off && tpl.GetThinking() == v1.Thinking_THINKING_SWITCHED:
 		return mapped, setSwitch(req.Extra, mapped, tpl.GetThinkingSwitch(), false)
+	case ask.off && tpl.GetReadsEffort() && slices.Contains(tpl.GetEfforts(), "none"):
+		mapped["reasoning_effort"] = appendStr(nil, "none")
+		return mapped, nil
+	case ask.off && tpl.GetThinking() == v1.Thinking_THINKING_ALWAYS:
+		return nil, bad("thinking cannot be disabled for model %s. Its chat template has no option to disable reasoning.", req.Model)
 	case ask.off:
 		return mapped, nil
 	case ask.on && tpl.GetThinking() == v1.Thinking_THINKING_SWITCHED:
@@ -130,35 +133,140 @@ func nearestEffort(model, asked string, tpl *v1.ChatTemplate) (string, error) {
 	return "", nil
 }
 
-// Refuses a reasoning_effort the template behind the endpoint does not take, turning none into the template's thinking switch
+// Refuses a reasoning_effort the template behind the endpoint does not take, turning none or reasoning.enabled into the template's thinking switch
 func FitEffort(req *Request, tpl *v1.ChatTemplate) (bool, error) {
-	raw, ok := req.Extra["reasoning_effort"]
+	if tpl == nil || req.Kind != Chat && req.Kind != Count {
+		return false, nil
+	}
+	var ro struct {
+		Enabled *bool  `json:"enabled"`
+		Effort  string `json:"effort"`
+	}
+	hasObj := false
+	if raw, ok := req.Extra["reasoning"]; ok && len(raw) > 0 && raw[0] == '{' {
+		if json.Unmarshal(raw, &ro) == nil && (ro.Enabled != nil || ro.Effort != "") {
+			hasObj = true
+		}
+	}
 	var effort string
-	if !ok || tpl == nil || req.Kind != Chat && req.Kind != Count || json.Unmarshal(raw, &effort) != nil || effort == "" {
+	if raw, ok := req.Extra["reasoning_effort"]; ok {
+		json.Unmarshal(raw, &effort)
+	}
+	if !hasObj && effort == "" {
 		return false, nil
 	}
 	if !rendered(tpl) {
 		return false, unrendered(req.Model, tpl)
 	}
-	if effort == "none" {
-		switch tpl.GetThinking() {
-		case v1.Thinking_THINKING_ALWAYS:
-			return false, bad("reasoning_effort none is unsupported for model %s. Its chat template has no option to disable reasoning.", req.Model)
-		case v1.Thinking_THINKING_SWITCHED:
+	if hasObj {
+		delete(req.Extra, "reasoning")
+		if ro.Enabled != nil && !*ro.Enabled {
+			delete(req.Extra, "reasoning_effort")
+			return disableThinking(req, tpl, true)
+		}
+		if ro.Enabled != nil && *ro.Enabled && tpl.GetThinking() == v1.Thinking_THINKING_SWITCHED {
 			mapped := map[string]json.RawMessage{}
-			if err := setSwitch(req.Extra, mapped, tpl.GetThinkingSwitch(), false); err != nil {
+			if err := setSwitch(req.Extra, mapped, tpl.GetThinkingSwitch(), true); err != nil {
 				return false, err
 			}
-			delete(req.Extra, "reasoning_effort")
 			req.Extra = mergeExtra(req.Extra, mapped)
+		}
+		if ro.Effort != "" && effort == "" {
+			effort = ro.Effort
+			if effort != "none" {
+				req.Extra = mergeExtra(req.Extra, map[string]json.RawMessage{"reasoning_effort": appendStr(nil, effort)})
+			}
+		}
+		if effort == "" {
 			return true, nil
 		}
-		return false, nil
+	}
+	if effort == "none" {
+		return disableThinking(req, tpl, hasObj)
 	}
 	if !tpl.GetReadsEffort() || slices.Contains(tpl.GetEfforts(), effort) {
-		return false, nil
+		return hasObj, nil
 	}
 	return false, bad("reasoning_effort %s is not a level model %s takes, it takes %s", effort, req.Model, levelList(tpl.GetEfforts()))
+}
+
+// Translates a request to turn thinking off for the template behind the endpoint, refusing when the template always thinks
+func disableThinking(req *Request, tpl *v1.ChatTemplate, changed bool) (bool, error) {
+	switch {
+	case tpl.GetThinking() == v1.Thinking_THINKING_SWITCHED:
+		mapped := map[string]json.RawMessage{}
+		if err := setSwitch(req.Extra, mapped, tpl.GetThinkingSwitch(), false); err != nil {
+			return false, err
+		}
+		delete(req.Extra, "reasoning_effort")
+		req.Extra = mergeExtra(req.Extra, mapped)
+		return true, nil
+	case tpl.GetReadsEffort() && slices.Contains(tpl.GetEfforts(), "none"):
+		if _, ok := req.Extra["reasoning_effort"]; !ok {
+			req.Extra = mergeExtra(req.Extra, map[string]json.RawMessage{"reasoning_effort": appendStr(nil, "none")})
+			return true, nil
+		}
+		return changed, nil
+	case tpl.GetThinking() == v1.Thinking_THINKING_ALWAYS:
+		return false, bad("reasoning_effort none is unsupported for model %s. Its chat template has no option to disable reasoning.", req.Model)
+	}
+	return changed, nil
+}
+
+// Rewrites Ollama's think setting into OpenAI reasoning fields so FitEffort or a downstream provider honors it
+func crossOllamaThink(req *Request) {
+	raw, ok := req.Extra["think"]
+	if !ok {
+		return
+	}
+	delete(req.Extra, "think")
+	var on bool
+	if json.Unmarshal(raw, &on) == nil {
+		if !on {
+			req.Extra = mergeExtra(req.Extra, map[string]json.RawMessage{"reasoning_effort": appendStr(nil, "none")})
+		} else {
+			req.Extra = mergeExtra(req.Extra, map[string]json.RawMessage{"reasoning": json.RawMessage(`{"enabled":true}`)})
+		}
+		return
+	}
+	var level string
+	if json.Unmarshal(raw, &level) == nil && level != "" {
+		req.Extra = mergeExtra(req.Extra, map[string]json.RawMessage{"reasoning_effort": appendStr(nil, level)})
+	}
+}
+
+// Drops unmapped fields for a strict Anthropic runtime while translating reasoning controls into thinking and output_config
+func ToAnthropic(req *Request) {
+	mapped := map[string]json.RawMessage{}
+	var effort string
+	if raw, ok := req.Extra["reasoning_effort"]; ok {
+		json.Unmarshal(raw, &effort)
+	}
+	var ro struct {
+		Enabled *bool  `json:"enabled"`
+		Effort  string `json:"effort"`
+	}
+	if raw, ok := req.Extra["reasoning"]; ok && len(raw) > 0 && raw[0] == '{' {
+		json.Unmarshal(raw, &ro)
+	}
+	if effort == "" && ro.Effort != "" {
+		effort = ro.Effort
+	}
+	switch {
+	case effort == "none" || (ro.Enabled != nil && !*ro.Enabled):
+		mapped["thinking"] = json.RawMessage(`{"type":"disabled"}`)
+	default:
+		if ro.Enabled != nil && *ro.Enabled {
+			mapped["thinking"] = json.RawMessage(`{"type":"adaptive"}`)
+		}
+		if effort != "" {
+			mapped["output_config"] = json.RawMessage(`{"effort":` + string(appendStr(nil, effort)) + `}`)
+		}
+	}
+	DropExtras(req)
+	if len(mapped) > 0 {
+		req.Extra = mapped
+	}
 }
 
 // Whether a render of the template found how it takes reasoning settings

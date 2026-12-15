@@ -13,6 +13,7 @@
 	import KeyRows, { type KeyRow } from '#lib/ui/KeyRows.svelte';
 	import ListRow from '#lib/ui/ListRow.svelte';
 	import Markdown from '#lib/ui/Markdown.svelte';
+	import { stripThinking } from '#lib/ui/markdown.js';
 	import Pop from '#lib/ui/Pop.svelte';
 	import Screen from '#lib/ui/Screen.svelte';
 	import Str from '#lib/ui/Str.svelte';
@@ -33,6 +34,7 @@
 		name,
 		pending = [],
 		streaming = false,
+		hideThinking = false,
 		traceLinks = false,
 		// Messages that follow this one in the thread, which a rewrite of it removes
 		later = 0,
@@ -48,6 +50,7 @@
 		name: string;
 		pending?: PendingCall[];
 		streaming?: boolean;
+		hideThinking?: boolean;
 		traceLinks?: boolean;
 		later?: number;
 		onedit?: (text: string) => void;
@@ -81,8 +84,11 @@
 	// The one reading worth a glance, the speed when it was measured and the size of the answer otherwise
 	const reading = $derived(tps !== undefined ? tokensPerSecond(tps) : turn.completionTokens ? plural(turn.completionTokens, 'token') : '');
 	const initial = $derived((name.trim()[0] ?? '?').toUpperCase());
+	const visibleText = $derived(hideThinking && !user ? stripThinking(turn.text) : turn.text);
+	const hiddenThinking = $derived(hideThinking && !user && visibleText !== turn.text);
+	const editBase = $derived(hiddenThinking && visibleText ? visibleText : turn.text);
 	const editable = $derived(onedit !== undefined && turn.media.length === 0);
-	const aloud = $derived(turn.role === 'assistant' && turn.text !== '' && voice.can);
+	const aloud = $derived(turn.role === 'assistant' && visibleText !== '' && voice.can);
 	const speaking = $derived(aloud && voice.playing === turn.id);
 	// Messages asking again from this one removes beyond the one answer it writes anew
 	const beyond = $derived(Math.max(0, user ? later - 1 : later));
@@ -92,7 +98,7 @@
 	let box = $state<HTMLDivElement>();
 
 	async function startEdit() {
-		draft = turn.text;
+		draft = editBase;
 		editing = true;
 		await tick();
 		const area = box?.querySelector('textarea');
@@ -101,7 +107,7 @@
 	}
 
 	function saveEdit() {
-		if (draft.trim() === '' || (draft === turn.text && !user)) return;
+		if (draft.trim() === '' || (draft === editBase && !user)) return;
 		editing = false;
 		onedit?.(draft);
 	}
@@ -171,14 +177,16 @@
 						{#if later > 0 && user}Saving removes the {plural(later, 'message')} after this one and regenerates the response{:else if later > 0}Saving removes the {plural(later, 'message')} after this one{:else if user}Saving regenerates the response{/if}
 					</span>
 					<NeoButton text onclick={() => (editing = false)}>Cancel</NeoButton>
-					<NeoButton class="primary" elevation={2} disabled={draft.trim() === '' || (draft === turn.text && !user)} onclick={saveEdit}>{user ? 'Save and regenerate' : 'Save'}</NeoButton>
+					<NeoButton class="primary" elevation={2} disabled={draft.trim() === '' || (draft === editBase && !user)} onclick={saveEdit}>{user ? 'Save and regenerate' : 'Save'}</NeoButton>
 				</div>
 			</div>
 		{:else}
 			{#if children}
 				{@render children()}
-			{:else if turn.text}
-				<Markdown source={turn.text} />
+			{:else if visibleText}
+				<Markdown source={visibleText} />
+			{:else if hiddenThinking && !streaming && !turn.media.length && !turn.toolCalls.length && !turn.error && turn.stop !== 'cancelled'}
+				<span class="secondary">Thinking is hidden</span>
 			{/if}
 			{#if turn.media.length}
 				<Row gap={8}>
@@ -240,7 +248,7 @@
 	</div>
 	{#if !streaming && !editing && (onedit || onretry || ondelete)}
 		<footer class="acts">
-			{#if turn.text}<CopyButton text={turn.text} label="Copy the text" />{/if}
+			{#if visibleText || turn.text}<CopyButton text={visibleText || turn.text} label="Copy the text" />{/if}
 			{#if aloud}<TurnAction label={speaking ? 'Stop reading aloud' : 'Read aloud'} icon={speaking ? StopIcon : SpeakerHighIcon} onact={() => voice.toggle(turn)} />{/if}
 			{#if editable}<TurnAction label="Edit" icon={PencilSimpleIcon} onact={startEdit} />{/if}
 			{#if onretry}

@@ -1,4 +1,4 @@
-// How hard a chat asks its model to reason: the levels the model itself takes, the one its provider lists as its default, and the one the person last chose for it
+// How hard a chat asks its model to reason: the levels the model itself takes, whether its thinking toggles on/off, the one its provider lists as its default, and the one the person last chose for it
 import type { ModelEntry } from '#lib/api/gateway.js';
 import { capitalize } from '#lib/format.js';
 import { prefs } from '#lib/state/prefs.svelte.js';
@@ -7,15 +7,24 @@ import type { Option } from '#lib/ui/fields/types.js';
 // The levels in rising order, one a model lists that is none of these keeping its own place
 const ladder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 // A level as the providers' own interfaces word it, capitalized where they word it no other way
-const names: Record<string, string> = { xhigh: 'Extra high' };
+const names: Record<string, string> = { none: 'Off', on: 'On', xhigh: 'Extra high' };
 
 function effortLabel(level: string): string {
 	return names[level] ?? capitalize(level);
 }
 
-// The levels a model takes, lowest first, none for a model that takes none
+// Whether the model toggles thinking on/off without separate effort levels
+export function isThinkingToggle(model: ModelEntry | undefined): boolean {
+	return model?.reasoning?.toggle === true && (model.reasoning.supported_efforts?.length ?? 0) === 0;
+}
+
+// The levels a model takes, lowest first (with 'none' when thinking can be disabled, or ['none', 'on'] for a binary thinking switch), empty for a model that takes neither
 export function effortLevels(model: ModelEntry | undefined): string[] {
-	return [...(model?.reasoning?.supported_efforts ?? [])].reverse();
+	const supported = [...(model?.reasoning?.supported_efforts ?? [])].reverse();
+	const toggle = model?.reasoning?.toggle === true;
+	if (supported.length === 0) return toggle ? ['none', 'on'] : [];
+	if (toggle && !supported.includes('none')) return ['none', ...supported];
+	return supported;
 }
 
 // The level the model's provider lists as its default, empty when it lists none
@@ -33,6 +42,17 @@ export function effortOf(model: ModelEntry | undefined): string {
 	const at = ladder.indexOf(chosen);
 	const below = at < 0 ? undefined : levels.findLast((l) => ladder.indexOf(l) >= 0 && ladder.indexOf(l) <= at);
 	return below ?? effortDefault(model);
+}
+
+// The request fields matching the chosen reasoning setting for a model
+export function reasoningRequest(model: ModelEntry | undefined): { effort?: string; thinking?: boolean } {
+	const level = effortOf(model);
+	if (!level) return {};
+	if (level === 'on') return { thinking: true };
+	if (level === 'none') {
+		return model?.reasoning?.supported_efforts?.includes('none') ? { effort: 'none' } : { thinking: false };
+	}
+	return { effort: level };
 }
 
 // Keeps the level the person chose for a model, forgetting it when it is the model's default or none, so the model's default is followed again

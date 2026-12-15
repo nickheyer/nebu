@@ -109,18 +109,19 @@ func (f *fakeInstances) Speech(id string) *runtimes.SpeechTraits {
 	return f.speech[id]
 }
 
-// The reasoning effort levels of a model, lowest first, the provider's word on some, and its default
+// The reasoning effort levels of a model, lowest first, the provider's word on some, its default, and whether thinking toggles
 type fakeEfforts struct {
 	levels   []string
 	about    map[string]string
 	standard string
+	toggle   bool
 }
 
-func (f *fakeInstances) Efforts(id string) ([]string, map[string]string, string) {
+func (f *fakeInstances) Efforts(id string) ([]string, map[string]string, string, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e := f.efforts[id]
-	return e.levels, e.about, e.standard
+	return e.levels, e.about, e.standard, e.toggle
 }
 
 func (f *fakeInstances) StripsBillingHeader(id string) bool {

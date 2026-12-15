@@ -214,4 +214,16 @@ func TestChatCompletionsRejectedEffort(t *testing.T) {
 	if r.status != http.StatusOK || !strings.HasSuffix(front.lastPrompt(), "<think>\n\n</think>\n\n") {
 		t.Fatalf("none: status %d: %s prompt %q", r.status, r.body, front.lastPrompt())
 	}
+	r = h.do(http.MethodPost, "/v1/chat/completions", `{"model":"freddie","messages":[{"role":"user","content":"hi"}],"reasoning":{"enabled":false}}`)
+	if r.status != http.StatusOK || !strings.HasSuffix(front.lastPrompt(), "<think>\n\n</think>\n\n") {
+		t.Fatalf("reasoning.enabled=false: status %d: %s prompt %q", r.status, r.body, front.lastPrompt())
+	}
+	r = h.do(http.MethodPost, "/api/chat", `{"model":"freddie","stream":false,"messages":[{"role":"user","content":"hi"}],"think":false}`)
+	if r.status != http.StatusOK || !strings.HasSuffix(front.lastPrompt(), "<think>\n\n</think>\n\n") {
+		t.Fatalf("ollama think=false: status %d: %s prompt %q", r.status, r.body, front.lastPrompt())
+	}
+	r = h.do(http.MethodPost, "/api/chat", `{"model":"freddie","stream":false,"messages":[{"role":"user","content":"hi"}],"think":"medium"}`)
+	if r.status != http.StatusOK || !strings.Contains(front.lastPrompt(), "Reasoning effort: medium") {
+		t.Fatalf("ollama think=medium: status %d: %s prompt %q", r.status, r.body, front.lastPrompt())
+	}
 }

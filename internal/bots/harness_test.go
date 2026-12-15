@@ -390,8 +390,8 @@ func (fakeInstances) Param(string, string) string                 { return "" }
 func (fakeInstances) Inputs(string, string) map[string]bool       { return nil }
 func (fakeInstances) MediaDefaults(string, string) map[string]int { return nil }
 func (fakeInstances) Audio(string) ([]string, bool)               { return nil, true }
-func (f fakeInstances) Efforts(string) ([]string, map[string]string, string) {
-	return nil, nil, ""
+func (f fakeInstances) Efforts(string) ([]string, map[string]string, string, bool) {
+	return nil, nil, "", false
 }
 func (fakeInstances) LoadAdapter(context.Context, string, string, string) error {
 	return errors.New("no adapter loads in this test")

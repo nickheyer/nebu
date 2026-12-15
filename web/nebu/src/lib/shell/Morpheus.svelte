@@ -12,7 +12,7 @@
 	import { num, pct } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { modelMode, modelOptions, type PendingCall } from '#lib/pages/chat/chat.svelte.js';
-	import { chooseEffort, effortDefault, effortOf, effortOptions } from '#lib/pages/chat/effort.svelte.js';
+	import { chooseEffort, effortDefault, effortOf, effortOptions, isThinkingToggle } from '#lib/pages/chat/effort.svelte.js';
 	import Turn from '#lib/pages/chat/Turn.svelte';
 	import { launchEntry } from '#lib/pages/serve/serve.js';
 	import { ChatTurnSchema } from '#lib/proto/nebu/v1/chat_pb.js';
@@ -67,11 +67,12 @@
 	const width = $derived(fit(morpheus.width));
 
 	const levels = $derived(effortOptions(morpheus.entry));
+	const binary = $derived(isThinkingToggle(morpheus.entry));
 	const effort = $derived(effortOf(morpheus.entry));
-	const effortName = $derived(levels.find((o) => o.value === effort)?.label ?? 'Not set');
+	const effortName = $derived(levels.find((o) => o.value === effort)?.label ?? 'Default');
 	const efforts = $derived<NeoMenuItem[]>([
 		...levels.map((o) => ({ value: o.value, label: o.label, description: o.description, color: o.value === effort ? 'primary' : undefined, after: o.value === effort ? tick : undefined })),
-		...(effort && effortDefault(morpheus.entry) === '' ? [{ value: '', label: 'Not set', divider: true }] : [])
+		...(effort && effortDefault(morpheus.entry) === '' ? [{ value: '', label: 'Default', divider: true }] : [])
 	]);
 
 	$effect(() => {
@@ -260,7 +261,7 @@
 				</Tip>
 				{#if levels.length > 0}
 					<NeoMenu items={efforts} onSelect={pickEffort} placement="top-start" filled>
-						<NeoButton text class="chip" aria-label="Reasoning effort: {effortName}" title="Reasoning effort">
+						<NeoButton text class="chip" aria-label="{binary ? 'Thinking' : 'Reasoning effort'}: {effortName}" title={binary ? 'Thinking' : 'Reasoning effort'}>
 							{#snippet icon()}<BrainIcon size={16} />{/snippet}<span class="word">{effortName}</span><span class="caret"><CaretDownIcon size={12} weight="bold" /></span>
 						</NeoButton>
 					</NeoMenu>

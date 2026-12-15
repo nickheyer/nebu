@@ -196,3 +196,69 @@ func TestFitEffort(t *testing.T) {
 		t.Fatalf("rendered %s err %v", out, err)
 	}
 }
+
+// reasoning.enabled toggles switched templates on/off, Ollama think crosses to OpenAI/local, and ToAnthropic preserves reasoning controls
+func TestThinkingToggleAndCrossProtocols(t *testing.T) {
+	switched := &v1.ChatTemplate{Thinking: v1.Thinking_THINKING_SWITCHED, ThinkingSwitch: "thinking"}
+	parseOAI := func(body string) *Request {
+		req, err := (openai{}).Parse(OpenAIChat, []byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+	req := parseOAI(`{"model":"ds","messages":[{"role":"user","content":"hi"}],"reasoning":{"enabled":false}}`)
+	changed, err := FitEffort(req, switched)
+	if !changed || err != nil || req.Extra["reasoning"] != nil || string(req.Extra["chat_template_kwargs"]) != `{"thinking":false}` {
+		t.Fatalf("reasoning.enabled=false: changed %v err %v extra %v", changed, err, req.Extra)
+	}
+	req = parseOAI(`{"model":"ds","messages":[{"role":"user","content":"hi"}],"reasoning":{"enabled":true}}`)
+	changed, err = FitEffort(req, switched)
+	if !changed || err != nil || req.Extra["reasoning"] != nil || string(req.Extra["chat_template_kwargs"]) != `{"thinking":true}` {
+		t.Fatalf("reasoning.enabled=true: changed %v err %v extra %v", changed, err, req.Extra)
+	}
+	// Template natively accepting reasoning_effort="none" passes it through
+	nativeNone := probedTemplate(t, `{%- set e = reasoning_effort | default('low') %}{%- if e not in ('none', 'low') %}{{ raise_exception('bad') }}{%- endif %}{%- for m in messages %}{{ m.content }}{%- endfor %}{%- if e == 'none' %}<think></think>{%- else %}<think>{{ e }}{%- endif %}`)
+	req = parseOAI(`{"model":"m","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none"}`)
+	if changed, err := FitEffort(req, nativeNone); changed || err != nil || string(req.Extra["reasoning_effort"]) != `"none"` {
+		t.Fatalf("native none: changed %v err %v extra %v", changed, err, req.Extra)
+	}
+	// Ollama think crosses to local template switch via Cross + FitEffort
+	for _, tc := range []struct {
+		think  string
+		wantKw string
+	}{
+		{"false", `{"thinking":false}`},
+		{"true", `{"thinking":true}`},
+	} {
+		olReq, err := (ollama{}).Parse(OllamaChat, []byte(`{"model":"ds","messages":[{"role":"user","content":"hi"}],"think":`+tc.think+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Cross(olReq, v1.ApiFlavor_API_FLAVOR_OLLAMA, switched); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := FitEffort(olReq, switched); err != nil {
+			t.Fatal(err)
+		}
+		if olReq.Extra["think"] != nil || string(olReq.Extra["chat_template_kwargs"]) != tc.wantKw {
+			t.Fatalf("ollama think=%s: extra %v, want %s", tc.think, olReq.Extra, tc.wantKw)
+		}
+	}
+	// ToAnthropic drops unknown extras while translating reasoning_effort / reasoning.enabled
+	req = parseOAI(`{"model":"claude","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none","min_p":0.1}`)
+	ToAnthropic(req)
+	if string(req.Extra["thinking"]) != `{"type":"disabled"}` || req.Extra["min_p"] != nil || req.Extra["reasoning_effort"] != nil {
+		t.Fatalf("ToAnthropic none: %v", req.Extra)
+	}
+	req = parseOAI(`{"model":"claude","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"high","min_p":0.1}`)
+	ToAnthropic(req)
+	if string(req.Extra["output_config"]) != `{"effort":"high"}` || req.Extra["min_p"] != nil {
+		t.Fatalf("ToAnthropic high: %v", req.Extra)
+	}
+	req = parseOAI(`{"model":"claude","messages":[{"role":"user","content":"hi"}],"reasoning":{"enabled":true}}`)
+	ToAnthropic(req)
+	if string(req.Extra["thinking"]) != `{"type":"adaptive"}` {
+		t.Fatalf("ToAnthropic enabled: %v", req.Extra)
+	}
+}

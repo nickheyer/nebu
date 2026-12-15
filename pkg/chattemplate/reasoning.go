@@ -40,6 +40,21 @@ type variantReasoning struct {
 	thinks   bool
 }
 
+// The effort levels (lowest first) and whether thinking can be toggled on/off for a probed template.
+func ReasoningOptions(tpl *v1.ChatTemplate) (levels []string, toggle bool) {
+	if tpl == nil {
+		return nil, false
+	}
+	toggle = tpl.GetThinking() == v1.Thinking_THINKING_SWITCHED
+	if tpl.GetReadsEffort() {
+		levels = slices.Clone(tpl.GetEfforts())
+	}
+	if toggle && len(levels) > 0 && !slices.Contains(levels, "none") {
+		levels = append([]string{"none"}, levels...)
+	}
+	return levels, toggle
+}
+
 // Records the effort levels the template honors and how its thinking turns off, rendering it once per setting
 func Probe(t *Template, out *v1.ChatTemplate) {
 	tpl, err := jinja.Compile(t)
@@ -127,6 +142,11 @@ func probeVariant(text string, tpl *jinja.Template, tools []vllm.Tool) (variantR
 			}
 		}
 		slices.SortFunc(vr.efforts, func(a, b string) int { return slices.Index(EffortLevels, a) - slices.Index(EffortLevels, b) })
+		if source.Quotes(text, "none") {
+			if got, err := effort("none"); err == nil && (unknownErr != nil || got != unknown) {
+				vr.efforts = append([]string{"none"}, vr.efforts...)
+			}
+		}
 	}
 	for _, name := range thinkingSwitches {
 		on, onErr := render(user, map[string]any{name: true})

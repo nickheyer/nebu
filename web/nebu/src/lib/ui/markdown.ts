@@ -127,6 +127,15 @@ function groom(root: HTMLElement, resolve?: Resolve): void {
 	}
 }
 
+// Matches fenced code blocks (kept intact) or <think>...</think> blocks, including an unclosed trailing block while streaming
+const thinkOrFence = /(^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\2[ \t]*(?:\r?\n|$)|(?![\s\S])))|<think>[\s\S]*?(?:<\/think>[ \t]*(?:\r?\n)*|(?![\s\S]))/gim;
+
+// Removes <think>...</think> (and unclosed streaming <think>...) blocks outside fenced code blocks for display
+export function stripThinking(markdown: string): string {
+	if (!/<think>/i.test(markdown)) return markdown;
+	return markdown.replace(thinkOrFence, (_match, fence?: string) => fence ?? '').trim();
+}
+
 // Renders sanitized html from markdown or from html the source rendered
 export function renderMarkdown(doc: { markdown?: string; html?: string }, resolve?: Resolve): string {
 	const html = doc.html || (marked.parse(stripFrontMatter(doc.markdown ?? ''), { async: false }) as string);

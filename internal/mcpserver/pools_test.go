@@ -43,8 +43,8 @@ func (noInstances) Param(string, string) string                 { return "" }
 func (noInstances) Inputs(string, string) map[string]bool       { return nil }
 func (noInstances) MediaDefaults(string, string) map[string]int { return nil }
 func (noInstances) Audio(string) ([]string, bool)               { return nil, true }
-func (noInstances) Efforts(string) ([]string, map[string]string, string) {
-	return nil, nil, ""
+func (noInstances) Efforts(string) ([]string, map[string]string, string, bool) {
+	return nil, nil, "", false
 }
 func (noInstances) LoadAdapter(context.Context, string, string, string) error {
 	return errors.New("no adapter loads in this test")

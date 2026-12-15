@@ -75,8 +75,11 @@ func (r Relay) LaunchSeat(in Launch) (*Command, error) { return seatLaunch(r, in
 // The context and reasoning efforts the provider reports, text in and out
 func (Relay) Inventory(in Launch, _ map[string]string) (*v1.RuntimeInventory, error) {
 	inv := &v1.RuntimeInventory{ContextLength: uint32(trained(in)), Modalities: []string{"text"}}
-	if listed, standard := relay.Efforts(in.Descriptor.GetMetadata()); len(listed) > 0 {
-		rc := &v1.ReasoningCapabilities{ReadsEffort: true, DefaultEffort: standard}
+	meta := in.Descriptor.GetMetadata()
+	listed, standard := relay.Efforts(meta)
+	toggle := relay.Toggle(meta)
+	if len(listed) > 0 || toggle {
+		rc := &v1.ReasoningCapabilities{ReadsEffort: len(listed) > 0, DefaultEffort: standard, Toggle: toggle}
 		about := map[string]string{}
 		for _, l := range listed {
 			rc.Efforts = append(rc.Efforts, l.Level)

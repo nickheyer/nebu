@@ -33,6 +33,8 @@ export type ChatParams = {
 	mutatingTools: boolean;
 	// How hard the model is asked to reason before it answers, the route's own default when empty
 	effort?: string;
+	// Explicit thinking toggle when enabled/disabled separately from reasoning_effort
+	thinking?: boolean;
 };
 
 export type StreamEvent =
@@ -48,8 +50,8 @@ export type ModelEntry = {
 	ready: boolean;
 	capabilities: string[];
 	inventory: { context_length: number; quantization: string; accelerator: string; modalities: string[]; throughput_class: string };
-	// The reasoning effort levels the model takes, highest first, the level its provider lists as its default, and its provider's word on a level. Absent for a model that takes none
-	reasoning?: { supported_efforts: string[]; default_effort?: string; descriptions?: Record<string, string> };
+	// The reasoning effort levels the model takes, highest first, the level its provider lists as its default, its provider's word on a level, and whether thinking toggles on and off. Absent for a model that takes neither
+	reasoning?: { supported_efforts?: string[]; default_effort?: string; descriptions?: Record<string, string>; toggle?: boolean };
 	// What a model that makes images or videos takes to work from beside a prompt, image, video and audio, for each of the two it makes. Absent for any other model
 	references?: { images?: string[]; videos?: string[] };
 	// What a model that makes images or videos makes of a request that leaves a setting out, for each of the two it makes, as its runtime listed them. A setting the runtime listed no number for is absent, as is the whole for any other model
@@ -179,7 +181,8 @@ function body(p: ChatParams, messages: ChatMessage[]): { path: string; body: Rec
 					system: p.system || undefined,
 					messages: msgs,
 					max_tokens: p.maxTokens,
-					output_config: p.effort ? { effort: p.effort } : undefined,
+					thinking: p.thinking === false || p.effort === 'none' ? { type: 'disabled' } : p.thinking === true ? { type: 'enabled' } : undefined,
+					output_config: p.thinking !== false && p.effort && p.effort !== 'none' ? { effort: p.effort } : undefined,
 					stream: p.stream,
 					temperature: p.temperature,
 					top_p: p.topP,
@@ -197,6 +200,7 @@ function body(p: ChatParams, messages: ChatMessage[]): { path: string; body: Rec
 					model: p.model,
 					messages: msgs,
 					stream: p.stream,
+					think: p.thinking === false || p.effort === 'none' ? false : p.thinking === true ? true : p.effort || undefined,
 					options: { temperature: p.temperature, top_p: p.topP, top_k: p.topK, num_predict: p.maxTokens, stop: p.stop.length ? p.stop : undefined, seed: p.seed },
 					tools: p.tools.length ? p.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: parseSchema(t.schema) } })) : undefined
 				}
@@ -223,6 +227,7 @@ function body(p: ChatParams, messages: ChatMessage[]): { path: string; body: Rec
 					stop: p.stop.length ? p.stop : undefined,
 					seed: p.seed,
 					reasoning_effort: p.effort || undefined,
+					reasoning: p.thinking !== undefined ? { enabled: p.thinking } : undefined,
 					tools: p.tools.length ? p.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: parseSchema(t.schema) } })) : undefined
 				}
 			};

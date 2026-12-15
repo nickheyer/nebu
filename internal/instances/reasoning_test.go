@@ -34,6 +34,12 @@ func TestPublishedEndpointsCarryTemplateReasoning(t *testing.T) {
 	if tpl := ready.GetTemplate(); !slices.Equal(tpl.GetEfforts(), []string{"low", "medium", "xhigh"}) || tpl.GetThinking() != v1.Thinking_THINKING_SWITCHED || tpl.GetThinkingSwitch() != "enable_thinking" {
 		t.Fatalf("recorded template %v", tpl)
 	}
+	if rc := ready.GetInventory().GetReasoning(); rc == nil || !rc.GetReadsEffort() || !rc.GetToggle() || !slices.Equal(rc.GetEfforts(), []string{"none", "low", "medium", "xhigh"}) {
+		t.Fatalf("inventory reasoning %v", rc)
+	}
+	if levels, _, _, toggle := m.Efforts(in.GetId()); !toggle || !slices.Equal(levels, []string{"none", "low", "medium", "xhigh"}) {
+		t.Fatalf("manager efforts %v toggle %v", levels, toggle)
+	}
 	eps := n.registrar.Endpoints(ownerOf(in.GetId()))
 	if len(eps) != 1 {
 		t.Fatalf("published %+v", eps)
@@ -44,6 +50,41 @@ func TestPublishedEndpointsCarryTemplateReasoning(t *testing.T) {
 	}
 	if _, err := m.Stop(ctx, in.GetId()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Existing persisted instances whose inventory reasoning predates toggle still expose none and toggle via their recorded template, as do switch-only templates
+func TestManagerEffortsCoversSwitchedTemplates(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSeatNode(t, ctx)
+	m := n.manager(t, ctx, nil)
+	rt, err := m.Runtimes.Get(fake.RuntimeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := m.newInstance(&v1.Instance{
+		Id:        "legacy",
+		Name:      "legacy",
+		RuntimeId: fake.RuntimeID,
+		CreatedAt: timestamppb.Now(),
+		Template:  &v1.ChatTemplate{Efforts: []string{"low", "high"}, ReadsEffort: true, Thinking: v1.Thinking_THINKING_SWITCHED, ThinkingSwitch: "enable_thinking"},
+		Inventory: &v1.RuntimeInventory{Reasoning: &v1.ReasoningCapabilities{ReadsEffort: true, Efforts: []string{"low", "high"}}},
+	}, rt)
+	m.list = append(m.list, legacy)
+	if levels, _, _, toggle := m.Efforts("legacy"); !toggle || !slices.Equal(levels, []string{"none", "low", "high"}) {
+		t.Fatalf("legacy switched instance: levels %v toggle %v", levels, toggle)
+	}
+	switchOnly := m.newInstance(&v1.Instance{
+		Id:        "qwen3",
+		Name:      "qwen3",
+		RuntimeId: fake.RuntimeID,
+		CreatedAt: timestamppb.Now(),
+		Template:  &v1.ChatTemplate{Thinking: v1.Thinking_THINKING_SWITCHED, ThinkingSwitch: "enable_thinking"},
+	}, rt)
+	m.list = append(m.list, switchOnly)
+	if levels, _, _, toggle := m.Efforts("qwen3"); !toggle || len(levels) != 0 {
+		t.Fatalf("switch-only instance: levels %v toggle %v", levels, toggle)
 	}
 }
 

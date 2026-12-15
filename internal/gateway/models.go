@@ -12,6 +12,7 @@ import (
 
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/pkg/bodyparse"
+	"github.com/nickheyer/nebu/pkg/chattemplate"
 	"github.com/nickheyer/nebu/pkg/datalayer"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
@@ -278,10 +279,19 @@ func (g *Gateway) audio(pool datalayer.Pool) ([]string, bool) {
 
 // Reasoning notes: https://openrouter.ai/docs/api/api-reference/models/get-models
 func (g *Gateway) reasoning(rt *v1.Route) map[string]any {
-	format := func(levels []string, about map[string]string, standard string) map[string]any {
-		levels = slices.Clone(levels)
-		slices.Reverse(levels)
-		out := map[string]any{"supported_efforts": levels}
+	format := func(levels []string, about map[string]string, standard string, toggle bool) map[string]any {
+		if len(levels) == 0 && !toggle {
+			return nil
+		}
+		out := map[string]any{}
+		if len(levels) > 0 {
+			levels = slices.Clone(levels)
+			slices.Reverse(levels)
+			out["supported_efforts"] = levels
+		}
+		if toggle {
+			out["toggle"] = true
+		}
 		if standard != "" {
 			out["default_effort"] = standard
 		}
@@ -292,14 +302,24 @@ func (g *Gateway) reasoning(rt *v1.Route) map[string]any {
 	}
 	if pool, ok := g.routePool(rt); ok {
 		for _, ep := range g.store.Endpoints(pool.ID, nil) {
-			levels, about, standard := g.instances.Efforts(ep.Labels()[datalayer.LabelInstance])
-			if len(levels) > 0 {
-				return format(levels, about, standard)
+			levels, about, standard, toggle := g.instances.Efforts(ep.Labels()[datalayer.LabelInstance])
+			if len(levels) > 0 || toggle {
+				return format(levels, about, standard, toggle)
+			}
+			if tpl := chattemplate.FromLabels(ep.Labels()); tpl != nil {
+				levels, toggle := chattemplate.ReasoningOptions(tpl)
+				if len(levels) > 0 || toggle {
+					return format(levels, nil, "", toggle)
+				}
 			}
 		}
 	}
-	if rc := rt.GetStatus().GetInventory().GetReasoning(); rc != nil && rc.GetReadsEffort() && len(rc.GetEfforts()) > 0 {
-		return format(rc.GetEfforts(), rc.GetEffortDescriptions(), rc.GetDefaultEffort())
+	if rc := rt.GetStatus().GetInventory().GetReasoning(); rc != nil {
+		var levels []string
+		if rc.GetReadsEffort() {
+			levels = rc.GetEfforts()
+		}
+		return format(levels, rc.GetEffortDescriptions(), rc.GetDefaultEffort(), rc.GetToggle())
 	}
 	return nil
 }

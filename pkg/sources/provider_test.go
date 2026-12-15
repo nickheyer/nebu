@@ -94,13 +94,13 @@ func TestReferenceHoldsListedEfforts(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 	plan := read(compatible, "plan")
-	if levels(plan) != "low medium xhigh later" || plan.Effort != "medium" || plan.Efforts[0].Description != "Quick work" || plan.Efforts[3].Description != "Not named yet" || plan.Context != 400000 {
+	if levels(plan) != "low medium xhigh later" || plan.Effort != "medium" || plan.Toggle || plan.Efforts[0].Description != "Quick work" || plan.Efforts[3].Description != "Not named yet" || plan.Context != 400000 {
 		t.Fatalf("ChatGPT's listing: %+v", plan)
 	}
-	if routed := read(compatible, "routed"); levels(routed) != "minimal low medium high" || routed.Effort != "high" {
+	if routed := read(compatible, "routed"); levels(routed) != "minimal low medium high" || routed.Effort != "high" || !routed.Toggle {
 		t.Fatalf("OpenRouter's listing: %+v", routed)
 	}
-	if claude := read(compatible, "claude"); levels(claude) != "low medium high" || claude.Effort != "" {
+	if claude := read(compatible, "claude"); levels(claude) != "low medium high" || claude.Effort != "" || !claude.Toggle {
 		t.Fatalf("Anthropic's listing: %+v", claude)
 	}
 	for _, repo := range []string{"other", "silent"} {

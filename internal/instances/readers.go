@@ -155,33 +155,44 @@ func (m *Manager) Transcription(id string) *runtimes.TranscriptionTraits {
 	return s.Transcription(rec.GetParams(), m.servedDescriptor(in))
 }
 
-// Reasoning effort levels
-func (m *Manager) Efforts(id string) (levels []string, about map[string]string, standard string) {
+// Reasoning effort levels and whether thinking can be toggled on and off
+func (m *Manager) Efforts(id string) (levels []string, about map[string]string, standard string, toggle bool) {
 	in, err := m.find(id)
 	if err != nil {
-		return nil, nil, ""
+		return nil, nil, "", false
 	}
 	rec := in.snapshot()
+	tpl := rec.GetTemplate()
+	tplSwitched := tpl.GetThinking() == v1.Thinking_THINKING_SWITCHED
 	if rc := rec.GetInventory().GetReasoning(); rc != nil {
-		if !rc.GetReadsEffort() {
-			return nil, nil, ""
+		toggle = rc.GetToggle() || tplSwitched
+		if rc.GetReadsEffort() {
+			levels = slices.Clone(rc.GetEfforts())
+			about = maps.Clone(rc.GetEffortDescriptions())
+			standard = rc.GetDefaultEffort()
 		}
-		return slices.Clone(rc.GetEfforts()), maps.Clone(rc.GetEffortDescriptions()), rc.GetDefaultEffort()
+		if tplSwitched && len(levels) > 0 && !slices.Contains(levels, "none") {
+			levels = append([]string{"none"}, levels...)
+		}
+		if len(levels) > 0 || toggle {
+			return levels, about, standard, toggle
+		}
+		return nil, nil, "", false
 	}
-	if tpl := rec.GetTemplate(); tpl != nil {
-		if !tpl.GetReadsEffort() {
-			return nil, nil, ""
-		}
-		return tpl.GetEfforts(), nil, ""
+	if tpl != nil {
+		levels, toggle = chattemplate.ReasoningOptions(tpl)
+		return levels, nil, "", toggle
 	}
 	if m.Store == nil {
-		return nil, nil, ""
+		return nil, nil, "", false
 	}
 	stored, err := m.Store.ReadManifest(rec.GetSourceId(), rec.GetRepo(), rec.GetGroup())
 	if err != nil {
-		return nil, nil, ""
+		return nil, nil, "", false
 	}
-	listed, standard := relay.Efforts(stored.GetDescriptor_().GetMetadata())
+	meta := stored.GetDescriptor_().GetMetadata()
+	listed, standard := relay.Efforts(meta)
+	toggle = relay.Toggle(meta)
 	about = map[string]string{}
 	for _, l := range listed {
 		levels = append(levels, l.Level)
@@ -189,7 +200,7 @@ func (m *Manager) Efforts(id string) (levels []string, about map[string]string, 
 			about[l.Level] = l.Description
 		}
 	}
-	return levels, about, standard
+	return levels, about, standard, toggle
 }
 
 // The chat template the instance's launch runs
