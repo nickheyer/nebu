@@ -250,6 +250,20 @@ func TestHeaderMarkedWindowsAndLoop(t *testing.T) {
 	if layers[0] != window || layers[5] != 2048 || layers[6] != 3*window || layers[11] != 3*2048 || layers[17] != 3*2048 || layers[18] != window || layers[23] != 2048 {
 		t.Fatalf("per layer: %v", layers)
 	}
+	// A header giving a sliding window period works in Default without a hardcoded family
+	patterned := formats.Params{Layers: 8, HeadsKV: 8, HeadDim: 128, HeadDimV: 128, SlidingWindow: 1024, SlidingPattern: 4}
+	patLayers, err := Default{}.CacheLayers(patterned, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if patLayers[0] != window || patLayers[3] != 2048 || patLayers[4] != window || patLayers[7] != 2048 {
+		t.Fatalf("patterned default layers: %v", patLayers)
+	}
+	patterned.NoSliding = true
+	noSwa, err := Default{}.CacheLayers(patterned, run)
+	if err != nil || noSwa[0] != 2048 || noSwa[3] != 2048 {
+		t.Fatalf("no_swa disables sliding windows: %v %v", noSwa, err)
+	}
 	// A header that marks no layer and loops none keeps the full context on every layer
 	plain := formats.Params{Layers: 24, HeadsKV: 8, HeadDim: 128, HeadDimV: 128, SlidingWindow: 1024}
 	if per, _ := CachePerToken(Default{}, plain, run); per != 24*2048 {

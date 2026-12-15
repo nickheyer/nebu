@@ -221,7 +221,10 @@ func (m *Manager) Plan(ctx context.Context, req *v1.RunRequest) (*v1.MemoryPlan,
 		return nil, err
 	}
 	if p.plan == nil {
-		return inspect.RemotePlan(true), nil
+		if p.rt.Remote() || p.rt.Policy() == nil {
+			return inspect.RemotePlan(true), nil
+		}
+		return &v1.MemoryPlan{Verdict: v1.FitVerdict_FIT_VERDICT_UNSPECIFIED, Detail: p.warning, AgainstFree: true}, nil
 	}
 	return p.plan, nil
 }
@@ -349,7 +352,10 @@ func (m *Manager) create(ctx context.Context, p *prepared) (*v1.Instance, *v1.Ta
 // A one line account of the plan a run was scheduled with
 func planDetail(p *prepared) string {
 	if p.plan == nil {
-		return inspect.Unplanned
+		if p.rt.Remote() || p.rt.Policy() == nil {
+			return inspect.Unplanned
+		}
+		return p.warning
 	}
 	return text.Enum(p.plan.GetVerdict()) + ": " + p.plan.GetDetail()
 }
@@ -408,15 +414,24 @@ func (m *Manager) prepare(ctx context.Context, req *v1.RunRequest, self string) 
 		}
 	}
 	if rt.Policy() != nil {
-		if p.plan, p.warning, err = m.Inspector.PlanOn(ctx, rt, p.install.GetId(), p.descriptor, p.planned, p.layered, true, p.res.placement(), p.stored.GetRepo(), p.stored, p.companions); err != nil {
-			return nil, err
-		}
-		// Of the plan only what the model calls for and the runtime cannot find itself reaches the launch
-		for _, param := range rt.Params() {
-			name := param.GetName()
-			if v := p.plan.GetParams()[name]; param.GetSupplied() && v != "" && v != estimate.Auto && p.params[name] == nil {
-				if p.params[name], err = runtimes.Value(param, v); err != nil {
-					return nil, err
+		plan, warning, err := m.Inspector.PlanOn(ctx, rt, p.install.GetId(), p.descriptor, p.planned, p.layered, true, p.res.placement(), p.stored.GetRepo(), p.stored, p.companions)
+		if err != nil {
+			if errors.Is(err, runtimes.ErrParam) {
+				return nil, err
+			}
+			if m.Log != nil {
+				m.Log.Warn("memory plan unavailable, launching without plan", "name", p.name, "runtime", rt.ID(), "err", err)
+			}
+			p.warning = fmt.Sprintf("memory could not be planned (%v); launching anyway", err)
+		} else {
+			p.plan, p.warning = plan, warning
+			// Of the plan only what the model calls for and the runtime cannot find itself reaches the launch
+			for _, param := range rt.Params() {
+				name := param.GetName()
+				if v := p.plan.GetParams()[name]; param.GetSupplied() && v != "" && v != estimate.Auto && p.params[name] == nil {
+					if p.params[name], err = runtimes.Value(param, v); err != nil {
+						return nil, err
+					}
 				}
 			}
 		}

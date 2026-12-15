@@ -85,9 +85,9 @@ func TestCacheRatioLearnsFromMeasuredCaches(t *testing.T) {
 	}
 }
 
-// A run far from its plan has a layout the family does not know: its ratio is recorded and never
-// scales a plan, and the first run that agrees with its plan replaces it whole
-func TestCacheRatioFarFromThePlanScalesNothing(t *testing.T) {
+// A run far from its plan teaches the factor anyway, so architectures with novel cache layouts
+// calibrate from real allocations instead of keeping the generic formula forever
+func TestCacheRatioLearnsFarArchitectures(t *testing.T) {
 	ctx := context.Background()
 	store, err := db.Open(filepath.Join(t.TempDir(), "nebu.db"))
 	if err != nil {
@@ -98,27 +98,28 @@ func TestCacheRatioFarFromThePlanScalesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !Trusted(1) || !Trusted(0.92) || !Trusted(1.08) || Trusted(0.34) || Trusted(1.5) {
-		t.Fatal("a factor corrects a tenth either way")
-	}
-	// The cache of Inkling 2 Mini at a million tokens against a plan of a full cache on every layer
-	if err := tbl.RecordCache(ctx, "rt", "arch", 35_114_713_088, 103_079_215_104); err != nil {
+	// DeepSeek 4.1 at 1M context: 3.2 GiB allocated against 80 GiB generic formula (~0.04x)
+	if err := tbl.RecordCache(ctx, "rt", "deepseek41", 3_386_900_480, 85_899_345_920); err != nil {
 		t.Fatal(err)
 	}
-	rows, _ := store.ListCalibrations(ctx)
-	if r := tbl.Ratio("rt", "arch"); r != 1 || len(rows) != 1 || rows[0].Calibration.GetCacheRatio() > 0.35 {
-		t.Fatalf("a far ratio is kept and not applied: %v %v", r, rows)
+	r := tbl.Ratio("rt", "deepseek41")
+	if r < 0.039 || r > 0.040 {
+		t.Fatalf("far ratio should be learned and applied, got %v", r)
 	}
-	if err := tbl.RecordCache(ctx, "rt", "arch", 1010, 1000); err != nil {
+	// Reload preserves the learned factor
+	again, err := Open(ctx, store)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if r := tbl.Ratio("rt", "arch"); r != 1.01 {
-		t.Fatalf("the run that agrees replaces the far one: %v", r)
+	if r2 := again.Ratio("rt", "deepseek41"); r2 != r {
+		t.Fatalf("reload ratio %v, want %v", r2, r)
 	}
-	if err := tbl.RecordCache(ctx, "rt", "arch", 2000, 1000); err != nil {
+	// Subsequent runs smooth into the learned factor
+	if err := tbl.RecordCache(ctx, "rt", "deepseek41", 6_773_800_960, 85_899_345_920); err != nil {
 		t.Fatal(err)
 	}
-	if r := tbl.Ratio("rt", "arch"); r != 1 {
-		t.Fatalf("a far run is never smoothed into the factor: %v", r)
+	want := (1-smoothing)*r + smoothing*(6_773_800_960.0/85_899_345_920.0)
+	if got := tbl.Ratio("rt", "deepseek41"); got < want-1e-6 || got > want+1e-6 {
+		t.Fatalf("smoothed ratio %v, want %v", got, want)
 	}
 }

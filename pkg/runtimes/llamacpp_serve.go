@@ -75,11 +75,9 @@ func (LlamaCpp) Inventory(in Launch, params map[string]string) (*v1.RuntimeInven
 	}
 	inv.Modalities = []string{"text"}
 	if mmproj := strings.TrimSpace(params["mmproj"]); mmproj != "" {
-		more, err := projectorModalities(mmproj)
-		if err != nil {
-			return nil, err
+		if more, err := projectorModalities(mmproj); err == nil {
+			inv.Modalities = append(inv.Modalities, more...)
 		}
-		inv.Modalities = append(inv.Modalities, more...)
 		// The server answers chat only for a model with a chat template
 		if speaks, _ := projectorSpeech(mmproj); speaks {
 			if !llamaTemplated(in) {

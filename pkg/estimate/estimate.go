@@ -90,6 +90,10 @@ type Scope struct {
 	DraftFamily archs.Arch
 	// Part of a run whose files the policy already counted, a seat's share or a draft on its node
 	Part bool
+	// Whether the plan holds sizes from the runtime's own sizing tool
+	Projected bool
+	// Learned or projected factor on the policy's cache, zero or one when unscaled
+	CacheRatio float64
 }
 
 // Placement rule for one tensor group kind
@@ -222,6 +226,9 @@ type Input struct {
 	// against the policy's formulas, instead of what past runs taught. The factor then scales the
 	// layers' cache alone, a cache beside them staying as the policy sizes it
 	Projected bool
+	// Cache bytes per token of context from the runtime's own tool, used when the policy's
+	// formula cannot size the model from its header alone
+	ProjectedCachePerToken float64
 	// Allowed memory placement: shared, device only, or host only.
 	Placement v1.Placement
 	// Other stored models available as companions.
@@ -268,7 +275,7 @@ func joinOr(names []string) string {
 }
 
 func (p *Policy) scope(in Input, params Params) *Scope {
-	return &Scope{Descriptor: in.Descriptor, Model: formats.ParamsOf(in.Descriptor.GetParams()), Host: in.Host, Params: params, Companions: in.Companions, Repo: in.Repo, Draft: in.Draft, DraftFamily: in.DraftFamily, Part: in.Part}
+	return &Scope{Descriptor: in.Descriptor, Model: formats.ParamsOf(in.Descriptor.GetParams()), Host: in.Host, Params: params, Companions: in.Companions, Repo: in.Repo, Draft: in.Draft, DraftFamily: in.DraftFamily, Part: in.Part, Projected: in.Projected, CacheRatio: in.CacheRatio}
 }
 
 // Plans placement at the values the runtime will pick for unset params, the context it fits or the trained length
@@ -293,7 +300,7 @@ func (p *Policy) solveContext(in Input, s *Scope) (*v1.MemoryPlan, error) {
 	at := func(n int64) (*v1.MemoryPlan, error) {
 		ps := s.Params.Clone()
 		ps[p.ContextParam] = n
-		return p.plan(in, &Scope{Descriptor: s.Descriptor, Model: s.Model, Host: s.Host, Params: ps, Companions: s.Companions, Repo: s.Repo, Draft: s.Draft, DraftFamily: s.DraftFamily, Part: s.Part})
+		return p.plan(in, &Scope{Descriptor: s.Descriptor, Model: s.Model, Host: s.Host, Params: ps, Companions: s.Companions, Repo: s.Repo, Draft: s.Draft, DraftFamily: s.DraftFamily, Part: s.Part, Projected: s.Projected, CacheRatio: s.CacheRatio})
 	}
 	floor, err := at(lo)
 	if err != nil || floor.GetVerdict() == v1.FitVerdict_FIT_VERDICT_NO {
@@ -378,7 +385,12 @@ func (p *Policy) PlanWarning(in Input, plan *v1.MemoryPlan) string {
 	if p.Warning == nil {
 		return ""
 	}
-	return p.Warning(p.solvedScope(in, plan))
+	s := p.solvedScope(in, plan)
+	if plan != nil {
+		s.Projected = plan.GetProjected()
+		s.CacheRatio = plan.GetCacheRatio()
+	}
+	return p.Warning(s)
 }
 
 // The span each param's slider draws under resolved values, which limits no value, and why a
@@ -423,14 +435,14 @@ func (p *Policy) Sized(in Input, plan *v1.MemoryPlan, replace Params) (cache, ov
 	for k, v := range replace {
 		s.Params[k] = v
 	}
-	if p.CacheBytes != nil {
-		if err := p.perToken(in, s); err != nil {
-			return 0, 0, err
-		}
-		cache = p.CacheBytes(s)
-	}
 	if p.OverheadBytes != nil {
 		overhead = p.OverheadBytes(s)
+	}
+	if p.CacheBytes != nil {
+		if err = p.perToken(in, s); err != nil {
+			return 0, overhead, err
+		}
+		cache = p.CacheBytes(s)
 	}
 	return cache, overhead, nil
 }
@@ -495,7 +507,7 @@ func (p *Policy) perToken(in Input, s *Scope) error {
 			continue
 		}
 		if int(g.GetLayer()) >= len(layers) {
-			return fmt.Errorf("layer %d is beyond the %d layers the header counts", g.GetLayer(), len(layers))
+			continue
 		}
 		indexed = true
 		total += layers[g.GetLayer()]
@@ -702,14 +714,19 @@ func spread(plan *v1.MemoryPlan, groups [][]*v1.MemoryPool, host []*v1.MemoryPoo
 
 // Plans one rank on its pools with a rank's share of host pools, cache sized only when the policy has one
 func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ranks int) (*v1.MemoryPlan, error) {
-	if p.CacheBytes != nil {
-		if err := p.perToken(in, s); err != nil {
-			return nil, err
-		}
-	}
 	var cacheTotal, overhead uint64
 	if p.CacheBytes != nil {
-		cacheTotal = scaled(p.CacheBytes(s), in.CacheRatio)
+		if err := p.perToken(in, s); err != nil {
+			if !in.Projected || in.ProjectedCachePerToken <= 0 {
+				return nil, err
+			}
+			cacheTotal = projectedCache(p, s, in.ProjectedCachePerToken)
+		} else {
+			cacheTotal = scaled(p.CacheBytes(s), in.CacheRatio)
+			if cacheTotal == 0 && in.Projected && in.ProjectedCachePerToken > 0 {
+				cacheTotal = projectedCache(p, s, in.ProjectedCachePerToken)
+			}
+		}
 	}
 	if p.OverheadBytes != nil {
 		overhead = p.OverheadBytes(s)
@@ -768,10 +785,10 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 		if hosted {
 			return 0
 		}
-		if !indexed {
+		if !indexed || s.CachePerToken <= 0 || len(s.CacheLayers) == 0 {
 			return cacheTotal / uint64(layers)
 		}
-		if s.CachePerToken <= 0 || g.GetLayer() < 0 || int(g.GetLayer()) >= len(s.CacheLayers) {
+		if g.GetLayer() < 0 || int(g.GetLayer()) >= len(s.CacheLayers) {
 			return 0
 		}
 		return uint64(float64(cacheTotal) * s.CacheLayers[g.GetLayer()] / s.CachePerToken)
@@ -905,6 +922,18 @@ func scaled(n uint64, ratio float64) uint64 {
 		return n
 	}
 	return uint64(float64(n) * ratio)
+}
+
+// Cache bytes at the scope's context from a per-token size reported by the runtime's own tool
+func projectedCache(p *Policy, s *Scope, perToken float64) uint64 {
+	if p.ContextParam == "" || perToken <= 0 {
+		return 0
+	}
+	ctx := s.Params.Int(p.ContextParam)
+	if ctx <= 0 {
+		return 0
+	}
+	return uint64(float64(ctx) * perToken)
 }
 
 // Reports explicit parameters that conflict with placement.

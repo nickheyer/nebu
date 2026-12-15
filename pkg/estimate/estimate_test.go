@@ -320,13 +320,27 @@ func TestPlanWarningAndSetContext(t *testing.T) {
 	if warning := p.PlanWarning(in, plan); warning != "" {
 		t.Fatalf("nothing to warn of: %s", warning)
 	}
-	// A window in the header of an architecture no family lays out is planned full and said so,
-	// and is no gap once the header marks its window layers
+	// A window in the header without layer marks or pattern warns only on an unprojected, uncalibrated estimate
 	d.Architecture, d.Family = "newarch", "default"
 	d.Params["n_swa"] = 1024
 	if warning := p.PlanWarning(in, plan); !strings.Contains(warning, "newarch a sliding window of 1024 tokens") {
 		t.Fatalf("an unknown window layout is warned of: %q", warning)
 	}
+	// Once sized by the runtime's own tool or calibrated from a run, there is nothing to warn of
+	projected := &v1.MemoryPlan{Projected: true, Params: plan.GetParams()}
+	if warning := p.PlanWarning(in, projected); warning != "" {
+		t.Fatalf("projected plan should not warn: %q", warning)
+	}
+	calibrated := &v1.MemoryPlan{CacheRatio: 0.04, Params: plan.GetParams()}
+	if warning := p.PlanWarning(in, calibrated); warning != "" {
+		t.Fatalf("calibrated plan should not warn: %q", warning)
+	}
+	// A header pattern or per-layer marks are sized directly
+	d.Params["swa_pattern"] = 4
+	if warning := p.PlanWarning(in, plan); warning != "" {
+		t.Fatalf("pattern windows are sized, nothing to warn of: %q", warning)
+	}
+	delete(d.Params, "swa_pattern")
 	d.Params["n_swa_layers"], d.Params["swa.0"] = 4, 1
 	if warning := p.PlanWarning(in, plan); warning != "" {
 		t.Fatalf("marked windows are sized, nothing to warn of: %q", warning)
@@ -749,6 +763,21 @@ func TestLlamaCppLoadsWhatTheParamsName(t *testing.T) {
 	if plan, err := p.Plan(in); err != nil || plan.GetParams()["spec_type"] != "none" {
 		t.Fatalf("none beside a draft model plans as set: %v %v", plan.GetParams(), err)
 	}
+	// A draft model of an unrecognized architecture (e.g. dflash without KV params or family) plans without erroring
+	dflashFile := filepath.Join(t.TempDir(), "DSpark.gguf")
+	if err := os.WriteFile(dflashFile, make([]byte, 5*mib), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dflashIn := input(d, host(24*gib, 64*gib), defaults(params, map[string]any{"spec_type": "draft-dflash", "draft_model": dflashFile}))
+	dflashIn.Draft = &v1.Descriptor{Architecture: "dflash", Kind: v1.ModelKind_MODEL_KIND_COMPONENT}
+	dflashIn.DraftFamily = nil
+	if plan, err = p.Plan(dflashIn); err != nil || plan.GetWeightsBytes() != trunk+5*mib || plan.GetCacheBytes() != 4*perLayer {
+		t.Fatalf("dflash draft without KV header should plan cleanly with file weight: weights %d cache %d err %v", plan.GetWeightsBytes(), plan.GetCacheBytes(), err)
+	}
+	// An unrecognized cache quantization type defaults to f16 width instead of zeroing cache
+	if plan, err = p.Plan(input(d, host(24*gib, 64*gib), defaults(params, map[string]any{"cache_type_k": "future_quant", "cache_type_v": "future_quant"}))); err != nil || plan.GetCacheBytes() != 4*perLayer {
+		t.Fatalf("unknown cache type should fall back to f16 width: %d %v", plan.GetCacheBytes(), err)
+	}
 	// A seat's share of a solved descriptor takes no file the params name a second time
 	in.Part, in.Params = true, defaults(params, map[string]any{"mmproj": projector})
 	if plan, err = p.Plan(in); err != nil || plan.GetWeightsBytes() != trunk {
@@ -883,40 +912,21 @@ func TestCacheRatioScalesEveryCache(t *testing.T) {
 	}
 }
 
-// With its fit on llama.cpp places the model, so the params that would place it take no value
-// until one is set or the fit is turned off, and the context stays the launch's to ask for
-func TestFitLocksPlacement(t *testing.T) {
+// Fit to memory never locks placement params; explicit placement works alongside fit
+func TestFitDoesNotLockPlacement(t *testing.T) {
 	p, defaultsOf := policy(t, "llamacpp")
 	d := descriptor(4, 100*mib, 0)
-	locked := func(overrides map[string]any) map[string]bool {
+	for _, overrides := range []map[string]any{nil, {"fit": "on"}, {"fit": "off"}} {
 		in := input(d, host(24*gib, 64*gib), defaults(defaultsOf, overrides))
 		plan, err := p.Plan(in)
 		if err != nil {
 			t.Fatal(err)
 		}
-		out := map[string]bool{}
 		for _, st := range p.ParamStates(in, plan) {
 			if st.GetLocked() != "" {
-				out[st.GetName()] = true
+				t.Fatalf("overrides %v locked %s: %q", overrides, st.GetName(), st.GetLocked())
 			}
 		}
-		return out
-	}
-	on := locked(nil)
-	for _, name := range []string{"n_gpu_layers", "n_cpu_moe", "cpu_moe", "n_cpu_ffn", "tensor_split", "override_tensor"} {
-		if !on[name] {
-			t.Fatalf("%s is the fit's while it is on: %v", name, on)
-		}
-	}
-	if on["n_ctx"] || on["n_parallel"] || len(on) != 6 {
-		t.Fatalf("nothing else is locked: %v", on)
-	}
-	if off := locked(map[string]any{"fit": "off"}); len(off) != 0 {
-		t.Fatalf("with the fit off every param takes a value: %v", off)
-	}
-	set := locked(map[string]any{"n_gpu_layers": int64(2), "cpu_moe": true})
-	if set["n_gpu_layers"] || set["cpu_moe"] || !set["n_cpu_moe"] || !set["tensor_split"] {
-		t.Fatalf("a placement already set keeps its value: %v", set)
 	}
 }
 

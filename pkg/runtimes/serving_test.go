@@ -481,8 +481,8 @@ func TestInventory(t *testing.T) {
 	if inv, err = (LlamaCpp{}).Inventory(in, map[string]string{"mmproj": mmproj}); err != nil || strings.Join(inv.GetModalities(), ",") != "text,image,audio" {
 		t.Fatalf("llama.cpp projector %v %v", inv, err)
 	}
-	if _, err = (LlamaCpp{}).Inventory(in, map[string]string{"mmproj": filepath.Join(dir, "missing.gguf")}); err == nil {
-		t.Fatal("a projector that cannot be read")
+	if inv, err = (LlamaCpp{}).Inventory(in, map[string]string{"mmproj": filepath.Join(dir, "missing.gguf")}); err != nil || strings.Join(inv.GetModalities(), ",") != "text" {
+		t.Fatalf("an unreadable projector keeps text modality instead of blocking launch: %v %v", inv, err)
 	}
 	// Layers on host memory make an offload run, host placement a host run on cpu
 	spill := &v1.MemoryPlan{Pools: plan.GetPools(), Placements: append(plan.GetPlacements(), &v1.GroupPlacement{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, PoolId: "host", Bytes: 1})}

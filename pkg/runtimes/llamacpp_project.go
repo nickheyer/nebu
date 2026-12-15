@@ -34,14 +34,13 @@ func (LlamaCpp) ProjectTool(in *v1.Install) string {
 
 // The fit tool printing what the launch allocates at its context, batches and cache types, on the
 // CPU backend so no device is touched: the cache holds the same cells on any backend, and the
-// compute buffers are those of the same graph. Nothing is projected with the fit off, where the
-// launch is sized by the planner alone, nor for a context still unset. The tool splits its pool
-// by sequence and takes no flag to unify it, so a unified pool is sized as the one sequence
-// whose cells it is
+// compute buffers are those of the same graph. Sizes any launch with a resolved context whether
+// fit is on or off. The tool splits its pool by sequence and takes no flag to unify it, so a
+// unified pool is sized as the one sequence whose cells it is
 func (r LlamaCpp) Project(in Launch, tool, help string) (*Command, estimate.Params, error) {
 	p := in.Params
 	weights := in.Artifacts["weights"]
-	if tool == "" || weights == "" || p.Int("n_ctx") <= 0 || !switchOn(p, "fit", true) {
+	if tool == "" || weights == "" || p.Int("n_ctx") <= 0 {
 		return nil, nil, nil
 	}
 	for _, flag := range []string{"--fit-print", "--fit", "--device"} {

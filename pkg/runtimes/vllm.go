@@ -301,7 +301,11 @@ func (VLLM) Policy() *estimate.Policy {
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_OTHER, Pool: device},
 		},
 		CacheBytes: func(s *estimate.Scope) uint64 {
-			return uint64(float64(s.Params.Int("n_ctx")) * s.CachePerToken * vllmCacheBytes[s.Params.Str("kv_cache_dtype")])
+			w := vllmCacheBytes[s.Params.Str("kv_cache_dtype")]
+			if w <= 0 {
+				w = 2
+			}
+			return uint64(float64(s.Params.Int("n_ctx")) * s.CachePerToken * w)
 		},
 		OverheadBytes: func(*estimate.Scope) uint64 { return 2 << 30 },
 		Margin:        0.1,

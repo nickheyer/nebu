@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/calibrate"
 	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/internal/tasks"
 	"github.com/nickheyer/nebu/pkg/chattemplate"
@@ -313,15 +313,15 @@ func (m *Manager) becomeReady(ctx context.Context, h *tasks.Handle, in *instance
 	lines := handle.Log().Tail(0)
 	measurements := in.rt.Measure(lines)
 	picked := m.chosen(h.Logf, in, lines)
-	m.replan(ctx, h.Logf, in, p, picked)
 	if len(picked) > 0 {
+		m.replan(ctx, h.Logf, in, p, picked)
 		if err := m.reinventory(in, p); err != nil {
-			return m.abandon(h, in, handle, err)
+			m.Log.Warn("inventory at the runtime's chosen values failed", "name", rec.GetName(), "err", err)
+			h.Logf("inventory at the chosen values failed: %v", err)
 		}
 	}
-	// The runtime's allocated cache teaches the architecture's cache factor, then the plan is drawn again with it
-	learned, missized := m.learnCache(ctx, h.Logf, in, p.descriptor, measurements)
-	if learned {
+	// The runtime's allocated cache teaches the architecture's cache factor, then an unprojected plan is drawn again with it
+	if m.learnCache(ctx, h.Logf, in, p.descriptor, measurements) {
 		m.replan(ctx, h.Logf, in, p, picked)
 	}
 	if after, perr := m.Host.Profile(ctx, true); perr == nil {
@@ -331,8 +331,8 @@ func (m *Manager) becomeReady(ctx context.Context, h *tasks.Handle, in *instance
 		}
 		if used > 0 {
 			measurements = append(measurements, &v1.Measurement{Key: estimate.DeviceUsedKey, Bytes: used})
-			// A run whose cache the plan missized says nothing of its overhead, the device total carrying the cache's error
-			if plan := in.snapshot().GetPlan(); plan != nil && m.Calibration != nil && !missized {
+			// Record device overhead only when the plan's cache is close to what was allocated, so cache error does not skew overhead
+			if plan := in.snapshot().GetPlan(); plan != nil && m.Calibration != nil && !cacheMissized(plan, measurements) {
 				if cerr := m.Calibration.Record(ctx, in.rt.ID(), p.descriptor.GetArchitecture(), used, estimate.IdleDevice(plan)); cerr != nil {
 					m.Log.Warn("calibration write failed", "err", cerr)
 				}
@@ -487,42 +487,45 @@ func (m *Manager) waitReady(ctx context.Context, h *tasks.Handle, in *instance, 
 	return err
 }
 
-// Records the cache the runtime reports against the plan's cache before its factor. Learned says
-// the factor moved and the plan is to be drawn again, missized that the allocation is further
-// from the plan than a factor corrects, so the plan keeps the size its family computes. A plan
-// holding what the runtime's own tool sized teaches the formulas' factor all the same, and is
-// missized only when the allocation is far from what the tool sized
-func (m *Manager) learnCache(ctx context.Context, logf func(string, ...any), in *instance, d *v1.Descriptor, measurements []*v1.Measurement) (learned, missized bool) {
+// Records the cache the runtime reports against the plan's unfactored cache so future
+// non-projected plans learn from real allocations. Returns true when an unprojected plan
+// should be drawn again with the updated factor.
+func (m *Manager) learnCache(ctx context.Context, logf func(string, ...any), in *instance, d *v1.Descriptor, measurements []*v1.Measurement) bool {
 	plan := in.snapshot().GetPlan()
 	measured := cacheMeasured(measurements)
 	if m.Calibration == nil || plan == nil || plan.GetCacheBytes() == 0 || measured == 0 {
-		return false, false
+		return false
 	}
 	planned := float64(plan.GetCacheBytes())
+	// A projected plan whose formula had no cache (ratio zero) holds only the tool's own size
+	if plan.GetProjected() && plan.GetCacheRatio() <= 0 {
+		logf("cache %s allocated against %s sized by %s", estimate.Human(measured), estimate.Human(uint64(planned)), in.rt.ID())
+		return false
+	}
 	base := planned
 	if r := plan.GetCacheRatio(); r > 0 {
 		base /= r
 	}
 	if err := m.Calibration.RecordCache(ctx, in.rt.ID(), d.GetArchitecture(), measured, uint64(base)); err != nil {
 		m.Log.Warn("cache calibration write failed", "err", err)
-		return false, false
+		return false
 	}
-	if plan.GetProjected() && !calibrate.Trusted(float64(measured)/base) {
-		// The formulas are far off and the plan did not hold them, so what it says of its own cache is judged against the tool's size
-		logf("cache %s allocated against %s sized by %s's own tool and %s by the planner: %s lays its cache out in a way its %s family does not size, so no factor is learned from this run", estimate.Human(measured), estimate.Human(uint64(planned)), in.rt.ID(), estimate.Human(uint64(base)), d.GetArchitecture(), d.GetFamily())
-		if calibrate.Trusted(float64(measured) / planned) {
-			return false, false
-		}
-		m.Log.Warn("planned cache is far from the allocated one", "name", in.snapshot().GetName(), "architecture", d.GetArchitecture(), "family", d.GetFamily(), "allocated", measured, "planned", uint64(planned), "projected", true)
-		return false, true
-	}
-	if !calibrate.Trusted(float64(measured) / base) {
-		logf("cache %s allocated against %s planned: %s lays its cache out in a way its %s family does not size, so plans keep the computed size and no factor is learned from this run", estimate.Human(measured), estimate.Human(uint64(base)), d.GetArchitecture(), d.GetFamily())
-		m.Log.Warn("planned cache is far from the allocated one", "name", in.snapshot().GetName(), "architecture", d.GetArchitecture(), "family", d.GetFamily(), "allocated", measured, "planned", uint64(base))
-		return false, true
+	if plan.GetProjected() {
+		logf("cache %s allocated against %s sized by %s", estimate.Human(measured), estimate.Human(uint64(planned)), in.rt.ID())
+		return false
 	}
 	logf("cache %s allocated against %s planned, %s plans now scale their cache by %.2f", estimate.Human(measured), estimate.Human(uint64(base)), d.GetArchitecture(), m.Calibration.Ratio(in.rt.ID(), d.GetArchitecture()))
-	return true, false
+	return true
+}
+
+// Whether the runtime's allocated cache differs enough from the plan's cache that device total
+// measurements would skew overhead calibration
+func cacheMissized(plan *v1.MemoryPlan, measurements []*v1.Measurement) bool {
+	measured := cacheMeasured(measurements)
+	if measured == 0 || plan.GetCacheBytes() == 0 {
+		return false
+	}
+	return math.Abs(float64(measured)/float64(plan.GetCacheBytes())-1) > 0.1
 }
 
 // The cache bytes a runtime's log reported on every side

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nickheyer/nebu/pkg/estimate"
+	"github.com/nickheyer/nebu/pkg/formats"
 	"github.com/nickheyer/nebu/pkg/proc"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
@@ -47,14 +48,11 @@ type sizing struct {
 	failed string
 }
 
-// Draws a plan again on what the runtime's own tool sizes for it, when the runtime has such a
-// tool, the install carries it and the model is stored here. The tool sizes the values the plan
-// resolved, the policy's formulas are corrected to what it prints, and a plan whose values move
-// under the correction is sized again. A launch the tool does not size keeps the formulas' plan
-func (i *Inspector) projected(ctx context.Context, rt runtimes.Runtime, in estimate.Input, plan *v1.MemoryPlan, self *v1.StoredModel, installID string) (estimate.Input, *v1.MemoryPlan) {
-	pj, ok := rt.(runtimes.Projector)
-	if !ok || i.Install == nil || self == nil || in.Part || plan.GetRemote() || plan.GetCacheBytes() == 0 {
-		return in, plan
+// Resolves a runtime's sizing tool, its help text, and the stored model's artifact paths
+func (i *Inspector) projectorSetup(ctx context.Context, rt runtimes.Runtime, self *v1.StoredModel, installID string) (pj runtimes.Projector, install *v1.Install, tool, help string, artifacts map[string]string, ok bool) {
+	pj, ok = rt.(runtimes.Projector)
+	if !ok || i.Install == nil || self == nil {
+		return nil, nil, "", "", nil, false
 	}
 	install, err := i.Install(ctx, rt.ID(), installID)
 	// An install of another runtime, as a slot keeps pinned while a launch names a runtime of its
@@ -63,11 +61,11 @@ func (i *Inspector) projected(ctx context.Context, rt runtimes.Runtime, in estim
 		install, err = i.Install(ctx, rt.ID(), "")
 	}
 	if err != nil || install == nil {
-		return in, plan
+		return nil, nil, "", "", nil, false
 	}
-	tool := pj.ProjectTool(install)
+	tool = pj.ProjectTool(install)
 	if tool == "" {
-		return in, plan
+		return nil, nil, "", "", nil, false
 	}
 	help, said, err := i.toolHelp(ctx, tool)
 	if err != nil {
@@ -75,13 +73,28 @@ func (i *Inspector) projected(ctx context.Context, rt runtimes.Runtime, in estim
 		if !said && ctx.Err() == nil {
 			i.warn("the tool that sizes launches printed no help", "tool", tool, "err", err)
 		}
-		return in, plan
+		return nil, nil, "", "", nil, false
 	}
-	artifacts := map[string]string{"weights_dir": self.GetPath()}
+	artifacts = map[string]string{"weights_dir": self.GetPath()}
 	for _, sa := range self.GetArtifacts() {
 		if key := text.Enum(sa.GetArtifact().GetRole()); artifacts[key] == "" {
 			artifacts[key] = sa.GetPath()
 		}
+	}
+	return pj, install, tool, help, artifacts, true
+}
+
+// Draws a plan again on what the runtime's own tool sizes for it, when the runtime has such a
+// tool, the install carries it and the model is stored here. The tool sizes the values the plan
+// resolved, the policy's formulas are corrected to what it prints, and a plan whose values move
+// under the correction is sized again. A launch the tool does not size keeps the formulas' plan
+func (i *Inspector) projected(ctx context.Context, rt runtimes.Runtime, in estimate.Input, plan *v1.MemoryPlan, self *v1.StoredModel, installID string) (estimate.Input, *v1.MemoryPlan) {
+	if in.Part || plan.GetRemote() {
+		return in, plan
+	}
+	pj, install, tool, help, artifacts, ok := i.projectorSetup(ctx, rt, self, installID)
+	if !ok {
+		return in, plan
 	}
 	policy := rt.Policy()
 	for round := 0; round < projectRounds; round++ {
@@ -105,14 +118,26 @@ func (i *Inspector) projected(ctx context.Context, rt runtimes.Runtime, in estim
 			}
 			return in, plan
 		}
-		cache, overhead, err := policy.Sized(in, plan, sized)
-		if err != nil || cache == 0 || got.Cache == 0 {
+		if got.Cache == 0 {
 			return in, plan
 		}
+		cache, overhead, serr := policy.Sized(in, plan, sized)
 		next := in
 		next.Projected = true
-		next.CacheRatio = float64(got.Cache) / float64(cache)
 		next.OverheadDelta = float64(got.Compute) - float64(overhead)
+		if serr == nil && cache > 0 {
+			next.CacheRatio = float64(got.Cache) / float64(cache)
+			next.ProjectedCachePerToken = 0
+		} else if policy.ContextParam != "" {
+			ctxTokens := launch.Params.Int(policy.ContextParam)
+			if ctxTokens <= 0 {
+				return in, plan
+			}
+			next.CacheRatio = 0
+			next.ProjectedCachePerToken = float64(got.Cache) / float64(ctxTokens)
+		} else {
+			return in, plan
+		}
 		again, err := policy.Plan(next)
 		if err != nil {
 			return in, plan
@@ -124,6 +149,83 @@ func (i *Inspector) projected(ctx context.Context, rt runtimes.Runtime, in estim
 		}
 	}
 	return in, plan
+}
+
+// Sizes a launch directly with the runtime's own tool when the policy's header formulas cannot
+// size the architecture (for example, missing or unfamiliar attention keys in the header)
+func (i *Inspector) projectFallback(ctx context.Context, rt runtimes.Runtime, in estimate.Input, self *v1.StoredModel, installID string) (estimate.Input, *v1.MemoryPlan, bool) {
+	policy := rt.Policy()
+	if in.Part || policy == nil || policy.ContextParam == "" {
+		return in, nil, false
+	}
+	pj, install, tool, help, artifacts, ok := i.projectorSetup(ctx, rt, self, installID)
+	if !ok {
+		return in, nil, false
+	}
+	params := in.Params.Clone()
+	s := &estimate.Scope{Descriptor: in.Descriptor, Model: formats.ParamsOf(in.Descriptor.GetParams()), Host: in.Host, Params: params, Companions: in.Companions, Repo: in.Repo, Draft: in.Draft, DraftFamily: in.DraftFamily, Part: in.Part}
+	if policy.Solve != nil {
+		policy.Solve(s)
+	}
+	if s.Params.IsAuto(policy.ContextParam) {
+		lo, hi, _ := policy.ContextBounds(s)
+		switch {
+		case hi > 0:
+			s.Params[policy.ContextParam] = hi
+		case lo > 0:
+			s.Params[policy.ContextParam] = lo
+		default:
+			s.Params[policy.ContextParam] = int64(4096)
+		}
+	}
+	ctxTokens := s.Params.Int(policy.ContextParam)
+	if ctxTokens <= 0 {
+		return in, nil, false
+	}
+	launch := runtimes.Launch{
+		Params:        s.Params,
+		Artifacts:     artifacts,
+		Install:       runtimes.Install{Path: install.GetPath(), Dir: install.GetDir(), Version: install.GetVersion()},
+		InstallRecord: install,
+		Descriptor:    in.Descriptor,
+		Model:         self,
+	}
+	cmd, sized, err := pj.Project(launch, tool, help)
+	if err != nil || cmd == nil {
+		return in, nil, false
+	}
+	got, said, err := i.size(ctx, pj, cmd, artifacts["weights"])
+	if err != nil {
+		if !said && ctx.Err() == nil {
+			i.warn("launch not sized by the runtime's tool", "tool", tool, "model", self.GetRepo(), "group", self.GetGroup(), "err", err)
+		}
+		return in, nil, false
+	}
+	if got.Cache == 0 {
+		return in, nil, false
+	}
+	var overhead uint64
+	if policy.OverheadBytes != nil {
+		osScope := *s
+		osScope.Params = s.Params.Clone()
+		for k, v := range sized {
+			osScope.Params[k] = v
+		}
+		overhead = policy.OverheadBytes(&osScope)
+	}
+	next := in
+	next.Projected = true
+	next.CacheRatio = 0
+	next.ProjectedCachePerToken = float64(got.Cache) / float64(ctxTokens)
+	next.OverheadDelta = float64(got.Compute) - float64(overhead)
+	plan, err := policy.Plan(next)
+	if err != nil {
+		return in, nil, false
+	}
+	if estimate.Resolved(next, plan).Int(policy.ContextParam) != ctxTokens {
+		next, plan = i.projected(ctx, rt, next, plan, self, installID)
+	}
+	return next, plan, true
 }
 
 // What a tool sizes for a command, asked once for the same command over the same files, a failure

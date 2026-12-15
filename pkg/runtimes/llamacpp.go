@@ -256,7 +256,7 @@ func (LlamaCpp) Params() []*v1.Param {
 		named("-1", "no limit", placeholder("-1", intParam("n_predict", "Generation limit", groupContext, "--n-predict", "", "tokens", "Maximum generated tokens per request. Requests can specify a lower limit. Set -1 for no limit.", 1, 0, 1, true))),
 		placeholder("off", switchParam("context_shift", "Context shift", groupContext, "drop the oldest tokens when a generation fills the context instead of stopping")),
 		boolParam("swa_full", "Full sliding window cache", groupContext, "--swa-full", "Keep the full cache for sliding window attention layers. Uses more memory and allows cache reuse beyond the window."),
-		placeholder("on", strParam("fit", "Fit to memory", groupPlacement, "--fit", "", "Let llama.cpp fit the model to free memory by reducing an unset context length and the number of device layers. The plan uses the sizes reported by llama.cpp. When disabled, nebu uses the settings here and its own memory estimates.", []string{"", "on", "off"}, false)),
+		placeholder("on", strParam("fit", "Fit to memory", groupPlacement, "--fit", "", "Let llama.cpp fit the model to free memory by adjusting unset context length and layer placement. Explicit placement settings stay as set.", []string{"", "on", "off"}, false)),
 		{Name: "n_gpu_layers", Label: "GPU layers", Type: v1.ParamType_PARAM_TYPE_INT, Default: Auto, Solved: true, Unit: "layers", Min: 0, Step: 1, Group: groupPlacement, Flag: "--n-gpu-layers",
 			Rule: llamaLayersRule},
 		{Name: "n_cpu_moe", Label: "Expert layers on CPU", Type: v1.ParamType_PARAM_TYPE_INT, Default: Auto, Solved: true, Unit: "layers", Min: 0, Step: 1, Group: groupPlacement, Flag: "--n-cpu-moe",
@@ -344,7 +344,6 @@ func (LlamaCpp) Params() []*v1.Param {
 		{Name: "spec_type", Label: "Speculative method", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: llamaSpecTypes, Group: groupSpeculative, Advanced: true,
 			Placeholder: "from draft header", Description: "Use draft-mtp for MTP heads, or draft-simple or draft-eagle3 with a draft model. N-gram methods need no draft model."},
 		{Name: "draft_model", Label: "Draft model", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupSpeculative, Advanced: true, Picks: "draft",
-			When:        []*v1.ParamWhen{{Param: "spec_type", Values: append([]string{""}, llamaDraftMethods...)}},
 			Description: "a smaller model of the same family, or MTP heads"},
 		drafting(groupSpeculative, &v1.Param{Name: "draft_max", Label: "Draft tokens per round", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "tokens", Min: 1, Max: 64, Step: 1, Advanced: true,
 			Placeholder: "3"}),
@@ -690,21 +689,27 @@ func llamaCacheType(p estimate.Params, name string) string {
 	return "f16"
 }
 
+// Bytes per cache element for a llama.cpp cache type, defaulting to f16 for unrecognized types
+func llamaCacheWidth(name string) float64 {
+	if w, ok := llamaCacheBytes[name]; ok {
+		return w
+	}
+	return 2
+}
+
 // Whether the speculative method drafts with MTP heads, which llama.cpp then loads
 func llamaMTP(p estimate.Params) bool { return slices.Contains(llamaMTPMethods, p.Str("spec_type")) }
 
-// Cache elements per token the draft model keeps, its trunk's layers or the heads of a heads only file
+// Cache elements per token the draft model keeps, its trunk's layers or the heads of a heads only file.
+// Returns zero without erroring when the draft architecture's cache cannot be sized from its header.
 func llamaDraftElements(s *estimate.Scope, run archs.Run) (float64, error) {
 	d := s.Draft
-	if slices.Contains(llamaSharedCacheArchs, d.GetArchitecture()) {
+	if d == nil || slices.Contains(llamaSharedCacheArchs, d.GetArchitecture()) || s.DraftFamily == nil {
 		return 0, nil
-	}
-	if s.DraftFamily == nil {
-		return 0, fmt.Errorf("draft model %s: no attention family sizes its cache", d.GetArchitecture())
 	}
 	layers, err := s.DraftFamily.CacheLayers(formats.ParamsOf(d.GetParams()), run)
 	if err != nil {
-		return 0, fmt.Errorf("draft model %s: %w", d.GetArchitecture(), err)
+		return 0, nil
 	}
 	kind := v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER
 	if !llamaTrunk(d) {
@@ -755,8 +760,19 @@ func llamaWiden(s *estimate.Scope) {
 			add(llamaProjectorGroup, v1.TensorGroupKind_TENSOR_GROUP_KIND_VISION, uint64(info.Size()))
 		}
 	}
-	if s.Draft != nil && llamaFile(s.Params, "draft_model") != "" {
-		add(llamaDraftGroup, v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, llamaDraftWeights(s))
+	if path := llamaFile(s.Params, "draft_model"); path != "" {
+		var bytes uint64
+		if s.Draft != nil {
+			bytes = llamaDraftWeights(s)
+		}
+		if bytes == 0 {
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				bytes = uint64(info.Size())
+			}
+		}
+		if s.Draft != nil || bytes > 0 {
+			add(llamaDraftGroup, v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, bytes)
+		}
 	}
 	s.Descriptor = widened
 }
@@ -782,7 +798,7 @@ func (LlamaCpp) Policy() *estimate.Policy {
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_OTHER, Pool: device},
 		},
 		CacheBytes: func(s *estimate.Scope) uint64 {
-			k, v := llamaCacheBytes[llamaCacheType(s.Params, "cache_type_k")], llamaCacheBytes[llamaCacheType(s.Params, "cache_type_v")]
+			k, v := llamaCacheWidth(llamaCacheType(s.Params, "cache_type_k")), llamaCacheWidth(llamaCacheType(s.Params, "cache_type_v"))
 			return uint64(float64(s.Params.Int("n_ctx")) * s.CachePerToken * (k + v) / 2)
 		},
 		// A draft or MTP context holds the whole context in f16 over the layers it runs
@@ -796,7 +812,7 @@ func (LlamaCpp) Policy() *estimate.Policy {
 				return uint64(run.Context * elems * llamaDraftCacheBytes), err
 			}
 			if g.GetLayer() < 0 || int(g.GetLayer()) >= len(s.CacheLayers) {
-				return 0, fmt.Errorf("MTP head layer %d is beyond the %d layers the header counts", g.GetLayer(), len(s.CacheLayers))
+				return 0, nil
 			}
 			return uint64(run.Context * s.CacheLayers[g.GetLayer()] * llamaDraftCacheBytes), nil
 		},
@@ -857,7 +873,6 @@ func (LlamaCpp) Policy() *estimate.Policy {
 		},
 		Shape:   llamaRun,
 		Warning: llamaWarning,
-		Locks:   llamaLocks,
 		Solve: func(s *estimate.Scope) {
 			if method := llamaDraftMethod(s); method != "" && s.Params.Str("spec_type") == "" {
 				s.Params["spec_type"] = method
@@ -878,45 +893,18 @@ func (LlamaCpp) Policy() *estimate.Policy {
 	}
 }
 
-// The params llama.cpp's fit decides: the layers it puts on the device and the weights it leaves
-// in system memory. Setting one takes the placement from the fit
-var llamaFitted = []string{"n_gpu_layers", "n_cpu_moe", "cpu_moe", "n_cpu_ffn", "tensor_split", "override_tensor"}
-
-// Why a param the fit decides takes no value
-const llamaFitLock = "llama.cpp places the model while Fit to memory is on, turn it off to place it yourself"
-
-// The params of the fit that are still unset while the fit is on, which stay its own. One already
-// holding a value keeps it, as the fit leaves a set placement alone
-func llamaLocks(s *estimate.Scope) map[string]string {
-	if !llamaFits(s) {
-		return nil
-	}
-	out := map[string]string{}
-	for _, name := range llamaFitted {
-		switch v := s.Params[name].(type) {
-		case nil:
-			out[name] = llamaFitLock
-		case string:
-			if v == "" || v == Auto {
-				out[name] = llamaFitLock
-			}
-		case bool:
-			if !v {
-				out[name] = llamaFitLock
-			}
-		}
-	}
-	return out
-}
-
-// What the cache plan could not account for: a sliding window in the header of an architecture
-// no family lays out, whose window layers are then planned at the whole context
+// What an unprojected, uncalibrated cache estimate could not account for: a sliding window in the
+// header without per-layer marks or a pattern, whose layers fall back to full-context sizing until
+// llama-fit-params or a measured run sizes them
 func llamaWarning(s *estimate.Scope) string {
-	m := s.Model
-	if m.SlidingWindow <= 0 || len(m.SlidingLayers) > 0 || s.Descriptor.GetFamily() != (archs.Default{}).ID() {
+	if s.Projected || (s.CacheRatio > 0 && s.CacheRatio != 1) {
 		return ""
 	}
-	return fmt.Sprintf("the header gives %s a sliding window of %d tokens and marks no layer with it, and nebu knows no window layout for the architecture, so the cache is planned at the whole context on every layer, which llama.cpp may allocate less than", s.Descriptor.GetArchitecture(), int64(m.SlidingWindow))
+	m := s.Model
+	if m.SlidingWindow <= 0 || m.NoSliding || m.SlidingPattern > 0 || len(m.SlidingLayers) > 0 || s.Descriptor.GetFamily() != (archs.Default{}).ID() {
+		return ""
+	}
+	return fmt.Sprintf("the header gives %s a sliding window of %d tokens without marking which layers use it, so this uncalibrated estimate sizes every layer at full context", s.Descriptor.GetArchitecture(), int64(m.SlidingWindow))
 }
 
 // Slots llama.cpp serves when it picks the count itself

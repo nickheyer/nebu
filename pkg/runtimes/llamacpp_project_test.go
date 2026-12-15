@@ -38,7 +38,7 @@ func projection(t *testing.T, help string, overrides map[string]string) (*Comman
 }
 
 // The fit tool sizes a launch at its context, batches and cache types on the CPU backend, with
-// every device hidden, and is asked nothing while the fit is off or the context is unset
+// every device hidden, whether fit is on or off, and is asked nothing while the context is unset
 func TestLlamaCppProjectCommand(t *testing.T) {
 	cmd, sized := projection(t, fitHelp, map[string]string{"n_ctx": "32768", "n_parallel": "4", "kv_unified": "off", "cache_type_k": "q8_0", "swa_full": "true", "n_batch": "2048", "n_ubatch": "512", "flash_attn": "auto"})
 	if cmd == nil {
@@ -56,6 +56,10 @@ func TestLlamaCppProjectCommand(t *testing.T) {
 	if _, hidden := cmd.Env["CUDA_VISIBLE_DEVICES"]; !hidden {
 		t.Fatal("the devices are hidden from the tool")
 	}
+	// With fit off the tool still sizes the launch's buffers
+	if cmd, _ := projection(t, fitHelp, map[string]string{"n_ctx": "32768", "fit": "off"}); cmd == nil {
+		t.Fatal("fit off is still sized by llama-fit-params")
+	}
 	// A unified pool, which the tool takes no flag for, is sized as the one sequence whose cells it is
 	for _, overrides := range []map[string]string{{"n_ctx": "32768"}, {"n_ctx": "32768", "n_parallel": "4", "kv_unified": "on"}} {
 		cmd, sized = projection(t, fitHelp, overrides)
@@ -72,7 +76,6 @@ func TestLlamaCppProjectCommand(t *testing.T) {
 		help      string
 		overrides map[string]string
 	}{
-		"the fit off":                    {fitHelp, map[string]string{"n_ctx": "32768", "fit": "off"}},
 		"an unset context":               {fitHelp, nil},
 		"a tool that prints no sizes":    {strings.ReplaceAll(fitHelp, "-fitp, --fit-print [on|off]\n", ""), map[string]string{"n_ctx": "32768"}},
 		"a tool lacking a launch's flag": {strings.ReplaceAll(fitHelp, "--swa-full\n", ""), map[string]string{"n_ctx": "32768", "swa_full": "true"}},

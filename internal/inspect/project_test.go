@@ -93,10 +93,10 @@ func TestPlanHoldsWhatTheRuntimeSizes(t *testing.T) {
 	if _, _, err := i.PlanOn(ctx, rt, "in", d, profile, nil, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil); err != nil || len(*asked) != 1 {
 		t.Fatalf("the same launch is sized once: %d %v", len(*asked), err)
 	}
-	// With the fit off the launch is the planner's to size, as it is when the tool fails or the install carries none
+	// With the fit off the tool still sizes the launch; only a tool failure or missing tool keeps the formulas
 	off, _, err := i.PlanOn(ctx, rt, "in", d, profile, map[string]string{"fit": "off", "n_ctx": "4096"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
-	if err != nil || off.GetProjected() || off.GetCacheBytes() != 4096*128*2 || len(*asked) != 1 {
-		t.Fatalf("fit off: %+v %v asked %d", off, err, len(*asked))
+	if err != nil || !off.GetProjected() || off.GetCacheBytes() != 3*mib {
+		t.Fatalf("fit off should still project: %+v %v", off, err)
 	}
 	failures := 0
 	i.Run = func(_ context.Context, cmd *runtimes.Command) (string, error) {
@@ -279,5 +279,36 @@ func TestEstimateSizesOnTheInstallTheLaunchRuns(t *testing.T) {
 		if len(wanted) == 0 || wanted[0] != c.want {
 			t.Fatalf("%s: sized on install %q, want %q", name, wanted, c.want)
 		}
+	}
+}
+
+// A brand-new architecture whose header lacks known KV fields or carries an unmarked sliding window
+// is still sized cleanly by llama-fit-params with no false warning about unknown layouts
+func TestPlanProjectsNovelArchitecturesCleanly(t *testing.T) {
+	i, self, d, profile, _ := projecting(t, func([]string) (string, error) { return "Host 10 3230 6342 \n", nil })
+	rt, _ := i.Runtimes.Get("llamacpp")
+	ctx := context.Background()
+
+	// Unmarked sliding window architecture (like deepseek41): projected by tool, zero warning
+	d.Architecture, d.Family = "deepseek41", "default"
+	d.Params["n_swa"] = 128
+	plan, warning, err := i.PlanOn(ctx, rt, "in", d, profile, map[string]string{"n_ctx": "4096"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
+	if err != nil || !plan.GetProjected() || plan.GetCacheBytes() != 3230*mib || warning != "" {
+		t.Fatalf("projected deepseek41: plan=%+v warning=%q err=%v", plan, warning, err)
+	}
+
+	// Architecture missing KV header fields altogether: fallback projects via llama-fit-params instead of failing
+	novel := &v1.Descriptor{
+		FormatId: "gguf", Group: "Q4_K_M", Architecture: "future_arch_2028", Family: "default",
+		Kind: v1.ModelKind_MODEL_KIND_LANGUAGE, TotalBytes: 80 * mib,
+		Params: map[string]float64{"n_layer": 2, "n_ctx_train": 4096},
+		Groups: []*v1.TensorGroup{
+			{Id: "layer.0", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: 0, Bytes: 40 * mib},
+			{Id: "layer.1", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: 1, Bytes: 40 * mib},
+		},
+	}
+	plan, warning, err = i.PlanOn(ctx, rt, "in", novel, profile, map[string]string{"n_ctx": "4096"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
+	if err != nil || !plan.GetProjected() || plan.GetCacheBytes() != 3230*mib || plan.GetOverheadBytes() != 6342*mib || warning != "" {
+		t.Fatalf("novel arch without KV header keys: plan=%+v warning=%q err=%v", plan, warning, err)
 	}
 }

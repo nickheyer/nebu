@@ -459,9 +459,13 @@ func (i *Inspector) plan(ctx context.Context, rt runtimes.Runtime, d *v1.Descrip
 	in.Reach = reach
 	plan, err := rt.Policy().Plan(in)
 	if err != nil {
-		return nil, "", err
+		var ok bool
+		if in, plan, ok = i.projectFallback(ctx, rt, in, self, installID); !ok {
+			return nil, "", err
+		}
+	} else {
+		in, plan = i.projected(ctx, rt, in, plan, self, installID)
 	}
-	in, plan = i.projected(ctx, rt, in, plan, self, installID)
 	return plan, rt.Policy().PlanWarning(in, plan), nil
 }
 
@@ -671,17 +675,21 @@ func (i *Inspector) Estimate(ctx context.Context, req *v1.EstimateRequest) (*v1.
 	if err != nil {
 		return nil, err
 	}
-	plan, err := rt.Policy().Plan(in)
-	if err != nil {
-		return nil, err
-	}
 	// The slot's pinned install runs the launch unless the request names its own, carries every
 	// setting itself, or names a runtime other than the slot's, as a run into the slot resolves it
 	installID := req.GetInstallId()
 	if installID == "" && !req.GetExact() && c.RuntimeID == rt.ID() {
 		installID = c.InstallID
 	}
-	in, plan = i.projected(ctx, rt, in, plan, self, installID)
+	plan, err := rt.Policy().Plan(in)
+	if err != nil {
+		var ok bool
+		if in, plan, ok = i.projectFallback(ctx, rt, in, self, installID); !ok {
+			return nil, err
+		}
+	} else {
+		in, plan = i.projected(ctx, rt, in, plan, self, installID)
+	}
 	parts := rt.Policy().MissingParts(in, plan)
 	// Only parts the plan lacks are looked up at the source, which a stored group was not asked until here
 	if len(parts) > 0 && g == nil {

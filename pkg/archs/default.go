@@ -15,7 +15,20 @@ func (Default) Priority() int       { return 0 }
 func (Default) Matches(string) bool { return true }
 
 // Full cache per layer, sized by each layer's KV heads when listed, else one layer per attention
-// interval, the layers a header marks as windows keeping the window instead
+// interval, the layers a header marks as windows (or repeats by a pattern) keeping the window instead
 func (Default) CacheLayers(p formats.Params, run Run) ([]float64, error) {
-	return layout(p, run, p.SlidingWindow, func(il int) bool { return il < len(p.SlidingLayers) && p.SlidingLayers[il] })
+	window := p.SlidingWindow
+	if p.NoSliding {
+		window = 0
+	}
+	return layout(p, run, window, func(il int) bool {
+		if len(p.SlidingLayers) > 0 {
+			return il < len(p.SlidingLayers) && p.SlidingLayers[il]
+		}
+		if p.SlidingPattern > 0 {
+			period := int(p.SlidingPattern)
+			return il%period < period-1
+		}
+		return false
+	})
 }
