@@ -14,6 +14,7 @@ import (
 
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/launch"
 	"github.com/nickheyer/nebu/pkg/proc"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -87,6 +88,9 @@ type instance struct {
 	readyAt  time.Time
 	// Port spans reserved for the launch under way
 	held []reservation
+	// Per-rank process affinity plans and launch-time apply outcomes for the active launch
+	affinityPlans   []*affinity.Plan
+	affinityApplied []affinity.Applied
 	// Health probes failed in a row per rank, and when the last health stamp was written
 	healthFails   []int
 	healthWritten time.Time

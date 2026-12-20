@@ -82,6 +82,44 @@
 		{ label: 'template', value: inst.template ? `${inst.template.source || inst.template.error}, tools ${enumLabel(ToolSupportSchema, inst.template.tools)}` : '' }
 	]);
 
+	function formatRanges(ids: number[]): string {
+		if (!ids.length) return '';
+		const sorted = [...new Set(ids)].sort((a, b) => a - b);
+		const parts: string[] = [];
+		let start = sorted[0]!;
+		let prev = start;
+		for (let i = 1; i < sorted.length; i++) {
+			const cur = sorted[i]!;
+			if (cur === prev + 1) {
+				prev = cur;
+				continue;
+			}
+			parts.push(start === prev ? String(start) : `${start}-${prev}`);
+			start = prev = cur;
+		}
+		parts.push(start === prev ? String(start) : `${start}-${prev}`);
+		return parts.join(',');
+	}
+
+	const affinityRows = $derived.by((): KeyRow[] => {
+		const aff = inst.affinity;
+		if (!aff) return [];
+		const out: KeyRow[] = [
+			{ label: 'locality', value: aff.achieved ? 'achieved' : 'degraded' },
+			{ label: 'target nodes', value: formatRanges(aff.targetNodes), mono: true },
+			{ label: 'target CPUs', value: formatRanges(aff.targetCpus), mono: true },
+			{ label: 'observed CPUs', value: aff.observedCpus, mono: true },
+			{ label: 'memory policy', value: aff.observedMemoryPolicy || (aff.memoryPolicyApplied ? 'applied' : 'not applied'), mono: true }
+		];
+		if (aff.memoryNodes.length) {
+			out.push({ label: 'local memory', value: `${(aff.localMemoryRatio * 100).toFixed(1)}% (anon ${(aff.localAnonRatio * 100).toFixed(1)}%)` });
+		}
+		if (aff.detail) {
+			out.push({ label: 'detail', value: aff.detail });
+		}
+		return out;
+	});
+
 	// Planned and measured bytes per pool the plan touches, measured by the processes the host attributes
 	const poolBars = $derived.by(() => {
 		const plan = inst.plan;
@@ -247,6 +285,23 @@
 					</Stack>
 				</Section>
 			{/if}
+			{#if inst.affinity}
+				<Section title="Process affinity" level={3}>
+					<Stack gap={8}>
+						<KeyRows dense rows={affinityRows} />
+						{#if inst.affinity.memoryNodes.length}
+							<List head={{ primary: 'NUMA node', facts: ['Total', 'Anon', 'File'] }}>
+								{#each inst.affinity.memoryNodes as nm (nm.node)}
+									<ListRow primary="node {nm.node}" primaryWidth="12ch" facts={[{ value: bytes(nm.bytes) }, { value: bytes(nm.anonBytes) }, { value: bytes(nm.fileBytes) }]} />
+								{/each}
+							</List>
+						{/if}
+						{#each inst.affinity.warnings as warn (warn)}
+							<p class="error-text secondary">{warn}</p>
+						{/each}
+					</Stack>
+				</Section>
+			{/if}
 			<Conditions conditions={inst.conditions} />
 			{#if runtimeError}
 				<p class="error-text failure">{runtimeError}</p>
@@ -287,7 +342,7 @@
 	{:else if active === 'ranks'}
 		<List head={{ primary: 'Process', secondary: 'Endpoint' }}>
 			{#each inst.ranks as r (r.rank)}
-				<ListRow lamp={r.healthy ? 'success' : 'error'} primary="rank {r.rank}" primaryTip="pid {r.pid}{r.port ? `\nport ${r.port}` : ''}" primaryWidth="10ch" secondary={r.endpoint} secondaryKind="address" secondaryWidth="24ch" />
+				<ListRow lamp={r.healthy ? 'success' : 'error'} primary="rank {r.rank}" primaryTip="pid {r.pid}{r.port ? `\nport ${r.port}` : ''}{r.affinity?.detail ? `\n${r.affinity.detail}` : ''}" primaryWidth="10ch" secondary={r.endpoint} secondaryKind="address" secondaryWidth="24ch" facts={r.affinity ? [{ value: r.affinity.achieved ? 'local' : 'degraded' }] : undefined} />
 			{/each}
 		</List>
 	{:else if active === 'seat' && inst.seat}

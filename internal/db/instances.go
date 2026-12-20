@@ -81,9 +81,9 @@ func (d *DB) PutInstance(ctx context.Context, in *v1.Instance) error {
 		if err != nil {
 			return err
 		}
-		if err := exec(`INSERT OR REPLACE INTO instances (id, name, source_id, repo, weight_group, runtime_id, install_id, endpoint, state, pid, error, task_id, desired_running, created_at, ready_at, stopped_at, slot_id, seat, transport, generation, observed_generation, restarts, last_health_at, healthy, conditions, ranks, inventory) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		if err := exec(`INSERT OR REPLACE INTO instances (id, name, source_id, repo, weight_group, runtime_id, install_id, endpoint, state, pid, error, task_id, desired_running, created_at, ready_at, stopped_at, slot_id, seat, transport, generation, observed_generation, restarts, last_health_at, healthy, conditions, ranks, inventory, affinity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, in.GetName(), in.GetSourceId(), in.GetRepo(), in.GetGroup(), in.GetRuntimeId(), in.GetInstallId(), in.GetEndpoint(), enumCol(in.GetState()), in.GetPid(), in.GetError(), in.GetTaskId(), boolCol(in.GetDesiredRunning()), stamp(in.GetCreatedAt().AsTime()), timeCol(in.GetReadyAt()), timeCol(in.GetStoppedAt()), in.GetSlotId(), seat, in.GetTransport(),
-			int64(in.GetGeneration()), int64(in.GetObservedGeneration()), in.GetRestarts(), timeCol(in.GetLastHealthAt()), boolCol(in.GetHealthy()), conditions, ranks, messageCol(in.GetInventory())); err != nil {
+			int64(in.GetGeneration()), int64(in.GetObservedGeneration()), in.GetRestarts(), timeCol(in.GetLastHealthAt()), boolCol(in.GetHealthy()), conditions, ranks, messageCol(in.GetInventory()), messageCol(in.GetAffinity())); err != nil {
 			return err
 		}
 		if err := clearChildren(exec, "instance_id", id, "instance_params", "instance_command", "instance_requests", "instance_request_params", "instance_plans", "instance_plan_pools", "instance_plan_placements", "instance_plan_params", "instance_measurements", "instance_triage", "instance_templates"); err != nil {
@@ -154,19 +154,25 @@ func (d *DB) PutInstance(ctx context.Context, in *v1.Instance) error {
 
 // Lists every instance oldest first with all child rows
 func (d *DB) ListInstances(ctx context.Context) ([]*v1.Instance, error) {
-	out, err := list(ctx, d, `SELECT id, name, source_id, repo, weight_group, runtime_id, install_id, endpoint, state, pid, error, task_id, desired_running, created_at, ready_at, stopped_at, slot_id, seat, transport, generation, observed_generation, restarts, last_health_at, healthy, conditions, ranks, inventory FROM instances ORDER BY created_at, id`, func(rows *sql.Rows) (*v1.Instance, error) {
+	out, err := list(ctx, d, `SELECT id, name, source_id, repo, weight_group, runtime_id, install_id, endpoint, state, pid, error, task_id, desired_running, created_at, ready_at, stopped_at, slot_id, seat, transport, generation, observed_generation, restarts, last_health_at, healthy, conditions, ranks, inventory, affinity FROM instances ORDER BY created_at, id`, func(rows *sql.Rows) (*v1.Instance, error) {
 		in := &v1.Instance{}
 		var seat seatAt
 		var generation, observed int64
-		var conditions, ranks, inventory string
+		var conditions, ranks, inventory, affinityCol string
 		if err := rows.Scan(&in.Id, &in.Name, &in.SourceId, &in.Repo, &in.Group, &in.RuntimeId, &in.InstallId, &in.Endpoint, enumAt[v1.InstanceState]{&in.State}, &in.Pid, &in.Error, &in.TaskId, (*flag)(&in.DesiredRunning), at{&in.CreatedAt}, at{&in.ReadyAt}, at{&in.StoppedAt}, &in.SlotId, &seat, &in.Transport,
-			&generation, &observed, &in.Restarts, at{&in.LastHealthAt}, (*flag)(&in.Healthy), &conditions, &ranks, &inventory); err != nil {
+			&generation, &observed, &in.Restarts, at{&in.LastHealthAt}, (*flag)(&in.Healthy), &conditions, &ranks, &inventory, &affinityCol); err != nil {
 			return nil, err
 		}
 		in.Seat = seat.s
 		if inventory != "" {
 			in.Inventory = &v1.RuntimeInventory{}
 			if err := unmarshalJSON(inventory, in.Inventory); err != nil {
+				return nil, err
+			}
+		}
+		if affinityCol != "" {
+			in.Affinity = &v1.AffinityReport{}
+			if err := unmarshalJSON(affinityCol, in.Affinity); err != nil {
 				return nil, err
 			}
 		}

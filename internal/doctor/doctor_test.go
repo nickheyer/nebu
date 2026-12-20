@@ -188,3 +188,42 @@ func TestProviderWithoutCredentialIsEnabled(t *testing.T) {
 		t.Fatalf("source check %q, task %s: %s", said, task.GetState(), task.GetError())
 	}
 }
+
+type staticProbe struct{ res host.Result }
+
+func (staticProbe) ID() string               { return "numa" }
+func (staticProbe) Description() string      { return "static numa probe" }
+func (staticProbe) Runs(string, string) bool { return true }
+func (p staticProbe) Run(context.Context) host.Result {
+	return p.res
+}
+
+func TestDoctorWarnsWhenContainerBlocksMempolicy(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	probe := staticProbe{res: host.Result{
+		Status: v1.ProbeStatus_PROBE_STATUS_OK,
+		Numa: &v1.NumaTopology{
+			Nodes:                 []*v1.NumaNode{{Id: 0, Cpus: []uint32{0, 1}, PhysicalCpus: []uint32{0}}},
+			AllowedNodes:          []uint32{0},
+			AllowedCpus:           []uint32{0, 1},
+			CpuAffinityPermitted:  true,
+			MemoryPolicyPermitted: false,
+			MemoryPolicyError:     "EPERM (blocked by container seccomp or missing CAP_SYS_NICE)",
+		},
+	}}
+	d := newDoctor(t, ctx, probe)
+	d.Force()
+	settled(t, d)
+	_, lines, err := d.Tasks.Get(probeTasks(d)[0].GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "ok   numa.topology") || !strings.Contains(joined, "ok   numa.cpu_affinity") {
+		t.Fatalf("expected ok numa topology/cpu lines, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "warn numa.memory_policy") || !strings.Contains(joined, "CAP_SYS_NICE") {
+		t.Fatalf("expected warn numa.memory_policy with SYS_NICE hint, got:\n%s", joined)
+	}
+}

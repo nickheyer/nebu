@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -752,6 +753,9 @@ func (l *Launcher) Launch(ctx context.Context, spec launch.Spec) (launch.Handle,
 	if err := cmd.Start(); err != nil {
 		file.Close()
 		return nil, err
+	}
+	if spec.OnAffinity != nil && spec.Affinity != nil {
+		spec.OnAffinity(affinity.Applied{CPU: spec.Affinity.ApplyCPU, Memory: spec.Affinity.ApplyMemory})
 	}
 	served := argOf(spec.Args, "--served")
 	if served == "" {

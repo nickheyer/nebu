@@ -487,3 +487,45 @@ func TestSlotNamesFollowRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestSlotAffinityPersistsAndValidates(t *testing.T) {
+	ctx := context.Background()
+	n := newSlotNode(t, ctx)
+	if _, err := n.slots.Create(ctx, &v1.CreateSlotRequest{
+		Name:     "bad-numa",
+		Affinity: &v1.Affinity{NumaNode: "not-a-node"},
+	}); !errors.Is(err, ErrSlot) {
+		t.Fatalf("invalid numa_node err = %v, want ErrSlot", err)
+	}
+	created, err := n.slots.Create(ctx, &v1.CreateSlotRequest{
+		Name: "pinned",
+		Affinity: &v1.Affinity{
+			CpuPolicy:         v1.CpuPolicy_CPU_POLICY_GPU_LOCAL,
+			MemoryPolicy:      v1.MemoryPolicy_MEMORY_POLICY_BIND,
+			PhysicalCoresOnly: true,
+			NumaNode:          "AUTO",
+			Strict:            true,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aff := created.GetAffinity(); aff == nil || aff.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_GPU_LOCAL || aff.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_BIND || !aff.GetPhysicalCoresOnly() || aff.GetNumaNode() != "auto" || !aff.GetStrict() {
+		t.Fatalf("created affinity = %+v", aff)
+	}
+	res, err := n.slots.Reservation(ctx, created.GetId())
+	if err != nil || res.Affinity == nil || !res.Affinity.GetStrict() {
+		t.Fatalf("reservation affinity = %+v err=%v", res, err)
+	}
+	saved, err := n.db.ListSlots(ctx)
+	if err != nil || len(saved) != 1 || saved[0].GetAffinity().GetNumaNode() != "auto" {
+		t.Fatalf("persisted slot affinity = %+v err=%v", saved, err)
+	}
+	updated, err := n.slots.Update(ctx, &v1.UpdateSlotRequest{Id: created.GetId()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.GetAffinity() != nil {
+		t.Fatalf("expected cleared affinity to be nil, got %+v", updated.GetAffinity())
+	}
+}

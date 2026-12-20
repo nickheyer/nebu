@@ -17,6 +17,7 @@ import (
 	"github.com/nickheyer/nebu/internal/instances"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -637,6 +638,7 @@ func (m *Manager) Reservation(ctx context.Context, id string) (*instances.Reserv
 		MemoryBytes: s.GetMemoryBytes(),
 		PoolBytes:   m.localPools(s.GetPoolBytes()),
 		Placement:   s.GetPlacement(),
+		Affinity:    s.GetAffinity(),
 		RuntimeID:   s.GetRuntimeId(),
 		InstallID:   s.GetInstallId(),
 		Params:      s.GetParams(),
@@ -758,6 +760,14 @@ func checkArgs(args string) (string, error) {
 	return args, nil
 }
 
+// Validates and normalizes a slot's process affinity policy, returning nil when unconfigured.
+func checkAffinity(a *v1.Affinity) (*v1.Affinity, error) {
+	if err := affinity.Validate(a); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSlot, err)
+	}
+	return affinity.Normalize(a), nil
+}
+
 // Every public name of the slot, its own then its aliases in order
 func names(s *v1.Slot) []string {
 	out := []string{s.GetName()}
@@ -848,6 +858,10 @@ func (m *Manager) Create(ctx context.Context, req *v1.CreateSlotRequest) (*v1.Sl
 	if err != nil {
 		return nil, err
 	}
+	aff, err := checkAffinity(req.GetAffinity())
+	if err != nil {
+		return nil, err
+	}
 	devices := devicesFor(req.GetPlacement(), req.GetDeviceIds())
 	if err := m.checkDevices(ctx, devices); err != nil {
 		return nil, err
@@ -867,6 +881,7 @@ func (m *Manager) Create(ctx context.Context, req *v1.CreateSlotRequest) (*v1.Sl
 		Description: strings.TrimSpace(req.GetDescription()),
 		Aliases:     aliases,
 		Placement:   req.GetPlacement(),
+		Affinity:    aff,
 		DeviceIds:   devices,
 		MemoryBytes: req.GetMemoryBytes(),
 		PoolBytes:   caps,
@@ -1019,6 +1034,10 @@ func (m *Manager) Update(ctx context.Context, req *v1.UpdateSlotRequest) (*v1.Sl
 	if err != nil {
 		return nil, err
 	}
+	aff, err := checkAffinity(req.GetAffinity())
+	if err != nil {
+		return nil, err
+	}
 	if name != s.GetName() {
 		if err := m.checkName(name, s.GetId()); err != nil {
 			return nil, err
@@ -1033,6 +1052,7 @@ func (m *Manager) Update(ctx context.Context, req *v1.UpdateSlotRequest) (*v1.Sl
 		sl.Aliases = aliases
 		m.unheritLocked(sl)
 		sl.Placement = req.GetPlacement()
+		sl.Affinity = aff
 		sl.DeviceIds = devices
 		sl.MemoryBytes = req.GetMemoryBytes()
 		sl.PoolBytes = caps

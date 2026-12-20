@@ -13,6 +13,7 @@ const (
 	CondHealthy   = "Healthy"
 	CondDraining  = "Draining"
 	CondSnapshot  = "Snapshotted"
+	CondLocality  = "Locality"
 )
 
 // Reasons the instance conditions carry
@@ -38,8 +39,10 @@ const (
 	ReasonFailedLaunches = "TooManyFailedLaunches"
 	ReasonSnapshotted    = "Snapshotted"
 	ReasonSnapshotFailed = "SnapshotFailed"
-	ReasonRestored       = "RestoredFromSnapshot"
-	ReasonRestoreFailed  = "RestoreFailed"
+	ReasonRestored         = "RestoredFromSnapshot"
+	ReasonRestoreFailed    = "RestoreFailed"
+	ReasonLocalityAchieved = "LocalityAchieved"
+	ReasonLocalityDegraded = "LocalityDegraded"
 )
 
 // Upserts a condition by type under the declared reason table, moving its transition time only when the status flips

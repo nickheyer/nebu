@@ -84,6 +84,36 @@ message ProbeResult {
   string description = 4;
 }
 
+// One NUMA node probed on the host.
+message NumaNode {
+  uint32 id = 1;
+  // Logical CPU IDs belonging to this node, intersected with the process's allowed CPUs.
+  repeated uint32 cpus = 2;
+  // One logical CPU per physical core on this node, intersected with allowed CPUs.
+  repeated uint32 physical_cpus = 3;
+  // Total host memory on this NUMA node in bytes, zero when unknown.
+  uint64 memory_total_bytes = 4;
+  // Free host memory on this NUMA node in bytes, zero when unknown.
+  uint64 memory_free_bytes = 5;
+}
+
+// Host NUMA topology and container syscall permissions for process placement.
+message NumaTopology {
+  repeated NumaNode nodes = 1;
+  // NUMA node IDs the process's cpuset permits memory allocation on (Mems_allowed).
+  repeated uint32 allowed_nodes = 2;
+  // Logical CPU IDs the process's cpuset permits execution on (Cpus_allowed).
+  repeated uint32 allowed_cpus = 3;
+  // Whether sched_setaffinity succeeded in the current execution environment.
+  bool cpu_affinity_permitted = 4;
+  // Reason sched_setaffinity failed, empty when permitted.
+  string cpu_affinity_error = 5;
+  // Whether set_mempolicy succeeded in the current execution environment.
+  bool memory_policy_permitted = 6;
+  // Reason set_mempolicy failed (for example EPERM under container seccomp), empty when permitted.
+  string memory_policy_error = 7;
+}
+
 // Probed host profile.
 message HostProfile {
   string hostname = 1;
@@ -99,6 +129,8 @@ message HostProfile {
   string home = 10;
   // Processes holding device memory at probe time
   repeated ProcessUse processes = 11;
+  // NUMA topology and container placement permissions, unset when not probed.
+  NumaTopology numa = 12;
 }
 
 // Asks for the host profile

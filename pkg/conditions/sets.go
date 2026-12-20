@@ -35,6 +35,7 @@ const (
 	Degraded     = "Degraded"
 	Snapshotted  = "Snapshotted"
 	Scraped      = "Scraped"
+	Locality     = "Locality"
 )
 
 // The condition types each resource reports and the reasons each type allows
@@ -61,6 +62,7 @@ var sets = map[string]map[string][]string{
 		Healthy:     {"ProbeSucceeded", "ProbeFailed", "Crashed"},
 		Draining:    {"Starting", "Serving", "StopRequested", "RequestChanged", "DaemonClosing", "IdleUnloaded", "Asleep", "Crashed", "Stopped", "LaunchFailed"},
 		Snapshotted: {"Snapshotted", "SnapshotFailed", "RestoredFromSnapshot", "RestoreFailed"},
+		Locality:    {"LocalityAchieved", "LocalityDegraded"},
 	},
 	ResourceSlot: {
 		Accepted: {"Valid"},

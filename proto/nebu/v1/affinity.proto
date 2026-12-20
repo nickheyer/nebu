@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package nebu.v1;
+
+import "buf/validate/validate.proto";
+
+option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+
+// Process CPU affinity policy applied before launching a runtime.
+enum CpuPolicy {
+  // Do not alter process CPU affinity.
+  CPU_POLICY_UNSPECIFIED = 0;
+  // Bind process execution to CPUs on the NUMA node(s) local to the launch's GPU(s), or the explicit numa_node.
+  CPU_POLICY_GPU_LOCAL = 1;
+  // Allow all host/container CPUs, filtered by physical_cores_only when enabled.
+  CPU_POLICY_ALL = 2;
+}
+
+// Process NUMA memory allocation policy applied before launching a runtime.
+enum MemoryPolicy {
+  // Leave the OS default memory policy unchanged.
+  MEMORY_POLICY_UNSPECIFIED = 0;
+  // Restrict allocations strictly to the target NUMA node(s) (MPOL_BIND).
+  MEMORY_POLICY_BIND = 1;
+  // Prefer allocations on the target NUMA node(s), spilling remotely if exhausted (MPOL_PREFERRED / MPOL_PREFERRED_MANY).
+  MEMORY_POLICY_PREFERRED = 2;
+  // Round-robin page allocations across the target NUMA node(s) (MPOL_INTERLEAVE).
+  MEMORY_POLICY_INTERLEAVE = 3;
+}
+
+// Process-level CPU and NUMA memory placement policy for a slot.
+message Affinity {
+  CpuPolicy cpu_policy = 1 [(buf.validate.field).enum.defined_only = true];
+  MemoryPolicy memory_policy = 2 [(buf.validate.field).enum.defined_only = true];
+  // Restrict CPU affinity to one logical CPU per physical core (disabling SMT siblings).
+  bool physical_cores_only = 3;
+  // Target NUMA node selection: empty or "auto" resolves from GPU PCIe locality; otherwise a node ID or list such as "0" or "0,1".
+  string numa_node = 4 [(buf.validate.field).string.max_len = 64];
+  // Fail the launch if CPU affinity or memory policy cannot be applied. When false, degrade gracefully and report the reason.
+  bool strict = 5;
+}
+
+// Resident memory measured on one NUMA node from /proc/<pid>/numa_maps.
+message NumaMemory {
+  uint32 node = 1;
+  // Total resident bytes mapped on this NUMA node across the process tree.
+  uint64 bytes = 2;
+  // Anonymous (private heap/buffer) resident bytes on this NUMA node.
+  uint64 anon_bytes = 3;
+  // File-backed (mmap/page-cache) resident bytes on this NUMA node.
+  uint64 file_bytes = 4;
+}
+
+// Outcome of applying and verifying process placement for an instance or rank.
+message AffinityReport {
+  // Policy requested by the slot.
+  Affinity requested = 1;
+  // NUMA nodes resolved for this process.
+  repeated uint32 target_nodes = 2;
+  // Logical CPU IDs resolved for this process.
+  repeated uint32 target_cpus = 3;
+  // Whether CPU affinity was applied before exec.
+  bool cpu_affinity_applied = 4;
+  // Whether the NUMA memory policy was applied before exec.
+  bool memory_policy_applied = 5;
+  // Measured CPU affinity list read from /proc/<pid>/status after launch (for example "0-15").
+  string observed_cpus = 6;
+  // Measured active memory policy summary read from /proc/<pid>/numa_maps (for example "bind:0").
+  string observed_memory_policy = 7;
+  // Measured resident memory distribution across NUMA nodes after launch.
+  repeated NumaMemory memory_nodes = 8;
+  // Fraction of total resident memory (0..1) located on target_nodes.
+  double local_memory_ratio = 9;
+  // Fraction of anonymous resident memory (0..1) located on target_nodes.
+  double local_anon_ratio = 10;
+  // Whether the requested CPU and memory locality was achieved.
+  bool achieved = 11;
+  // Human-readable summary of placement outcome, warnings, or degradation reason.
+  string detail = 12;
+  // Non-fatal warnings encountered while resolving, applying, or verifying placement.
+  repeated string warnings = 13;
+}

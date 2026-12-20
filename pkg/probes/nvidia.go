@@ -30,6 +30,7 @@ func (p nvidiaSMI) Run(ctx context.Context) host.Result {
 	if result.Status != v1.ProbeStatus_PROBE_STATUS_OK {
 		return result
 	}
+	attachPCINumaNodes(result.Devices)
 	apps, res, ok := command(ctx, 0, "nvidia-smi", "--query-compute-apps=pid,process_name,used_memory,gpu_uuid", "--format=csv,noheader,nounits")
 	if !ok {
 		result.Detail += ", processes unlisted: " + res.Detail

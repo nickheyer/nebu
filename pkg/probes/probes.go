@@ -27,6 +27,7 @@ func All() []host.Probe {
 		drmSysfs{},
 		cpuinfo{},
 		meminfo{},
+		numaTopology{},
 		darwinCPU{},
 		darwinGPU{},
 		darwinMemory{},

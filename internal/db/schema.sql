@@ -63,7 +63,8 @@ CREATE TABLE instances (
   healthy INTEGER NOT NULL DEFAULT 0,
   conditions TEXT NOT NULL DEFAULT '',
   ranks TEXT NOT NULL DEFAULT '',
-  inventory TEXT NOT NULL DEFAULT ''
+  inventory TEXT NOT NULL DEFAULT '',
+  affinity TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX instances_by_created ON instances (created_at);
 
@@ -281,7 +282,8 @@ CREATE TABLE slots (
   meta TEXT NOT NULL DEFAULT '',
   observed_generation INTEGER NOT NULL DEFAULT 0,
   pool_bytes TEXT NOT NULL DEFAULT '',
-  install_id TEXT NOT NULL DEFAULT ''
+  install_id TEXT NOT NULL DEFAULT '',
+  affinity TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE slot_devices (

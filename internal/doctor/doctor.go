@@ -11,6 +11,7 @@ import (
 
 	"github.com/nickheyer/nebu/internal/installs"
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -151,6 +152,28 @@ func (d *Doctor) run(ctx context.Context, h *tasks.Handle) error {
 	}
 	if !hostPool {
 		add("pools.host", warn, "no host memory pool probed", "host offload cannot be planned without a memory probe")
+	}
+	if numa := profile.GetNuma(); numa != nil && len(numa.GetNodes()) > 0 {
+		var cpus, physical int
+		for _, n := range numa.GetNodes() {
+			cpus += len(n.GetCpus())
+			physical += len(n.GetPhysicalCpus())
+		}
+		summary := fmt.Sprintf("%d node(s), %d CPUs (%d physical)", len(numa.GetNodes()), cpus, physical)
+		if allowed := affinity.FormatList(numa.GetAllowedNodes()); allowed != "" {
+			summary += ", allowed nodes " + allowed
+		}
+		add("numa.topology", ok, summary, "")
+		if numa.GetCpuAffinityPermitted() {
+			add("numa.cpu_affinity", ok, "sched_setaffinity permitted (CPUs "+affinity.FormatList(numa.GetAllowedCpus())+")", "")
+		} else {
+			add("numa.cpu_affinity", warn, numa.GetCpuAffinityError(), "check container cpuset or seccomp settings")
+		}
+		if numa.GetMemoryPolicyPermitted() {
+			add("numa.memory_policy", ok, "set_mempolicy permitted (nodes "+affinity.FormatList(numa.GetAllowedNodes())+")", "")
+		} else {
+			add("numa.memory_policy", warn, numa.GetMemoryPolicyError(), "add cap_add: [SYS_NICE] or allow set_mempolicy in container seccomp for NUMA memory binding")
+		}
 	}
 	for _, st := range profile.GetStorage() {
 		summary := fmt.Sprintf("%s free of %s for %s", estimate.Human(st.GetFreeBytes()), estimate.Human(st.GetTotalBytes()), strings.Join(st.GetUses(), ", "))

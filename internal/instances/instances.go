@@ -20,6 +20,7 @@ import (
 	"github.com/nickheyer/nebu/internal/installs"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/descriptor"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	"github.com/nickheyer/nebu/pkg/events"
@@ -66,6 +67,7 @@ type Reservation struct {
 	// Bytes the slot may take from each of this node's memory pools, by pool id
 	PoolBytes map[string]uint64
 	Placement v1.Placement
+	Affinity  *v1.Affinity
 	RuntimeID string
 	// The install of the runtime the slot pins, the runtime's newest when empty
 	InstallID  string
@@ -156,6 +158,8 @@ type Manager struct {
 	Listening func(pid int) ([]int, error)
 	// Reads the pids of a launched tree holding an NVIDIA device, the kernel's fd table unless a test names them another way
 	CUDAPIDs func(root int) ([]int, error)
+	// Reads post-launch CPU affinity and NUMA memory distribution, affinity.Measure unless a test replaces it
+	MeasureAffinity func(pid int) affinity.Observed
 	// Longest wait for requests in flight before a process stops
 	DrainTimeout time.Duration
 	Events       *events.Bus
@@ -411,6 +415,12 @@ func (m *Manager) prepare(ctx context.Context, req *v1.RunRequest, self string) 
 	if p.req.GetSnapshot() {
 		if p.snapshot, err = m.snapshotter(p.planned, p.res.placement()); err != nil {
 			return nil, err
+		}
+	}
+	if aff := p.affinity(); affinity.Enabled(aff) {
+		devs := launchAffinityDevices(p, nil)
+		if _, err := affinity.Resolve(aff, p.profile.GetNuma(), devs); err != nil {
+			return nil, fmt.Errorf("%w: %v", runtimes.ErrParam, err)
 		}
 	}
 	if rt.Policy() != nil {

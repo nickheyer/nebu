@@ -220,6 +220,9 @@ func drmDevice(card, dev, vendor string, names pciNames) (*v1.Device, *v1.Memory
 		driver = filepath.Base(target)
 	}
 	facts := map[string]string{"index": strings.TrimPrefix(card, "card"), "pci_bus_id": bus, "driver": driver, "vendor_id": vendor, "device_id": deviceID}
+	if node := sysfsValue(dev, "numa_node"); node != "" {
+		facts["numa_node"] = node
+	}
 	d := &v1.Device{Kind: v1.DeviceKind_DEVICE_KIND_GPU, Facts: facts}
 	var total, used uint64
 	var err error

@@ -4,6 +4,7 @@ package nebu.v1;
 
 import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
+import "nebu/v1/affinity.proto";
 import "nebu/v1/estimate.proto";
 import "nebu/v1/gateway.proto";
 import "nebu/v1/meta.proto";
@@ -155,6 +156,8 @@ message SeatSpec {
   repeated uint32 device_layers = 30;
   // Additional server command arguments from the slot and run request. Omitted for helper seats.
   string args = 31;
+  // Process-level CPU and NUMA memory placement for this seat.
+  Affinity affinity = 32;
   reserved 25;
 }
 
@@ -203,6 +206,8 @@ message Instance {
   RuntimeInventory inventory = 34;
   // Whether the launch supports listing, loading, and unloading adapters.
   bool adapters = 35;
+  // Process CPU and NUMA placement outcome measured after launch.
+  AffinityReport affinity = 36;
 }
 
 // Data parallel rank running in a separate process on its own port.
@@ -216,6 +221,8 @@ message InstanceRank {
   bool healthy = 5;
   // Mesh port for this rank, provided by its guard or exposed directly. Zero for a solo instance.
   uint32 port = 6;
+  // Process CPU and NUMA placement outcome measured for this rank.
+  AffinityReport affinity = 7;
 }
 
 // Starts a stored model. Request parameters override slot settings, which override runtime defaults. The slot

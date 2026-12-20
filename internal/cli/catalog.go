@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/sources"
@@ -79,6 +80,29 @@ func runHost(ctx context.Context, e *env, args []string) error {
 			rows = append(rows, []string{st.GetPath(), st.GetFilesystem(), estimate.Human(st.GetTotalBytes()), estimate.Human(st.GetFreeBytes()), strings.Join(st.GetUses(), " ")})
 		}
 		table(w, []string{"MOUNT", "FS", "TOTAL", "FREE", "USED BY"}, rows)
+		if numa := p.GetNuma(); numa != nil && len(numa.GetNodes()) > 0 {
+			section(w, "numa")
+			rows = nil
+			for _, n := range numa.GetNodes() {
+				rows = append(rows, []string{
+					strconv.FormatUint(uint64(n.GetId()), 10),
+					affinity.FormatList(n.GetCpus()),
+					affinity.FormatList(n.GetPhysicalCpus()),
+					estimate.Human(n.GetMemoryTotalBytes()),
+					estimate.Human(n.GetMemoryFreeBytes()),
+				})
+			}
+			table(w, []string{"NODE", "CPUS", "PHYSICAL CPUS", "TOTAL", "FREE"}, rows)
+			cpuPerm := "permitted"
+			if !numa.GetCpuAffinityPermitted() {
+				cpuPerm = "blocked: " + numa.GetCpuAffinityError()
+			}
+			memPerm := "permitted"
+			if !numa.GetMemoryPolicyPermitted() {
+				memPerm = "blocked: " + numa.GetMemoryPolicyError()
+			}
+			fmt.Fprintf(w, "sched_setaffinity: %s | set_mempolicy: %s\n", cpuPerm, memPerm)
+		}
 		if len(p.GetProcesses()) > 0 {
 			section(w, "processes")
 			rows = nil

@@ -5,6 +5,7 @@
 	import { reason, rpc } from '#lib/api/transport.js';
 	import { enumLabel } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
+	import { AffinitySchema, CpuPolicy, MemoryPolicy } from '#lib/proto/nebu/v1/affinity_pb.js';
 	import { Placement } from '#lib/proto/nebu/v1/estimate_pb.js';
 	import { PolicySchema, ProfileSchema } from '#lib/proto/nebu/v1/gateway_pb.js';
 	import { PoolKind, type HostProfile } from '#lib/proto/nebu/v1/host_pb.js';
@@ -20,6 +21,7 @@
 	import PoolMemory from '#lib/ui/fields/PoolMemory.svelte';
 	import SaveBar from '#lib/ui/fields/SaveBar.svelte';
 	import Select from '#lib/ui/fields/Select.svelte';
+	import Switch from '#lib/ui/fields/Switch.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 	import PanelHeader from '#lib/ui/layout/PanelHeader.svelte';
 	import Row from '#lib/ui/layout/Row.svelte';
@@ -46,6 +48,7 @@
 	let profile = $state(draft?.profile ? clone(ProfileSchema, draft.profile) : create(ProfileSchema));
 	let aliases = $state((draft?.aliases ?? []).map((a) => clone(SlotAliasSchema, a)));
 	let args = $state(draft?.args ?? '');
+	let affinity = $state(draft?.affinity ? clone(AffinitySchema, draft.affinity) : create(AffinitySchema));
 	// Bytes the slot may take from each of this host's pools, read from the slot once the host is known
 	let limits = $state<Record<string, number> | undefined>(undefined);
 	let limitsAtOpen = '';
@@ -54,8 +57,25 @@
 	let deleteOpen = $state(false);
 	let runtimes = $state<RuntimeStatus[] | undefined>(undefined);
 
+	const cpuPolicyOptions = [
+		{ value: CpuPolicy.UNSPECIFIED, label: 'None', description: 'Leave OS scheduler affinity unchanged' },
+		{ value: CpuPolicy.GPU_LOCAL, label: 'GPU local', description: 'Bind to CPUs on the GPU PCIe NUMA node' },
+		{ value: CpuPolicy.ALL, label: 'All CPUs', description: 'Allow all container CPUs (optionally physical cores only)' }
+	];
+	const memoryPolicyOptions = [
+		{ value: MemoryPolicy.UNSPECIFIED, label: 'None', description: 'Leave OS default memory policy unchanged' },
+		{ value: MemoryPolicy.BIND, label: 'Bind', description: 'Restrict allocations strictly to target NUMA node(s)' },
+		{ value: MemoryPolicy.PREFERRED, label: 'Preferred', description: 'Prefer target NUMA node(s), spilling remotely if full' },
+		{ value: MemoryPolicy.INTERLEAVE, label: 'Interleave', description: 'Round-robin pages across target NUMA node(s)' }
+	];
+	const memPolicyBlocked = $derived(
+		affinity.memoryPolicy !== MemoryPolicy.UNSPECIFIED &&
+			live.host?.numa !== undefined &&
+			!live.host.numa.memoryPolicyPermitted
+	);
+
 	function snapshot(): string {
-		return JSON.stringify([name, description, runtimeId, installId, params, toJsonString(PolicySchema, policy), toJsonString(ProfileSchema, profile), aliases.map((a) => toJsonString(SlotAliasSchema, a)), args]);
+		return JSON.stringify([name, description, runtimeId, installId, params, toJsonString(PolicySchema, policy), toJsonString(ProfileSchema, profile), toJsonString(AffinitySchema, affinity), aliases.map((a) => toJsonString(SlotAliasSchema, a)), args]);
 	}
 	const initial = untrack(snapshot);
 	const dirty = $derived(snapshot() !== initial || (limits !== undefined && JSON.stringify(limits) !== limitsAtOpen));
@@ -158,12 +178,21 @@
 		aliases = [...aliases, create(SlotAliasSchema)];
 	}
 
+	function affinityPayload() {
+		const node = affinity.numaNode.trim();
+		const explicitNode = node !== '' && node.toLowerCase() !== 'auto';
+		if (affinity.cpuPolicy === CpuPolicy.UNSPECIFIED && affinity.memoryPolicy === MemoryPolicy.UNSPECIFIED && !affinity.physicalCoresOnly && !explicitNode) {
+			return undefined;
+		}
+		return affinity;
+	}
+
 	async function save() {
 		saving = true;
 		error = undefined;
 		try {
 			const held = { placement: draft?.placement ?? Placement.UNSPECIFIED, deviceIds: draft?.deviceIds ?? [], poolBytes: draft?.poolBytes ?? {}, memoryBytes: draft?.memoryBytes ?? 0n };
-			const common = { description, runtimeId, installId, params, policy, profile, aliases, args, position: draft?.position ?? 0, ...(live.host && limits ? resources(live.host, limits) : held) };
+			const common = { description, runtimeId, installId, params, policy, profile, affinity: affinityPayload(), aliases, args, position: draft?.position ?? 0, ...(live.host && limits ? resources(live.host, limits) : held) };
 			if (editing && slot) await rpc.slots.updateSlot({ id: slot.id, name: name === slot.name ? '' : name, ...common });
 			else await rpc.slots.createSlot({ name, ...common });
 			toast.success(editing ? `Saved ${name}` : `Created ${name}`);
@@ -223,6 +252,20 @@
 			{#if closed}<p class="error-text secondary">A slot needs memory on at least one device</p>{/if}
 		</FormSection>
 	{/if}
+	<FormSection title="Process affinity" info="Runtime-independent CPU affinity and NUMA memory placement applied before launching the server process.">
+		<FieldRow>
+			<Select bind:value={affinity.cpuPolicy} options={cpuPolicyOptions} label="CPU policy" />
+			<Select bind:value={affinity.memoryPolicy} options={memoryPolicyOptions} label="Memory policy" />
+		</FieldRow>
+		<FieldRow>
+			<Text bind:value={affinity.numaNode} label="NUMA node" placeholder="auto" max={64} mono info="Leave empty or auto to resolve from GPU PCIe locality, or enter node IDs such as 0 or 0,1" />
+			<Switch bind:checked={affinity.physicalCoresOnly} label="Physical cores only" info="Pin to one logical CPU per physical core, excluding SMT siblings" />
+		</FieldRow>
+		<Switch bind:checked={affinity.strict} label="Strict enforcement" info="Fail launch instead of degrading when the host or container cannot apply the requested policy" />
+		{#if memPolicyBlocked}
+			<p class="error-text secondary">NUMA memory policy is blocked in this container ({live.host?.numa?.memoryPolicyError}). Grant CAP_SYS_NICE or permit set_mempolicy in seccomp.</p>
+		{/if}
+	</FormSection>
 	<PolicyFields bind:policy bind:profile />
 	<FormSection title="Aliases">
 		{#if aliases.length}

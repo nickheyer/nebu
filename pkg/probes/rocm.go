@@ -30,7 +30,11 @@ func (p rocmSMI) Run(ctx context.Context) host.Result {
 	if err := json.Unmarshal(out, &cards); err != nil {
 		return failed(fmt.Errorf("rocm-smi json: %w", err))
 	}
-	return parseROCmSMI(cards)
+	result := parseROCmSMI(cards)
+	if result.Status == v1.ProbeStatus_PROBE_STATUS_OK {
+		attachPCINumaNodes(result.Devices)
+	}
+	return result
 }
 
 // One device and one pool per card, keyed by the unique id that survives reboots

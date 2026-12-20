@@ -203,7 +203,7 @@ func (m *Manager) launchSolo(ctx context.Context, h *tasks.Handle, in *instance,
 			r.Inventory = inventory
 		})
 		m.yield(in)
-		if handle, err = m.startRanks(ctx, h, in, cmds, install.GetDir()); err != nil {
+		if handle, err = m.startRanks(ctx, h, in, p, cmds, install.GetDir()); err != nil {
 			m.release(in)
 			return err
 		}
@@ -371,14 +371,22 @@ func (m *Manager) ready(h *tasks.Handle, in *instance, gen uint64, measurements 
 	in.failures, in.failedAs, in.readyAt, in.healthWritten = 0, "", now, now
 	in.healthFails = make([]int, len(rankRefs(in.rec)))
 	in.mu.Unlock()
+	instAff, rankAffs, affMeasurements := m.evaluateAffinity(h, in)
+	if len(affMeasurements) > 0 {
+		measurements = append(measurements, affMeasurements...)
+	}
 	var rec *v1.Instance
 	in.update(func(r *v1.Instance) {
 		r.State = v1.InstanceState_INSTANCE_STATE_READY
 		r.ReadyAt, r.LastHealthAt = timestamppb.New(now), timestamppb.New(now)
 		r.Healthy, r.ObservedGeneration = true, gen
-		for _, rr := range r.GetRanks() {
+		for i, rr := range r.GetRanks() {
 			rr.Healthy = true
+			if i < len(rankAffs) {
+				rr.Affinity = rankAffs[i]
+			}
 		}
+		r.Affinity = instAff
 		r.Error, r.Triage, r.StoppedAt = "", nil, nil
 		r.Measurements = mergeMeasurements(r.Measurements, measurements)
 		r.Template = tpl
@@ -386,6 +394,13 @@ func (m *Manager) ready(h *tasks.Handle, in *instance, gen uint64, measurements 
 		r.Conditions = SetCondition(r.Conditions, CondReady, true, ReasonPublished, endpointsText(r), gen)
 		r.Conditions = SetCondition(r.Conditions, CondHealthy, true, ReasonProbeOK, "", gen)
 		r.Conditions = SetCondition(r.Conditions, CondDraining, false, ReasonServing, "", gen)
+		if instAff != nil {
+			reason := ReasonLocalityAchieved
+			if !instAff.GetAchieved() {
+				reason = ReasonLocalityDegraded
+			}
+			r.Conditions = SetCondition(r.Conditions, CondLocality, instAff.GetAchieved(), reason, instAff.GetDetail(), gen)
+		}
 		rec = proto.Clone(r).(*v1.Instance)
 	})
 	for _, ms := range measurements {
@@ -886,7 +901,7 @@ func (in *instance) revive() {
 // Marks a reopened record starting with its last run's error, what triage read of it, times and health cleared, the note saying why it starts again
 func reopen(r *v1.Instance, note string) {
 	gen := r.GetGeneration()
-	r.State, r.Error, r.Triage, r.StoppedAt, r.ReadyAt = v1.InstanceState_INSTANCE_STATE_STARTING, "", nil, nil, nil
+	r.State, r.Error, r.Triage, r.StoppedAt, r.ReadyAt, r.Affinity = v1.InstanceState_INSTANCE_STATE_STARTING, "", nil, nil, nil, nil
 	unhealthy(r)
 	r.Conditions = SetCondition(r.Conditions, CondLaunched, false, ReasonLaunching, note, gen)
 	r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonStarting, note, gen)

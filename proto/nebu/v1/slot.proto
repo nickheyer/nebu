@@ -4,6 +4,7 @@ package nebu.v1;
 
 import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
+import "nebu/v1/affinity.proto";
 import "nebu/v1/estimate.proto";
 import "nebu/v1/gateway.proto";
 import "nebu/v1/instance.proto";
@@ -78,6 +79,8 @@ message Slot {
   map<string, uint64> pool_bytes = 26;
   // Runtime install for local launches. Empty uses the runtime's newest install.
   string install_id = 27;
+  // Process-level CPU and NUMA memory placement policy for launches in this slot.
+  Affinity affinity = 28;
 }
 
 // Creates a slot
@@ -101,6 +104,8 @@ message CreateSlotRequest {
   map<string, uint64> pool_bytes = 13;
   // Runtime install for local launches. Empty uses the runtime's newest install.
   string install_id = 14;
+  // Process-level CPU and NUMA memory placement policy for launches in this slot.
+  Affinity affinity = 15;
 }
 
 // Returns the new slot
@@ -156,6 +161,8 @@ message UpdateSlotRequest {
   map<string, uint64> pool_bytes = 14;
   // Runtime install for local launches. Empty uses the runtime's newest install.
   string install_id = 15;
+  // Process-level CPU and NUMA memory placement policy for launches in this slot.
+  Affinity affinity = 16;
 }
 
 // Returns the updated slot

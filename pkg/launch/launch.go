@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/proc"
 )
 
@@ -37,6 +38,10 @@ type Spec struct {
 	Env     map[string]string
 	Dir     string
 	LogPath string
+	// Optional process-level CPU and NUMA memory placement applied before exec.
+	Affinity *affinity.Plan
+	// Optional callback receiving which placement controls applied when the process started.
+	OnAffinity func(affinity.Applied)
 }
 
 // A runtime process, launched here or found after a restart
@@ -97,10 +102,14 @@ func (l *ProcessLauncher) Launch(ctx context.Context, spec Spec) (Handle, error)
 	}
 	cmd.SysProcAttr = proc.Attr()
 	cmd.Stdout, cmd.Stderr = f, f
-	if err := cmd.Start(); err != nil {
+	applied, err := affinity.Start(cmd, spec.Affinity)
+	if err != nil {
 		f.Close()
 		tail.close()
 		return nil, err
+	}
+	if spec.OnAffinity != nil {
+		spec.OnAffinity(applied)
 	}
 	f.Close()
 	p := &Process{cmd: cmd, tree: proc.Adopt(cmd), log: log, tail: tail, exited: make(chan struct{}), done: make(chan struct{})}

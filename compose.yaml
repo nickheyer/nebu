@@ -7,6 +7,9 @@ services:
     restart: unless-stopped
     stop_grace_period: 60s
     shm_size: "${NEBU_SHM_SIZE:-8gb}"
+    # Uncomment to allow set_mempolicy under Docker's default seccomp profile for NUMA memory binding:
+    # cap_add:
+    #   - SYS_NICE
     ports:
       - "${NEBU_BIND_ADDRESS:-127.0.0.1}:${NEBU_PORT:-8484}:8484"
     environment:

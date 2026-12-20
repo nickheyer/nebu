@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
@@ -117,7 +118,7 @@ func hostPort(host string, port int) string {
 }
 
 // Starts every rank's command, ranks past one supervised as one group, stopping the started ranks when one fails to start
-func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance, cmds []*runtimes.Command, dir string) (launch.Handle, error) {
+func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance, p *prepared, cmds []*runtimes.Command, dir string) (launch.Handle, error) {
 	rec := in.snapshot()
 	refs := rankRefs(rec)
 	if len(cmds) == 1 {
@@ -129,12 +130,45 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 			os.Remove(path)
 		}
 	}
+	reqAff := p.affinity()
+	var plans []*affinity.Plan
+	var appliedList []affinity.Applied
+	if affinity.Enabled(reqAff) {
+		plans = make([]*affinity.Plan, len(cmds))
+		appliedList = make([]affinity.Applied, len(cmds))
+	}
 	var handles []launch.Handle
 	for i, cmd := range cmds {
 		if len(cmds) > 1 {
 			h.Logf("rank %d command: %s", i, commandLine(refs[i].command))
 		}
-		handle, err := m.Launcher.Launch(ctx, launch.Spec{Command: cmd.Command, Args: cmd.Args, Env: cmd.Env, Dir: dir, LogPath: m.rankLogPath(rec.GetId(), i)})
+		spec := launch.Spec{Command: cmd.Command, Args: cmd.Args, Env: cmd.Env, Dir: dir, LogPath: m.rankLogPath(rec.GetId(), i)}
+		if affinity.Enabled(reqAff) {
+			devs := launchAffinityDevices(p, cmd.Devices)
+			plan, err := affinity.Resolve(reqAff, p.profile.GetNuma(), devs)
+			if err != nil {
+				stopStarted(handles, in.grace())
+				if len(cmds) > 1 {
+					return nil, fmt.Errorf("rank %d: %w", i, err)
+				}
+				return nil, err
+			}
+			plans[i] = plan
+			spec.Affinity = plan
+			rankIdx := i
+			spec.OnAffinity = func(a affinity.Applied) { appliedList[rankIdx] = a }
+			if plan != nil {
+				prefix := "affinity"
+				if len(cmds) > 1 {
+					prefix = fmt.Sprintf("rank %d affinity", i)
+				}
+				h.Logf("%s plan: nodes %s, CPUs %s, mem %s", prefix, affinity.FormatList(plan.TargetNodes), affinity.FormatList(plan.TargetCPUs), affinity.FormatMemoryPolicy(plan.MemoryPolicy))
+				for _, w := range plan.Warnings {
+					h.Logf("%s warning: %s", prefix, w)
+				}
+			}
+		}
+		handle, err := m.Launcher.Launch(ctx, spec)
 		if err != nil {
 			stopStarted(handles, in.grace())
 			if len(cmds) > 1 {
@@ -148,6 +182,10 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 	if len(handles) > 1 {
 		handle = launch.NewGroup(handles, in.grace())
 	}
+	in.mu.Lock()
+	in.affinityPlans = plans
+	in.affinityApplied = appliedList
+	in.mu.Unlock()
 	in.attach(handle)
 	gen := rec.GetGeneration()
 	in.update(func(r *v1.Instance) {

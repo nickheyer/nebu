@@ -14,6 +14,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/nickheyer/nebu/internal/gateway"
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -273,6 +274,36 @@ func renderInstance(w io.Writer, in *v1.Instance, profile *v1.HostProfile) {
 		}
 		table(w, []string{"KEY", "BYTES", "LINE"}, rows)
 	}
+	if aff := in.GetAffinity(); aff != nil {
+		section(w, "affinity")
+		affRows := [][]string{
+			{"requested", affinity.Summary(aff.GetRequested())},
+			{"achieved", yes(aff.GetAchieved())},
+			{"target nodes", affinity.FormatList(aff.GetTargetNodes())},
+			{"target cpus", affinity.FormatList(aff.GetTargetCpus())},
+			{"cpu applied", yes(aff.GetCpuAffinityApplied())},
+			{"memory applied", yes(aff.GetMemoryPolicyApplied())},
+			{"observed cpus", aff.GetObservedCpus()},
+			{"observed policy", aff.GetObservedMemoryPolicy()},
+		}
+		if len(aff.GetMemoryNodes()) > 0 {
+			affRows = append(affRows, []string{"local memory", fmt.Sprintf("%.1f%% (anon %.1f%%)", aff.GetLocalMemoryRatio()*100, aff.GetLocalAnonRatio()*100)})
+		}
+		if aff.GetDetail() != "" {
+			affRows = append(affRows, []string{"detail", aff.GetDetail()})
+		}
+		table(w, nil, affRows)
+		if len(aff.GetMemoryNodes()) > 0 {
+			var memRows [][]string
+			for _, nm := range aff.GetMemoryNodes() {
+				memRows = append(memRows, []string{strconv.FormatUint(uint64(nm.GetNode()), 10), estimate.Human(nm.GetBytes()), estimate.Human(nm.GetAnonBytes()), estimate.Human(nm.GetFileBytes())})
+			}
+			table(w, []string{"NUMA NODE", "TOTAL", "ANON", "FILE"}, memRows)
+		}
+		for _, warn := range aff.GetWarnings() {
+			fmt.Fprintf(w, "warning: %s\n", warn)
+		}
+	}
 	if len(in.GetTriage()) > 0 {
 		section(w, "triage")
 		for _, hit := range in.GetTriage() {
@@ -452,9 +483,9 @@ func slotsTable(w io.Writer, list []*v1.Slot, names map[string]string) {
 		if len(s.GetDeviceIds()) > 0 {
 			devices = strings.Join(s.GetDeviceIds(), ",")
 		}
-		rows = append(rows, []string{s.GetId(), s.GetName(), aliasText(s, names), loud(s.GetState()), modelText(s.GetRequest()), s.GetInstanceId(), placementText(s.GetPlacement()), devices, budget, poolMemoryText(s.GetPoolBytes()), policyText(s.GetPolicy()), profileText(s.GetProfile()), s.GetError()})
+		rows = append(rows, []string{s.GetId(), s.GetName(), aliasText(s, names), loud(s.GetState()), modelText(s.GetRequest()), s.GetInstanceId(), placementText(s.GetPlacement()), affinity.Summary(s.GetAffinity()), devices, budget, poolMemoryText(s.GetPoolBytes()), policyText(s.GetPolicy()), profileText(s.GetProfile()), s.GetError()})
 	}
-	table(w, []string{"ID", "NAME", "ALIASES", "STATE", "MODEL", "INSTANCE", "PLACEMENT", "DEVICES", "BUDGET", "POOL CAPS", "LIMITS", "PROFILE", "ERROR"}, rows)
+	table(w, []string{"ID", "NAME", "ALIASES", "STATE", "MODEL", "INSTANCE", "PLACEMENT", "AFFINITY", "DEVICES", "BUDGET", "POOL CAPS", "LIMITS", "PROFILE", "ERROR"}, rows)
 }
 
 // The slot's aliases, one inheriting as name=slot, the slot by name when the daemon holds it
@@ -562,6 +593,11 @@ func slotFlags(fs *flag.FlagSet) (*v1.UpdateSlotRequest, func() error) {
 	memory := fs.String("memory", "", "the most memory a run takes per pool, such as 8GiB, whole pools when empty")
 	fs.Var(&poolMemory, "pool-memory", "the most memory a run takes from one pool as pool=size, node/pool=size for one on another member, repeatable or comma separated")
 	placement := fs.String("placement", "", "placement: device, host, or auto (device first, then host)")
+	cpuPolicy := fs.String("cpu-policy", "", "process CPU affinity policy: none, gpu-local, or all")
+	memPolicy := fs.String("memory-policy", "", "process NUMA memory policy: none, bind, preferred, or interleave")
+	physCores := fs.Bool("physical-cores-only", false, "restrict CPU affinity to one logical CPU per physical core")
+	numaNode := fs.String("numa-node", "", "target NUMA node(s): auto (from GPU PCIe locality), or node ID/list such as 0 or 0,1")
+	affStrict := fs.Bool("affinity-strict", false, "fail launch if requested CPU affinity or NUMA memory policy cannot be applied")
 	fs.StringVar(&req.RuntimeId, "runtime", "", "runtime the slot launches models with")
 	fs.StringVar(&req.InstallId, "install", "", "install of the runtime the slot launches, from nebu runtimes installs, the runtime's newest when empty")
 	fs.UintVar(&position, "position", 0, "place in the slot list, one based, last when 0")
@@ -580,6 +616,17 @@ func slotFlags(fs *flag.FlagSet) (*v1.UpdateSlotRequest, func() error) {
 		if req.Placement, err = parsePlacement(*placement); err != nil {
 			return err
 		}
+		aff := &v1.Affinity{PhysicalCoresOnly: *physCores, NumaNode: *numaNode, Strict: *affStrict}
+		if aff.CpuPolicy, err = affinity.ParseCPUPolicy(*cpuPolicy); err != nil {
+			return err
+		}
+		if aff.MemoryPolicy, err = affinity.ParseMemoryPolicy(*memPolicy); err != nil {
+			return err
+		}
+		if err := affinity.Validate(aff); err != nil {
+			return err
+		}
+		req.Affinity = affinity.Normalize(aff)
 		if req.MemoryBytes, err = parseMemory(*memory); err != nil {
 			return err
 		}
@@ -606,14 +653,14 @@ func slotFlags(fs *flag.FlagSet) (*v1.UpdateSlotRequest, func() error) {
 func runSlotsCreate(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("slots create")
 	settings, read := slotFlags(fs)
-	positional, err := e.parse(fs, args, 1, 1, "slots create <name> [--alias NAME[=SLOT]] [--position N] [--placement device|host] [--device ID] [--memory 8GiB] [--pool-memory POOL=8GiB] [--runtime R] [--install ID] [--param k=v] [--args \"--flag {{.Name}}\"] [--max-in-flight N] [--rps R] [--burst N] [--timeout D] [--upstream-timeout D] [--tool-server REF] [--mutating-tools]")
+	positional, err := e.parse(fs, args, 1, 1, "slots create <name> [--alias NAME[=SLOT]] [--position N] [--placement device|host] [--cpu-policy none|gpu-local|all] [--memory-policy none|bind|preferred|interleave] [--physical-cores-only] [--numa-node auto|0] [--affinity-strict] [--device ID] [--memory 8GiB] [--pool-memory POOL=8GiB] [--runtime R] [--install ID] [--param k=v] [--args \"--flag {{.Name}}\"] [--max-in-flight N] [--rps R] [--burst N] [--timeout D] [--upstream-timeout D] [--tool-server REF] [--mutating-tools]")
 	if err != nil {
 		return err
 	}
 	if err := read(); err != nil {
 		return err
 	}
-	resp, err := e.cl.slots.CreateSlot(ctx, connect.NewRequest(&v1.CreateSlotRequest{Name: positional[0], Aliases: settings.Aliases, Placement: settings.Placement, DeviceIds: settings.DeviceIds, MemoryBytes: settings.MemoryBytes, PoolBytes: settings.PoolBytes, RuntimeId: settings.RuntimeId, InstallId: settings.InstallId, Params: settings.Params, Args: settings.Args, Policy: settings.Policy, Profile: settings.Profile, Position: settings.Position}))
+	resp, err := e.cl.slots.CreateSlot(ctx, connect.NewRequest(&v1.CreateSlotRequest{Name: positional[0], Aliases: settings.Aliases, Placement: settings.Placement, Affinity: settings.Affinity, DeviceIds: settings.DeviceIds, MemoryBytes: settings.MemoryBytes, PoolBytes: settings.PoolBytes, RuntimeId: settings.RuntimeId, InstallId: settings.InstallId, Params: settings.Params, Args: settings.Args, Policy: settings.Policy, Profile: settings.Profile, Position: settings.Position}))
 	if err != nil {
 		return err
 	}
@@ -637,12 +684,15 @@ func runSlotsUpdate(ctx context.Context, e *env, args []string) error {
 	}
 	// Updates replace all fields. Merge flag changes into the current slot
 	cur := current.Msg.GetSlot()
-	req := &v1.UpdateSlotRequest{Id: cur.GetId(), Aliases: cur.GetAliases(), Placement: cur.GetPlacement(), DeviceIds: cur.GetDeviceIds(), MemoryBytes: cur.GetMemoryBytes(), PoolBytes: cur.GetPoolBytes(), RuntimeId: cur.GetRuntimeId(), InstallId: cur.GetInstallId(), Params: cur.GetParams(), Args: cur.GetArgs(), Policy: cur.GetPolicy(), Profile: cur.GetProfile()}
+	req := &v1.UpdateSlotRequest{Id: cur.GetId(), Aliases: cur.GetAliases(), Placement: cur.GetPlacement(), Affinity: proto.Clone(cur.GetAffinity()).(*v1.Affinity), DeviceIds: cur.GetDeviceIds(), MemoryBytes: cur.GetMemoryBytes(), PoolBytes: cur.GetPoolBytes(), RuntimeId: cur.GetRuntimeId(), InstallId: cur.GetInstallId(), Params: cur.GetParams(), Args: cur.GetArgs(), Policy: cur.GetPolicy(), Profile: cur.GetProfile()}
 	if req.Policy == nil {
 		req.Policy = &v1.Policy{}
 	}
 	if req.Profile == nil {
 		req.Profile = &v1.Profile{}
+	}
+	if req.Affinity == nil {
+		req.Affinity = &v1.Affinity{}
 	}
 	set := given(fs)
 	mergePolicy(set, req.Policy, settings.Policy)
@@ -672,6 +722,16 @@ func runSlotsUpdate(ctx context.Context, e *env, args []string) error {
 			req.PoolBytes = settings.PoolBytes
 		case "placement":
 			req.Placement = settings.Placement
+		case "cpu-policy":
+			req.Affinity.CpuPolicy = settings.GetAffinity().GetCpuPolicy()
+		case "memory-policy":
+			req.Affinity.MemoryPolicy = settings.GetAffinity().GetMemoryPolicy()
+		case "physical-cores-only":
+			req.Affinity.PhysicalCoresOnly = settings.GetAffinity().GetPhysicalCoresOnly()
+		case "numa-node":
+			req.Affinity.NumaNode = settings.GetAffinity().GetNumaNode()
+		case "affinity-strict":
+			req.Affinity.Strict = settings.GetAffinity().GetStrict()
 		case "runtime":
 			// Another runtime drops the install pinned for the one before it unless the flags name one
 			if req.RuntimeId != settings.RuntimeId && !set["install"] {
@@ -690,6 +750,7 @@ func runSlotsUpdate(ctx context.Context, e *env, args []string) error {
 			req.Name = *rename
 		}
 	})
+	req.Affinity = affinity.Normalize(req.Affinity)
 	resp, err := e.cl.slots.UpdateSlot(ctx, connect.NewRequest(req))
 	if err != nil {
 		return err
@@ -854,6 +915,7 @@ func runSlotsShow(ctx context.Context, e *env, args []string) error {
 		rows := [][]string{
 			{"aliases", aliasText(s, slotNames(all.Msg.GetSlots()))},
 			{"placement", placementText(s.GetPlacement())},
+			{"affinity", affinity.Summary(s.GetAffinity())},
 			{"devices", strings.Join(s.GetDeviceIds(), ", ")},
 			{"budget", estimate.Human(s.GetMemoryBytes())},
 			{"pool caps", poolMemoryText(s.GetPoolBytes())},

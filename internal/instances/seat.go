@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -70,6 +71,11 @@ func (m *Manager) prepareSeat(ctx context.Context, req *v1.RunRequest, self stri
 	}
 	profile = m.unreserved(profile, self)
 	p := &prepared{req: req, rt: rt, install: install, name: name, profile: profile, planned: profile, seat: seat, role: role}
+	if aff := p.affinity(); affinity.Enabled(aff) {
+		if _, err := affinity.Resolve(aff, profile.GetNuma(), launchAffinityDevices(p, nil)); err != nil {
+			return nil, fmt.Errorf("%w: %v", runtimes.ErrParam, err)
+		}
+	}
 	if role.Files == runtimes.FilesNone {
 		if p.params, err = runtimes.Resolve(rt, req.GetParams()); err != nil {
 			return nil, err
@@ -370,7 +376,7 @@ func (m *Manager) launchSeat(ctx context.Context, h *tasks.Handle, in *instance,
 			}
 		}
 		m.yield(in)
-		if handle, err = m.startRanks(ctx, h, in, cmds, install.GetDir()); err != nil {
+		if handle, err = m.startRanks(ctx, h, in, p, cmds, install.GetDir()); err != nil {
 			m.release(in)
 			return err
 		}

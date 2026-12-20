@@ -8,6 +8,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nickheyer/nebu/internal/instances"
+	"github.com/nickheyer/nebu/pkg/affinity"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"google.golang.org/protobuf/proto"
 )
@@ -15,6 +16,14 @@ import (
 type aliasIn struct {
 	Name          string `json:"name" jsonschema:"extra model name for the slot"`
 	InheritSlotID string `json:"inherit_slot_id,omitempty" jsonschema:"slot id to take limits and tools from"`
+}
+
+type affinityIn struct {
+	CPUPolicy         *string `json:"cpu_policy,omitempty" jsonschema:"none, gpu-local, or all"`
+	MemoryPolicy      *string `json:"memory_policy,omitempty" jsonschema:"none, bind, preferred, or interleave"`
+	PhysicalCoresOnly *bool   `json:"physical_cores_only,omitempty" jsonschema:"restrict CPU affinity to one logical CPU per physical core"`
+	NumaNode          *string `json:"numa_node,omitempty" jsonschema:"auto (from GPU PCIe locality), or node ID/list such as 0 or 0,1"`
+	Strict            *bool   `json:"strict,omitempty" jsonschema:"fail launch when requested CPU affinity or memory policy cannot be applied"`
 }
 
 type slotIn struct {
@@ -25,6 +34,7 @@ type slotIn struct {
 	ResetParams   bool              `json:"reset_params,omitempty" jsonschema:"Clear saved parameters before applying the supplied values"`
 	Args          *string           `json:"args,omitempty" jsonschema:"extra arguments for the runtime's server command"`
 	Placement     string            `json:"placement,omitempty" jsonschema:"auto, device, or host"`
+	Affinity      *affinityIn       `json:"affinity,omitempty" jsonschema:"process-level CPU affinity and NUMA memory placement policy; omitted fields are preserved on update"`
 	DeviceIDs     []string          `json:"device_ids,omitempty" jsonschema:"devices the slot may use"`
 	PoolBytes     map[string]uint64 `json:"pool_bytes,omitempty" jsonschema:"byte limit per memory pool, by pool id"`
 	Policy        *policyIn         `json:"policy,omitempty"`
@@ -82,6 +92,39 @@ func (in slotIn) over(s *v1.Slot) error {
 		return err
 	}
 	s.Placement = placement
+	if in.Affinity != nil {
+		aff := &v1.Affinity{}
+		if s.GetAffinity() != nil {
+			aff = proto.Clone(s.GetAffinity()).(*v1.Affinity)
+		}
+		if in.Affinity.CPUPolicy != nil {
+			p, err := affinity.ParseCPUPolicy(*in.Affinity.CPUPolicy)
+			if err != nil {
+				return err
+			}
+			aff.CpuPolicy = p
+		}
+		if in.Affinity.MemoryPolicy != nil {
+			p, err := affinity.ParseMemoryPolicy(*in.Affinity.MemoryPolicy)
+			if err != nil {
+				return err
+			}
+			aff.MemoryPolicy = p
+		}
+		if in.Affinity.PhysicalCoresOnly != nil {
+			aff.PhysicalCoresOnly = *in.Affinity.PhysicalCoresOnly
+		}
+		if in.Affinity.NumaNode != nil {
+			aff.NumaNode = *in.Affinity.NumaNode
+		}
+		if in.Affinity.Strict != nil {
+			aff.Strict = *in.Affinity.Strict
+		}
+		if err := affinity.Validate(aff); err != nil {
+			return err
+		}
+		s.Affinity = affinity.Normalize(aff)
+	}
 	if in.Description != nil {
 		s.Description = *in.Description
 	}
@@ -142,7 +185,7 @@ func (n *nebu) addSlotTools(s *mcp.Server) {
 		if err := in.over(slot); err != nil {
 			return nil, nil, err
 		}
-		req, err := checked(&v1.CreateSlotRequest{Name: in.Name, Description: slot.GetDescription(), DeviceIds: slot.GetDeviceIds(), RuntimeId: slot.GetRuntimeId(), InstallId: slot.GetInstallId(), Params: slot.GetParams(), Args: slot.GetArgs(), Placement: slot.GetPlacement(), PoolBytes: slot.GetPoolBytes(), Policy: slot.GetPolicy(), Profile: slot.GetProfile(), Aliases: slot.GetAliases()})
+		req, err := checked(&v1.CreateSlotRequest{Name: in.Name, Description: slot.GetDescription(), DeviceIds: slot.GetDeviceIds(), RuntimeId: slot.GetRuntimeId(), InstallId: slot.GetInstallId(), Params: slot.GetParams(), Args: slot.GetArgs(), Placement: slot.GetPlacement(), Affinity: slot.GetAffinity(), PoolBytes: slot.GetPoolBytes(), Policy: slot.GetPolicy(), Profile: slot.GetProfile(), Aliases: slot.GetAliases()})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -162,7 +205,7 @@ func (n *nebu) addSlotTools(s *mcp.Server) {
 		if err := in.over(slot); err != nil {
 			return nil, nil, err
 		}
-		req, err := checked(&v1.UpdateSlotRequest{Id: slot.GetId(), Name: in.Name, Description: slot.GetDescription(), DeviceIds: slot.GetDeviceIds(), MemoryBytes: slot.GetMemoryBytes(), RuntimeId: slot.GetRuntimeId(), InstallId: slot.GetInstallId(), Params: slot.GetParams(), Args: slot.GetArgs(), Placement: slot.GetPlacement(), PoolBytes: slot.GetPoolBytes(), Policy: slot.GetPolicy(), Profile: slot.GetProfile(), Aliases: slot.GetAliases()})
+		req, err := checked(&v1.UpdateSlotRequest{Id: slot.GetId(), Name: in.Name, Description: slot.GetDescription(), DeviceIds: slot.GetDeviceIds(), MemoryBytes: slot.GetMemoryBytes(), RuntimeId: slot.GetRuntimeId(), InstallId: slot.GetInstallId(), Params: slot.GetParams(), Args: slot.GetArgs(), Placement: slot.GetPlacement(), Affinity: slot.GetAffinity(), PoolBytes: slot.GetPoolBytes(), Policy: slot.GetPolicy(), Profile: slot.GetProfile(), Aliases: slot.GetAliases()})
 		if err != nil {
 			return nil, nil, err
 		}

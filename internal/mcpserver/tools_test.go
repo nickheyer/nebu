@@ -497,3 +497,45 @@ func TestToolAnnotations(t *testing.T) {
 		}
 	}
 }
+
+func TestSlotAffinityMCPTool(t *testing.T) {
+	cs := poolSession(t, node(t))
+	created := call(t, cs, "create_slot", map[string]any{
+		"name": "numa-mcp",
+		"affinity": map[string]any{
+			"cpu_policy":          "gpu-local",
+			"memory_policy":       "bind",
+			"physical_cores_only": true,
+			"numa_node":           "auto",
+		},
+	}, "")
+	slot := created["slot"].(map[string]any)
+	aff := slot["affinity"].(map[string]any)
+	if aff["cpu_policy"] != "CPU_POLICY_GPU_LOCAL" || aff["memory_policy"] != "MEMORY_POLICY_BIND" || aff["physical_cores_only"] != true || aff["numa_node"] != "auto" {
+		t.Fatalf("created slot affinity = %v", aff)
+	}
+	updated := call(t, cs, "update_slot", map[string]any{
+		"id": "numa-mcp",
+		"affinity": map[string]any{
+			"memory_policy": "preferred",
+			"strict":        true,
+		},
+	}, "")
+	uAff := updated["slot"].(map[string]any)["affinity"].(map[string]any)
+	if uAff["cpu_policy"] != "CPU_POLICY_GPU_LOCAL" || uAff["memory_policy"] != "MEMORY_POLICY_PREFERRED" || uAff["physical_cores_only"] != true || uAff["strict"] != true {
+		t.Fatalf("partial update did not preserve omitted fields: %v", uAff)
+	}
+	cleared := call(t, cs, "update_slot", map[string]any{
+		"id": "numa-mcp",
+		"affinity": map[string]any{
+			"cpu_policy":          "none",
+			"memory_policy":       "none",
+			"physical_cores_only": false,
+			"numa_node":           "",
+			"strict":              false,
+		},
+	}, "")
+	if cleared["slot"].(map[string]any)["affinity"] != nil {
+		t.Fatalf("expected cleared affinity to be omitted, got %v", cleared["slot"].(map[string]any)["affinity"])
+	}
+}

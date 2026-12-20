@@ -202,6 +202,25 @@
 	function probeWord(p: ProbeResult): string {
 		return p.status === ProbeStatus.OK ? 'found' : p.status === ProbeStatus.FAILED ? 'failed' : 'not here';
 	}
+
+	function formatRanges(ids: number[]): string {
+		if (!ids.length) return '-';
+		const sorted = [...new Set(ids)].sort((a, b) => a - b);
+		const parts: string[] = [];
+		let start = sorted[0]!;
+		let prev = start;
+		for (let i = 1; i < sorted.length; i++) {
+			const cur = sorted[i]!;
+			if (cur === prev + 1) {
+				prev = cur;
+				continue;
+			}
+			parts.push(start === prev ? String(start) : `${start}-${prev}`);
+			start = prev = cur;
+		}
+		parts.push(start === prev ? String(start) : `${start}-${prev}`);
+		return parts.join(',');
+	}
 </script>
 
 {#snippet deviceRow(bar: PoolBar)}
@@ -285,6 +304,37 @@
 	<ListRow primary={p.description || p.probeId} primaryKind="text" primaryTip={`probe ${p.probeId}`} primaryWidth="32ch" secondary={p.detail} secondaryKind="message" secondaryWidth="32ch" secondaryColor={p.status === ProbeStatus.FAILED ? 'error' : 'muted'} facts={[{ value: probeWord(p) }]}>
 		{#snippet leading()}<Mark state={probeState(p)} label={probeWord(p)} />{/snippet}
 	</ListRow>
+{/snippet}
+
+{#snippet numaCard()}
+	{#if profile?.numa && profile.numa.nodes.length > 0}
+		<Card title="NUMA topology" info="Host NUMA nodes and container syscall permissions for slot process affinity" flush>
+			<List head={{ primary: 'Node', secondary: 'Physical CPUs', facts: ['CPUs', 'Memory'] }}>
+				{#each profile.numa.nodes as n (n.id)}
+					<ListRow
+						primary="node {n.id}"
+						primaryWidth="10ch"
+						secondary={formatRanges(n.physicalCpus)}
+						secondaryKind="address"
+						secondaryWidth="16ch"
+						facts={[
+							{ value: formatRanges(n.cpus), mono: true },
+							{ value: n.memoryTotalBytes ? bytes(n.memoryTotalBytes) : '-' }
+						]}
+					/>
+				{/each}
+			</List>
+			<div class="legend">
+				<KeyRows
+					dense
+					rows={[
+						{ label: 'sched_setaffinity', value: profile.numa.cpuAffinityPermitted ? 'permitted' : `blocked (${profile.numa.cpuAffinityError})` },
+						{ label: 'set_mempolicy', value: profile.numa.memoryPolicyPermitted ? 'permitted' : `blocked (${profile.numa.memoryPolicyError})` }
+					]}
+				/>
+			</div>
+		</Card>
+	{/if}
 {/snippet}
 
 {#snippet systemCard()}
@@ -375,6 +425,7 @@
 		{#snippet left()}
 			{@render servingCard()}
 			{@render devicesCard()}
+			{@render numaCard()}
 			{@render storageCard()}
 		{/snippet}
 		{#snippet right()}

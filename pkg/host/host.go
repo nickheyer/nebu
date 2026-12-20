@@ -34,8 +34,10 @@ type Result struct {
 	// Processes holding device memory, as the vendor tool or the kernel lists them
 	Processes []*v1.ProcessUse
 	Facts     map[string]string
-	Status    v1.ProbeStatus
-	Detail    string
+	// NUMA topology and placement permissions, set by the NUMA probe
+	Numa   *v1.NumaTopology
+	Status v1.ProbeStatus
+	Detail string
 }
 
 // Runs probes and caches the resulting profile
@@ -144,6 +146,9 @@ func (p *Prober) probe(ctx context.Context) (*v1.HostProfile, error) {
 		profile.Devices = mergeDevices(profile.Devices, res.Devices)
 		profile.Pools = mergePools(profile.Pools, res.Pools)
 		profile.Processes = mergeProcesses(profile.Processes, res.Processes)
+		if res.Numa != nil {
+			profile.Numa = res.Numa
+		}
 		for k, v := range res.Facts {
 			profile.Facts[k] = v
 		}

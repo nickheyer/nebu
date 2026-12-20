@@ -346,14 +346,14 @@ func (f *fakeRuns) CreateSlot(_ context.Context, req *connect.Request[v1.CreateS
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates = append(f.creates, proto.Clone(req.Msg).(*v1.CreateSlotRequest))
-	return connect.NewResponse(&v1.CreateSlotResponse{Slot: &v1.Slot{Id: "s9", Name: req.Msg.GetName(), Aliases: req.Msg.GetAliases(), PoolBytes: req.Msg.GetPoolBytes()}}), nil
+	return connect.NewResponse(&v1.CreateSlotResponse{Slot: &v1.Slot{Id: "s9", Name: req.Msg.GetName(), Aliases: req.Msg.GetAliases(), PoolBytes: req.Msg.GetPoolBytes(), Affinity: req.Msg.GetAffinity()}}), nil
 }
 
 func (f *fakeRuns) UpdateSlot(_ context.Context, req *connect.Request[v1.UpdateSlotRequest]) (*connect.Response[v1.UpdateSlotResponse], error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.updates = append(f.updates, proto.Clone(req.Msg).(*v1.UpdateSlotRequest))
-	return connect.NewResponse(&v1.UpdateSlotResponse{Slot: &v1.Slot{Id: req.Msg.GetId(), Name: f.slots[0].GetName(), Aliases: req.Msg.GetAliases(), PoolBytes: req.Msg.GetPoolBytes()}}), nil
+	return connect.NewResponse(&v1.UpdateSlotResponse{Slot: &v1.Slot{Id: req.Msg.GetId(), Name: f.slots[0].GetName(), Aliases: req.Msg.GetAliases(), PoolBytes: req.Msg.GetPoolBytes(), Affinity: req.Msg.GetAffinity()}}), nil
 }
 
 func (f *fakeRuns) WatchTask(_ context.Context, req *connect.Request[v1.WatchTaskRequest], stream *connect.ServerStream[v1.WatchTaskResponse]) error {
@@ -882,4 +882,26 @@ func TestSlotsUpdateMergesInheritsAndPoolCaps(t *testing.T) {
 	if cleared := d.runs.updates[2]; len(cleared.GetPoolBytes()) != 0 {
 		t.Fatalf("an empty cap list clears the caps %v", cleared.GetPoolBytes())
 	}
+}
+
+func TestSlotAffinityFlags(t *testing.T) {
+	d := startDaemon(t, false)
+	out := d.run(t, "slots", "create", "numa-slot", "--cpu-policy", "gpu-local", "--memory-policy", "bind", "--physical-cores-only", "--numa-node", "auto", "--affinity-strict")
+	contains(t, out, "cpu=gpu-local,mem=bind,physical-cores,numa=auto,strict")
+
+	d.runs.mu.Lock()
+	if len(d.runs.creates) != 1 {
+		d.runs.mu.Unlock()
+		t.Fatalf("creates %v", d.runs.creates)
+	}
+	aff := d.runs.creates[0].GetAffinity()
+	if aff == nil || aff.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_GPU_LOCAL || aff.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_BIND || !aff.GetPhysicalCoresOnly() || aff.GetNumaNode() != "auto" || !aff.GetStrict() {
+		d.runs.mu.Unlock()
+		t.Fatalf("created affinity = %+v", aff)
+	}
+	d.runs.slots[0].Affinity = proto.Clone(aff).(*v1.Affinity)
+	d.runs.mu.Unlock()
+
+	out = d.run(t, "slots", "update", "main", "--memory-policy", "interleave", "--numa-node", "0,1")
+	contains(t, out, "cpu=gpu-local,mem=interleave,physical-cores,numa=0-1,strict")
 }
