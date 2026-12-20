@@ -28,7 +28,7 @@
 	import Section from '#lib/ui/layout/Section.svelte';
 	import Stack from '#lib/ui/layout/Stack.svelte';
 	import { clockTick } from '#lib/ui/clock.svelte.js';
-	import { deviceLabel } from '#lib/ui/memory.js';
+	import { deviceLabel, planBreakdown } from '#lib/ui/memory.js';
 	import { instanceLamp, instanceShape } from '#lib/ui/status.js';
 	import { installLabel, modelPhrase, startable, terminal } from '#lib/pages/serve/serve.js';
 	import ListenBox from '#lib/pages/serve/ListenBox.svelte';
@@ -105,8 +105,10 @@
 		const aff = inst.affinity;
 		if (!aff) return [];
 		const out: KeyRow[] = [
-			{ label: 'locality', value: aff.achieved ? 'achieved' : 'degraded' },
+			{ label: 'locality', value: aff.achieved ? 'achieved' : 'degraded', color: aff.achieved ? 'success' : 'warning' },
 			{ label: 'target nodes', value: formatRanges(aff.targetNodes), mono: true },
+			{ label: 'target cache domains', value: formatRanges(aff.targetCacheDomains), mono: true },
+			...(aff.targetCacheDomains.length === 0 && aff.requested?.cacheDomains ? [{ label: 'requested cache domains', value: aff.requested.cacheDomains, mono: true }] : []),
 			{ label: 'target CPUs', value: formatRanges(aff.targetCpus), mono: true },
 			{ label: 'observed CPUs', value: aff.observedCpus, mono: true },
 			{ label: 'memory policy', value: aff.observedMemoryPolicy || (aff.memoryPolicyApplied ? 'applied' : 'not applied'), mono: true }
@@ -118,6 +120,19 @@
 			out.push({ label: 'detail', value: aff.detail });
 		}
 		return out;
+	});
+
+	const planRows = $derived.by((): KeyRow[] => {
+		const plan = inst.plan;
+		if (!plan || plan.remote) return [];
+		const bd = planBreakdown(plan);
+		return [
+			{ label: 'weights', value: bd.weights > 0n ? bytes(bd.weights) : '' },
+			{ label: 'KV cache', value: bd.cache > 0n ? bytes(bd.cache) : '' },
+			{ label: 'compute buffers', value: bd.compute > 0n ? bytes(bd.compute) : '' },
+			{ label: 'overhead', value: bd.overhead > 0n ? bytes(bd.overhead) : '' },
+			{ label: 'host reserve', value: bd.reserve > 0n ? bytes(bd.reserve) : '' }
+		];
 	});
 
 	// Planned and measured bytes per pool the plan touches, measured by the processes the host attributes
@@ -270,7 +285,7 @@
 					<ListenBox route={hears} />
 				</Section>
 			{/if}
-			{#if poolBars.length}
+			{#if poolBars.length || planRows.some((r) => r.value !== '')}
 				<Section title="Memory" level={3}>
 					<Stack gap={8}>
 						{#each poolBars as b (b.id)}
@@ -282,6 +297,9 @@
 								<span class="secondary nowrap">{bytes(b.measured)} used of {bytes(b.planned)} planned</span>
 							</div>
 						{/each}
+						{#if planRows.some((r) => r.value !== '')}
+							<KeyRows dense rows={planRows} />
+						{/if}
 					</Stack>
 				</Section>
 			{/if}
@@ -296,9 +314,13 @@
 								{/each}
 							</List>
 						{/if}
-						{#each inst.affinity.warnings as warn (warn)}
-							<p class="error-text secondary">{warn}</p>
-						{/each}
+						{#if inst.affinity.warnings.length}
+							<List>
+								{#each inst.affinity.warnings as warn (warn)}
+									<ListRow lamp="warning" primary={warn} primaryKind="message" />
+								{/each}
+							</List>
+						{/if}
 					</Stack>
 				</Section>
 			{/if}
@@ -342,7 +364,7 @@
 	{:else if active === 'ranks'}
 		<List head={{ primary: 'Process', secondary: 'Endpoint' }}>
 			{#each inst.ranks as r (r.rank)}
-				<ListRow lamp={r.healthy ? 'success' : 'error'} primary="rank {r.rank}" primaryTip="pid {r.pid}{r.port ? `\nport ${r.port}` : ''}{r.affinity?.detail ? `\n${r.affinity.detail}` : ''}" primaryWidth="10ch" secondary={r.endpoint} secondaryKind="address" secondaryWidth="24ch" facts={r.affinity ? [{ value: r.affinity.achieved ? 'local' : 'degraded' }] : undefined} />
+				<ListRow lamp={r.healthy ? 'success' : 'error'} primary="rank {r.rank}" primaryTip="pid {r.pid}{r.port ? `\nport ${r.port}` : ''}{r.affinity?.targetCacheDomains.length ? `\ncache domains ${formatRanges(r.affinity.targetCacheDomains)}` : ''}{r.affinity?.detail ? `\n${r.affinity.detail}` : ''}{r.affinity?.warnings.length ? `\n${r.affinity.warnings.join('\n')}` : ''}" primaryWidth="10ch" secondary={r.endpoint} secondaryKind="address" secondaryWidth="24ch" facts={r.affinity ? [{ value: r.affinity.achieved ? 'local' : 'degraded' }] : undefined} />
 			{/each}
 		</List>
 	{:else if active === 'seat' && inst.seat}

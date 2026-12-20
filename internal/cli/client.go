@@ -41,22 +41,23 @@ const (
 
 // Connect clients for every service
 type clients struct {
-	host      nebuv1connect.HostServiceClient
-	settings  nebuv1connect.SettingsServiceClient
-	sources   nebuv1connect.SourceServiceClient
-	runtimes  nebuv1connect.RuntimeServiceClient
-	estimate  nebuv1connect.EstimateServiceClient
-	store     nebuv1connect.StoreServiceClient
-	tasks     nebuv1connect.TaskServiceClient
-	instances nebuv1connect.InstanceServiceClient
-	builds    nebuv1connect.BuildServiceClient
-	slots     nebuv1connect.SlotServiceClient
-	gateway   nebuv1connect.GatewayServiceClient
-	events    nebuv1connect.EventServiceClient
-	bots      nebuv1connect.BotServiceClient
-	auth      nebuv1connect.AuthServiceClient
-	mesh      nebuv1connect.MeshServiceClient
-	voices    nebuv1connect.VoiceServiceClient
+	host       nebuv1connect.HostServiceClient
+	settings   nebuv1connect.SettingsServiceClient
+	sources    nebuv1connect.SourceServiceClient
+	runtimes   nebuv1connect.RuntimeServiceClient
+	estimate   nebuv1connect.EstimateServiceClient
+	store      nebuv1connect.StoreServiceClient
+	tasks      nebuv1connect.TaskServiceClient
+	instances  nebuv1connect.InstanceServiceClient
+	builds     nebuv1connect.BuildServiceClient
+	slots      nebuv1connect.SlotServiceClient
+	benchmarks nebuv1connect.BenchmarkServiceClient
+	gateway    nebuv1connect.GatewayServiceClient
+	events     nebuv1connect.EventServiceClient
+	bots       nebuv1connect.BotServiceClient
+	auth       nebuv1connect.AuthServiceClient
+	mesh       nebuv1connect.MeshServiceClient
+	voices     nebuv1connect.VoiceServiceClient
 	// Daemon base URL and the transport beneath the bearer token, for signing in as an account
 	base      string
 	transport http.RoundTripper
@@ -208,24 +209,25 @@ func (e *env) clients() (*clients, error) {
 	plain := httpClient.Transport
 	httpClient.Transport = authTransport{base: plain, token: e.token()}
 	e.cl = &clients{
-		base:      base,
-		transport: plain,
-		host:      nebuv1connect.NewHostServiceClient(httpClient, base),
-		settings:  nebuv1connect.NewSettingsServiceClient(httpClient, base),
-		sources:   nebuv1connect.NewSourceServiceClient(httpClient, base),
-		runtimes:  nebuv1connect.NewRuntimeServiceClient(httpClient, base),
-		estimate:  nebuv1connect.NewEstimateServiceClient(httpClient, base),
-		store:     nebuv1connect.NewStoreServiceClient(httpClient, base),
-		tasks:     nebuv1connect.NewTaskServiceClient(httpClient, base),
-		instances: nebuv1connect.NewInstanceServiceClient(httpClient, base),
-		builds:    nebuv1connect.NewBuildServiceClient(httpClient, base),
-		slots:     nebuv1connect.NewSlotServiceClient(httpClient, base),
-		gateway:   nebuv1connect.NewGatewayServiceClient(httpClient, base),
-		events:    nebuv1connect.NewEventServiceClient(httpClient, base),
-		bots:      nebuv1connect.NewBotServiceClient(httpClient, base),
-		auth:      nebuv1connect.NewAuthServiceClient(httpClient, base),
-		mesh:      nebuv1connect.NewMeshServiceClient(httpClient, base),
-		voices:    nebuv1connect.NewVoiceServiceClient(httpClient, base),
+		base:       base,
+		transport:  plain,
+		host:       nebuv1connect.NewHostServiceClient(httpClient, base),
+		settings:   nebuv1connect.NewSettingsServiceClient(httpClient, base),
+		sources:    nebuv1connect.NewSourceServiceClient(httpClient, base),
+		runtimes:   nebuv1connect.NewRuntimeServiceClient(httpClient, base),
+		estimate:   nebuv1connect.NewEstimateServiceClient(httpClient, base),
+		store:      nebuv1connect.NewStoreServiceClient(httpClient, base),
+		tasks:      nebuv1connect.NewTaskServiceClient(httpClient, base),
+		instances:  nebuv1connect.NewInstanceServiceClient(httpClient, base),
+		builds:     nebuv1connect.NewBuildServiceClient(httpClient, base),
+		slots:      nebuv1connect.NewSlotServiceClient(httpClient, base),
+		benchmarks: nebuv1connect.NewBenchmarkServiceClient(httpClient, base),
+		gateway:    nebuv1connect.NewGatewayServiceClient(httpClient, base),
+		events:     nebuv1connect.NewEventServiceClient(httpClient, base),
+		bots:       nebuv1connect.NewBotServiceClient(httpClient, base),
+		auth:       nebuv1connect.NewAuthServiceClient(httpClient, base),
+		mesh:       nebuv1connect.NewMeshServiceClient(httpClient, base),
+		voices:     nebuv1connect.NewVoiceServiceClient(httpClient, base),
 	}
 	return e.cl, nil
 }

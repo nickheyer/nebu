@@ -24,19 +24,26 @@ func (numaTopology) Run(context.Context) host.Result {
 	if topo == nil || len(topo.GetNodes()) == 0 {
 		return skipped("no NUMA topology found")
 	}
-	var cpus, physical int
+	res := found(nil, nil, nil, formatNumaDetail(topo))
+	res.Numa = topo
+	return res
+}
+
+func formatNumaDetail(topo *v1.NumaTopology) string {
+	var cpus, physical, cacheDomains int
 	for _, n := range topo.GetNodes() {
 		cpus += len(n.GetCpus())
 		physical += len(n.GetPhysicalCpus())
+		cacheDomains += len(n.GetCacheDomains())
 	}
 	memStatus := "mempolicy permitted"
 	if !topo.GetMemoryPolicyPermitted() {
 		memStatus = "mempolicy blocked: " + topo.GetMemoryPolicyError()
 	}
-	detail := fmt.Sprintf("%d nodes, %d CPUs (%d physical), %s", len(topo.GetNodes()), cpus, physical, memStatus)
-	res := found(nil, nil, nil, detail)
-	res.Numa = topo
-	return res
+	if cacheDomains > 0 {
+		return fmt.Sprintf("%d nodes, %d CCDs, %d CPUs (%d physical), %s", len(topo.GetNodes()), cacheDomains, cpus, physical, memStatus)
+	}
+	return fmt.Sprintf("%d nodes, %d CPUs (%d physical), %s", len(topo.GetNodes()), cpus, physical, memStatus)
 }
 
 // attachPCINumaNodes reads /sys/bus/pci/devices/<bdf>/numa_node for each device with a PCI bus ID.

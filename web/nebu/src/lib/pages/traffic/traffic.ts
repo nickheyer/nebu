@@ -42,6 +42,38 @@ export function tpot(t: Trace): number | undefined {
 	return (end - f) / (t.completionTokens - 1);
 }
 
+// Runtime-reported decode speed in tokens per second, falling back to predictTokens / predictMs when present
+export function decodeTps(t: Trace): number | undefined {
+	if (t.predictTokensPerSecond > 0) return t.predictTokensPerSecond;
+	if (t.predictTokens > 0 && t.predictMs > 0) return t.predictTokens / (t.predictMs / 1000);
+	return undefined;
+}
+
+// Runtime-reported prompt evaluation speed in tokens per second, falling back to promptEvalTokens / promptEvalMs when present
+export function promptTps(t: Trace): number | undefined {
+	if (t.promptTokensPerSecond > 0) return t.promptTokensPerSecond;
+	if (t.promptEvalTokens > 0 && t.promptEvalMs > 0) return t.promptEvalTokens / (t.promptEvalMs / 1000);
+	return undefined;
+}
+
+// Speculative draft token acceptance percentage (0..100), undefined when no draft tokens were offered
+export function draftAcceptancePct(t: Trace): number | undefined {
+	if (t.draftOffered <= 0) return undefined;
+	return (t.draftAccepted / t.draftOffered) * 100;
+}
+
+export function hasRuntimeTimings(t: Trace): boolean {
+	return (
+		t.promptEvalMs > 0 ||
+		t.predictMs > 0 ||
+		t.promptTokensPerSecond > 0 ||
+		t.predictTokensPerSecond > 0 ||
+		t.promptEvalTokens > 0 ||
+		t.predictTokens > 0 ||
+		t.draftOffered > 0
+	);
+}
+
 export function percentile(values: number[], p: number): number | undefined {
 	if (values.length === 0) return undefined;
 	const sorted = [...values].sort((a, b) => a - b);

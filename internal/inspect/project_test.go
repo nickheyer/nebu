@@ -308,7 +308,72 @@ func TestPlanProjectsNovelArchitecturesCleanly(t *testing.T) {
 		},
 	}
 	plan, warning, err = i.PlanOn(ctx, rt, "in", novel, profile, map[string]string{"n_ctx": "4096"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
-	if err != nil || !plan.GetProjected() || plan.GetCacheBytes() != 3230*mib || plan.GetOverheadBytes() != 6342*mib || warning != "" {
+	if err != nil || !plan.GetProjected() || plan.GetCacheBytes() != 3230*mib || plan.GetOverheadBytes() != 6342*mib || plan.GetComputeBytes() != 6342*mib || warning != "" {
 		t.Fatalf("novel arch without KV header keys: plan=%+v warning=%q err=%v", plan, warning, err)
+	}
+}
+
+func TestPlanProjectionCarriesComputeBytesAndMoECache(t *testing.T) {
+	i, self, d, profile, _ := projecting(t, func([]string) (string, error) { return "Host 10 3 100 \n", nil })
+	rt, _ := i.Runtimes.Get("llamacpp")
+	ctx := context.Background()
+
+	// Projected plan populates ComputeBytes from llama-fit-params.
+	plain, _, err := i.PlanOn(ctx, rt, "in", d, profile, map[string]string{"n_ctx": "4096"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
+	if err != nil || !plain.GetProjected() || plain.GetComputeBytes() != 100*mib || plain.GetOverheadBytes() != 100*mib {
+		t.Fatalf("projected compute_bytes: compute=%d overhead=%d err=%v", plain.GetComputeBytes(), plain.GetOverheadBytes(), err)
+	}
+
+	// Explicit moe_cache_mib survives projection in OverheadBytes while ComputeBytes remains exact tool output.
+	withCache, _, err := i.PlanOn(ctx, rt, "in", d, profile, map[string]string{"n_ctx": "4096", "moe_cache_mib": "1024"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
+	if err != nil || !withCache.GetProjected() || withCache.GetComputeBytes() != 100*mib || withCache.GetOverheadBytes() != (100+1024)*mib {
+		t.Fatalf("projected with moe_cache_mib: compute=%d overhead=%d err=%v", withCache.GetComputeBytes(), withCache.GetOverheadBytes(), err)
+	}
+
+	// Fallback projection also preserves moe_cache_mib and sets ComputeBytes.
+	novel := &v1.Descriptor{
+		FormatId: "gguf", Group: "Q4_K_M", Architecture: "future_arch_2028", Family: "default",
+		Kind: v1.ModelKind_MODEL_KIND_LANGUAGE, TotalBytes: 80 * mib,
+		Params: map[string]float64{"n_layer": 2, "n_ctx_train": 4096},
+		Groups: []*v1.TensorGroup{
+			{Id: "layer.0", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: 0, Bytes: 40 * mib},
+			{Id: "layer.1", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: 1, Bytes: 40 * mib},
+		},
+	}
+	fb, _, err := i.PlanOn(ctx, rt, "in", novel, profile, map[string]string{"n_ctx": "4096", "moe_cache_mib": "512"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
+	if err != nil || !fb.GetProjected() || fb.GetComputeBytes() != 100*mib || fb.GetOverheadBytes() != (100+512)*mib {
+		t.Fatalf("fallback projected with moe_cache_mib: compute=%d overhead=%d err=%v", fb.GetComputeBytes(), fb.GetOverheadBytes(), err)
+	}
+
+	// Projected oversized compute buffer at n_ubatch=2048 with spilling MoE experts emits actionable warning.
+	i2, self2, _, _, _ := projecting(t, func([]string) (string, error) { return "Host 10 2048 6144 \n", nil })
+	moe := &v1.Descriptor{
+		FormatId: "gguf", Group: "Q4_K_M", Architecture: "deepseek2", Family: "default",
+		Kind: v1.ModelKind_MODEL_KIND_LANGUAGE,
+		Params: map[string]float64{
+			"n_layer": 16, "n_head_kv": 8, "head_dim": 128, "head_dim_v": 128, "n_embd": 4096, "n_vocab": 32000, "n_ctx_train": 65536,
+		},
+	}
+	for layer := int32(0); layer < 16; layer++ {
+		moe.Groups = append(moe.Groups,
+			&v1.TensorGroup{Id: fmt.Sprintf("layer.%d", layer), Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: layer, Bytes: 50 * mib},
+			&v1.TensorGroup{Id: fmt.Sprintf("experts.%d", layer), Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: layer, Bytes: 1024 * mib},
+		)
+	}
+	tightProfile := &v1.HostProfile{Pools: []*v1.MemoryPool{
+		{Id: "gpu0", Kind: v1.PoolKind_POOL_KIND_DEVICE, TotalBytes: 24 << 30, FreeBytes: 24 << 30},
+		{Id: "host", Kind: v1.PoolKind_POOL_KIND_HOST, TotalBytes: 128 << 30, FreeBytes: 128 << 30},
+	}}
+	projPlan, warn, err := i2.PlanOn(ctx, rt, "in", moe, tightProfile, map[string]string{"n_ctx": "4096", "n_ubatch": "2048"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !projPlan.GetProjected() || projPlan.GetComputeBytes() != 6144*mib || projPlan.GetParams()["n_ubatch"] != "2048" {
+		t.Fatalf("projected MoE plan: projected=%v compute=%d params=%v", projPlan.GetProjected(), projPlan.GetComputeBytes(), projPlan.GetParams())
+	}
+	for _, want := range []string{"6.0 GB", "n_ubatch=2048", "512", "4.5 GB", "~4 expert blocks"} {
+		if !strings.Contains(warn, want) {
+			t.Fatalf("projected warning %q missing %q", warn, want)
+		}
 	}
 }

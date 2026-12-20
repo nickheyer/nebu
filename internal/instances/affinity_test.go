@@ -3,13 +3,21 @@ package instances
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/internal/instances/fake"
+	"github.com/nickheyer/nebu/internal/tasks"
 	"github.com/nickheyer/nebu/pkg/affinity"
+	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/host"
+	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 )
@@ -171,5 +179,379 @@ func TestSlotAffinityAchievedAndDegradedReporting(t *testing.T) {
 	}
 	if _, err := m.Stop(ctx, in2.GetId()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type recordingLauncher struct {
+	specs []launch.Spec
+}
+
+type stubLaunchHandle struct {
+	pid  int
+	done chan struct{}
+	log  *launch.Log
+}
+
+func (h *stubLaunchHandle) Pid() int                                  { return h.pid }
+func (h *stubLaunchHandle) Done() <-chan struct{}                     { return h.done }
+func (h *stubLaunchHandle) Err() error                                { return nil }
+func (h *stubLaunchHandle) Log() *launch.Log                          { return h.log }
+func (h *stubLaunchHandle) Sync()                                     {}
+func (h *stubLaunchHandle) Stop(context.Context, time.Duration) error { return nil }
+
+func (l *recordingLauncher) Launch(_ context.Context, spec launch.Spec) (launch.Handle, error) {
+	l.specs = append(l.specs, spec)
+	if spec.OnAffinity != nil && spec.Affinity != nil {
+		spec.OnAffinity(affinity.Applied{CPU: spec.Affinity.ApplyCPU, Memory: spec.Affinity.ApplyMemory})
+	}
+	return &stubLaunchHandle{
+		pid:  4242 + len(l.specs),
+		done: make(chan struct{}),
+		log:  launch.NewLog(16),
+	}, nil
+}
+
+func TestCoordinateAffinityLaunchThreadsAndLoadMode(t *testing.T) {
+	cpuPlan := func(cpus []uint32, memPolicy v1.MemoryPolicy, applyMem bool) *affinity.Plan {
+		return &affinity.Plan{
+			TargetNodes:  []uint32{0},
+			TargetCPUs:   cpus,
+			MemoryPolicy: memPolicy,
+			ApplyCPU:     len(cpus) > 0,
+			ApplyMemory:  applyMem,
+		}
+	}
+
+	t.Run("replaces default --threads -1 and preserves --threads-batch", func(t *testing.T) {
+		plan := cpuPlan([]uint32{0, 1, 2, 3, 4, 5, 6, 7}, v1.MemoryPolicy_MEMORY_POLICY_UNSPECIFIED, false)
+		args := []string{"--model", "m.gguf", "--threads", "-1", "--threads-batch", "64"}
+		params := map[string]string{"threads": "-1", "threads_batch": "64"}
+
+		gotArgs, gotParams, n := coordinateAffinityLaunch("llamacpp", false, plan, args, params)
+		if n != 8 {
+			t.Fatalf("threadsSet = %d, want 8", n)
+		}
+		wantArgs := []string{"--model", "m.gguf", "--threads", "8", "--threads-batch", "64"}
+		if !slices.Equal(gotArgs, wantArgs) {
+			t.Fatalf("gotArgs = %v, want %v", gotArgs, wantArgs)
+		}
+		if gotParams["threads"] != "8" || gotParams["threads_batch"] != "64" {
+			t.Fatalf("gotParams = %v", gotParams)
+		}
+		// Original slices/maps must not be mutated in place.
+		if args[3] != "-1" || params["threads"] != "-1" {
+			t.Fatalf("input args/params mutated: args=%v params=%v", args, params)
+		}
+	})
+
+	t.Run("appends --threads when omitted", func(t *testing.T) {
+		plan := cpuPlan([]uint32{0, 1, 2, 3}, v1.MemoryPolicy_MEMORY_POLICY_UNSPECIFIED, false)
+		gotArgs, gotParams, n := coordinateAffinityLaunch("llamacpp", false, plan, []string{"--model", "m.gguf"}, nil)
+		if n != 4 {
+			t.Fatalf("threadsSet = %d, want 4", n)
+		}
+		if want := []string{"--model", "m.gguf", "--threads", "4"}; !slices.Equal(gotArgs, want) {
+			t.Fatalf("gotArgs = %v, want %v", gotArgs, want)
+		}
+		if gotParams["threads"] != "4" {
+			t.Fatalf("gotParams = %v", gotParams)
+		}
+	})
+
+	t.Run("replaces --threads=-1 and -t -1", func(t *testing.T) {
+		plan := cpuPlan([]uint32{0, 1, 2, 3, 4, 5}, v1.MemoryPolicy_MEMORY_POLICY_UNSPECIFIED, false)
+		gotArgs, _, n := coordinateAffinityLaunch("llamacpp", false, plan, []string{"--threads=-1"}, nil)
+		if n != 6 || !slices.Equal(gotArgs, []string{"--threads=6"}) {
+			t.Fatalf("got (%v, %d), want ([--threads=6], 6)", gotArgs, n)
+		}
+		gotShort, _, n2 := coordinateAffinityLaunch("llamacpp", false, plan, []string{"-t", "-1"}, nil)
+		if n2 != 6 || !slices.Equal(gotShort, []string{"-t", "6"}) {
+			t.Fatalf("got (%v, %d), want ([-t 6], 6)", gotShort, n2)
+		}
+	})
+
+	t.Run("preserves explicit positive threads across flag forms", func(t *testing.T) {
+		plan := cpuPlan([]uint32{0, 1, 2, 3}, v1.MemoryPolicy_MEMORY_POLICY_UNSPECIFIED, false)
+		cases := [][]string{
+			{"--model", "m.gguf", "--threads", "32"},
+			{"--model", "m.gguf", "--threads=32"},
+			{"--model", "m.gguf", "-t", "16"},
+			{"--model", "m.gguf", "-t=16"},
+			{"--model", "m.gguf", "--threads", "-1", "--threads", "32"},
+		}
+		for _, tc := range cases {
+			gotArgs, gotParams, n := coordinateAffinityLaunch("llamacpp", false, plan, tc, map[string]string{"threads": "32"})
+			if n != 0 || gotParams != nil || !slices.Equal(gotArgs, tc) {
+				t.Fatalf("explicit args %v modified: got args=%v params=%v n=%d", tc, gotArgs, gotParams, n)
+			}
+		}
+	})
+
+	t.Run("ignores non-llamacpp runtimes and helper roles", func(t *testing.T) {
+		plan := cpuPlan([]uint32{0, 1, 2, 3}, v1.MemoryPolicy_MEMORY_POLICY_BIND, true)
+		args := []string{"--model", "m"}
+		gotArgs, gotParams, n := coordinateAffinityLaunch("vllm", false, plan, args, nil)
+		if n != 0 || gotParams != nil || !slices.Equal(gotArgs, args) || len(plan.Warnings) != 0 {
+			t.Fatalf("vllm should be untouched: args=%v params=%v n=%d warnings=%v", gotArgs, gotParams, n, plan.Warnings)
+		}
+		gotArgs, gotParams, n = coordinateAffinityLaunch("llamacpp", true, plan, args, nil)
+		if n != 0 || gotParams != nil || !slices.Equal(gotArgs, args) || len(plan.Warnings) != 0 {
+			t.Fatalf("helper role should be untouched: args=%v params=%v n=%d warnings=%v", gotArgs, gotParams, n, plan.Warnings)
+		}
+	})
+
+	t.Run("warns on bind or preferred with mmap load_mode and skips none/dio/mlock/interleave", func(t *testing.T) {
+		warnCases := []struct {
+			name   string
+			policy v1.MemoryPolicy
+			args   []string
+			params map[string]string
+		}{
+			{"bind unset", v1.MemoryPolicy_MEMORY_POLICY_BIND, []string{"--model", "m.gguf"}, nil},
+			{"bind auto", v1.MemoryPolicy_MEMORY_POLICY_BIND, []string{"--load-mode", "auto"}, map[string]string{"load_mode": "auto"}},
+			{"bind mmap", v1.MemoryPolicy_MEMORY_POLICY_BIND, []string{"--load-mode", "mmap"}, map[string]string{"load_mode": "mmap"}},
+			{"bind mmap+mlock", v1.MemoryPolicy_MEMORY_POLICY_BIND, []string{"--mlock"}, map[string]string{"load_mode": "mmap+mlock"}},
+			{"preferred unset", v1.MemoryPolicy_MEMORY_POLICY_PREFERRED, []string{"--model", "m.gguf"}, nil},
+		}
+		for _, tc := range warnCases {
+			plan := cpuPlan(nil, tc.policy, true)
+			coordinateAffinityLaunch("llamacpp", false, plan, tc.args, tc.params)
+			if len(plan.Warnings) != 1 || !strings.Contains(plan.Warnings[0], "load_mode=none or dio") {
+				t.Fatalf("%s: expected mmap warning, got %v", tc.name, plan.Warnings)
+			}
+		}
+
+		noWarnCases := []struct {
+			name     string
+			policy   v1.MemoryPolicy
+			applyMem bool
+			args     []string
+			params   map[string]string
+		}{
+			{"bind none param", v1.MemoryPolicy_MEMORY_POLICY_BIND, true, []string{"--no-mmap"}, map[string]string{"load_mode": "none"}},
+			{"bind dio param", v1.MemoryPolicy_MEMORY_POLICY_BIND, true, []string{"--load-mode", "dio"}, map[string]string{"load_mode": "dio"}},
+			{"bind mlock param", v1.MemoryPolicy_MEMORY_POLICY_BIND, true, []string{"--no-mmap", "--mlock"}, map[string]string{"load_mode": "mlock"}},
+			{"bind --load-mode=dio arg", v1.MemoryPolicy_MEMORY_POLICY_BIND, true, []string{"--load-mode=dio"}, nil},
+			{"bind --direct-io arg", v1.MemoryPolicy_MEMORY_POLICY_BIND, true, []string{"--direct-io"}, nil},
+			{"bind --no-mmap arg", v1.MemoryPolicy_MEMORY_POLICY_BIND, true, []string{"--no-mmap"}, nil},
+			{"interleave default", v1.MemoryPolicy_MEMORY_POLICY_INTERLEAVE, true, []string{"--model", "m.gguf"}, nil},
+			{"bind not applied", v1.MemoryPolicy_MEMORY_POLICY_BIND, false, []string{"--model", "m.gguf"}, nil},
+		}
+		for _, tc := range noWarnCases {
+			plan := cpuPlan(nil, tc.policy, tc.applyMem)
+			coordinateAffinityLaunch("llamacpp", false, plan, tc.args, tc.params)
+			if len(plan.Warnings) != 0 {
+				t.Fatalf("%s: unexpected warnings %v", tc.name, plan.Warnings)
+			}
+		}
+	})
+}
+
+func TestStartRanksCoordinatesLlamaCppThreadsAndMmapWarning(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	topo := &v1.NumaTopology{
+		Nodes: []*v1.NumaNode{
+			{
+				Id:           0,
+				Cpus:         []uint32{0, 1, 2, 3, 4, 5, 6, 7},
+				PhysicalCpus: []uint32{0, 1, 2, 3},
+				CacheDomains: []*v1.CacheDomain{
+					{Id: 0, SizeBytes: 32 << 20, Cpus: []uint32{0, 1, 4, 5}, PhysicalCpus: []uint32{0, 1}},
+					{Id: 1, SizeBytes: 32 << 20, Cpus: []uint32{2, 3, 6, 7}, PhysicalCpus: []uint32{2, 3}},
+				},
+			},
+		},
+		AllowedNodes:          []uint32{0},
+		AllowedCpus:           []uint32{0, 1, 2, 3, 4, 5, 6, 7},
+		CpuAffinityPermitted:  true,
+		MemoryPolicyPermitted: true,
+	}
+	profile := &v1.HostProfile{
+		Devices: []*v1.Device{
+			{Id: "GPU-0", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Facts: map[string]string{"numa_node": "0"}},
+		},
+		Numa: topo,
+	}
+
+	database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bus := events.New()
+	tm := tasks.New(ctx, logger, database, bus)
+	recLauncher := &recordingLauncher{}
+	m := &Manager{
+		Dir:      t.TempDir(),
+		DB:       database,
+		Events:   bus,
+		Log:      logger,
+		Launcher: recLauncher,
+		MeasureAffinity: func(int) affinity.Observed {
+			return affinity.Observed{
+				CPUs:         "0-1",
+				MemoryPolicy: "bind:0",
+				MemoryNodes:  []*v1.NumaMemory{{Node: 0, Bytes: 4 << 30, AnonBytes: 4 << 30}},
+			}
+		},
+	}
+
+	in := &instance{
+		mgr: m,
+		rec: &v1.Instance{
+			Id:        "inst-llama",
+			RuntimeId: "llamacpp",
+			State:     v1.InstanceState_INSTANCE_STATE_STARTING,
+			Command:   []string{"llama-server", "--model", "m.gguf", "--threads", "-1"},
+			Params:    map[string]string{"threads": "-1"},
+		},
+		exited: make(chan struct{}),
+	}
+	prep := &prepared{
+		profile: profile,
+		planned: profile,
+		res: &Reservation{
+			DeviceIDs: []string{"GPU-0"},
+			Affinity: &v1.Affinity{
+				CpuPolicy:         v1.CpuPolicy_CPU_POLICY_GPU_LOCAL,
+				MemoryPolicy:      v1.MemoryPolicy_MEMORY_POLICY_BIND,
+				PhysicalCoresOnly: true,
+				CacheDomains:      "0",
+			},
+		},
+	}
+	cmds := []*runtimes.Command{
+		{
+			Command: "llama-server",
+			Args:    []string{"--model", "m.gguf", "--threads", "-1"},
+			Params:  map[string]string{"threads": "-1"},
+		},
+	}
+
+	var report *v1.AffinityReport
+	task := tm.Start("launch", "inst-llama", nil, func(ctx context.Context, h *tasks.Handle) error {
+		if _, err := m.startRanks(ctx, h, in, prep, cmds, t.TempDir()); err != nil {
+			return err
+		}
+		report, _, _ = m.evaluateAffinity(h, in)
+		return nil
+	})
+	doneTask, err := tm.Wait(ctx, task.GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, taskLogs, err := tm.Get(task.GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doneTask.GetState() != v1.TaskState_TASK_STATE_SUCCEEDED {
+		t.Fatalf("task failed: %s (logs: %v)", doneTask.GetError(), taskLogs)
+	}
+
+	if len(recLauncher.specs) != 1 {
+		t.Fatalf("launched %d specs, want 1", len(recLauncher.specs))
+	}
+	if want := []string{"--model", "m.gguf", "--threads", "2"}; !slices.Equal(recLauncher.specs[0].Args, want) {
+		t.Fatalf("launched args = %v, want %v", recLauncher.specs[0].Args, want)
+	}
+	snap := in.snapshot()
+	if snap.GetParams()["threads"] != "2" {
+		t.Fatalf("instance params threads = %q, want 2", snap.GetParams()["threads"])
+	}
+	if wantCmd := []string{"llama-server", "--model", "m.gguf", "--threads", "2"}; !slices.Equal(snap.GetCommand(), wantCmd) {
+		t.Fatalf("instance command = %v, want %v", snap.GetCommand(), wantCmd)
+	}
+
+	logs := strings.Join(taskLogs, "\n")
+	if !strings.Contains(logs, "affinity set unset threads to 2 matching pinned CPUs") {
+		t.Fatalf("expected threads adjustment log, got:\n%s", logs)
+	}
+	if !strings.Contains(logs, "load_mode=none or dio") {
+		t.Fatalf("expected mmap warning in task logs, got:\n%s", logs)
+	}
+	if report == nil || !report.GetAchieved() {
+		t.Fatalf("expected achieved report, got %+v", report)
+	}
+	if got := affinity.FormatList(report.GetTargetCacheDomains()); got != "0" {
+		t.Fatalf("report TargetCacheDomains = %q, want 0", got)
+	}
+	if !strings.Contains(strings.Join(report.GetWarnings(), "\n"), "load_mode=none or dio") {
+		t.Fatalf("expected mmap warning in AffinityReport.Warnings, got %v", report.GetWarnings())
+	}
+
+	// Explicit positive threads + load_mode=dio leaves threads untouched and emits no mmap warning.
+	in2 := &instance{
+		mgr: m,
+		rec: &v1.Instance{
+			Id:        "inst-llama-explicit",
+			RuntimeId: "llamacpp",
+			State:     v1.InstanceState_INSTANCE_STATE_STARTING,
+			Command:   []string{"llama-server", "--model", "m.gguf", "--threads", "32", "--load-mode", "dio"},
+			Params:    map[string]string{"threads": "32", "load_mode": "dio"},
+		},
+		exited: make(chan struct{}),
+	}
+	cmds2 := []*runtimes.Command{
+		{
+			Command: "llama-server",
+			Args:    []string{"--model", "m.gguf", "--threads", "32", "--load-mode", "dio"},
+			Params:  map[string]string{"threads": "32", "load_mode": "dio"},
+		},
+	}
+	var report2 *v1.AffinityReport
+	task2 := tm.Start("launch", "inst-llama-explicit", nil, func(ctx context.Context, h *tasks.Handle) error {
+		if _, err := m.startRanks(ctx, h, in2, prep, cmds2, t.TempDir()); err != nil {
+			return err
+		}
+		report2, _, _ = m.evaluateAffinity(h, in2)
+		return nil
+	})
+	doneTask2, err := tm.Wait(ctx, task2.GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, taskLogs2, err := tm.Get(task2.GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doneTask2.GetState() != v1.TaskState_TASK_STATE_SUCCEEDED {
+		t.Fatalf("task2 failed: %s (logs: %v)", doneTask2.GetError(), taskLogs2)
+	}
+	if want := []string{"--model", "m.gguf", "--threads", "32", "--load-mode", "dio"}; !slices.Equal(recLauncher.specs[1].Args, want) {
+		t.Fatalf("explicit launched args = %v, want %v", recLauncher.specs[1].Args, want)
+	}
+	if len(report2.GetWarnings()) != 0 {
+		t.Fatalf("expected no warnings with load_mode=dio, got %v", report2.GetWarnings())
+	}
+}
+
+func TestAggregateAffinityReportsMergesCacheDomains(t *testing.T) {
+	r0 := &v1.AffinityReport{
+		Requested:           &v1.Affinity{CacheDomains: "0,1"},
+		TargetNodes:         []uint32{0},
+		TargetCpus:          []uint32{0, 1},
+		TargetCacheDomains:  []uint32{1, 0},
+		CpuAffinityApplied:  true,
+		MemoryPolicyApplied: true,
+		Achieved:            true,
+	}
+	r1 := &v1.AffinityReport{
+		Requested:           &v1.Affinity{CacheDomains: "0,1"},
+		TargetNodes:         []uint32{1},
+		TargetCpus:          []uint32{8, 9},
+		TargetCacheDomains:  []uint32{0, 2},
+		CpuAffinityApplied:  true,
+		MemoryPolicyApplied: true,
+		Achieved:            true,
+	}
+	agg := aggregateAffinityReports([]*v1.AffinityReport{r0, r1})
+	if got := affinity.FormatList(agg.GetTargetCacheDomains()); got != "0-2" {
+		t.Fatalf("TargetCacheDomains = %q, want 0-2", got)
+	}
+	if got := affinity.FormatList(agg.GetTargetNodes()); got != "0-1" {
+		t.Fatalf("TargetNodes = %q, want 0-1", got)
 	}
 }

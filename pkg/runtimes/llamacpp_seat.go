@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,6 +15,17 @@ import (
 	"github.com/nickheyer/nebu/pkg/formats"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
+
+const (
+	// FactBench is the install fact holding the path to the llama-bench binary.
+	FactBench = "bench"
+	// FactSpecTypes is the install fact listing comma-separated --spec-type values from llama-server --help.
+	FactSpecTypes = "spec_types"
+	// FactFeatures is the install fact listing comma-separated compiled backend and CPU ISA features.
+	FactFeatures = "features"
+)
+
+var _ InstallChoices = LlamaCpp{}
 
 // Install facts the llama.cpp shapes and flags depend on, the rpc server beside llama-server
 // and the spelling its help lists for each flag that has been renamed across builds
@@ -40,8 +52,9 @@ const (
 	factDraftNCPUMoE      = "draft_n_cpu_moe"
 	factDraftOverride     = "draft_override_tensor"
 	// The flags whose removal the launch must know, a build without them taking the older form
-	factNoMmap = "no_mmap"
-	factMlock  = "mlock"
+	factNoMmap   = "no_mmap"
+	factMlock    = "mlock"
+	factMoeCache = "moe_cache"
 )
 
 // The spellings each flag has had across builds, newest first, what the help probe looks for
@@ -67,6 +80,7 @@ var llamaFlags = map[string][]string{
 	factLoadMode:          {"--load-mode", "--direct-io"},
 	factNoMmap:            {"--no-mmap"},
 	factMlock:             {"--mlock"},
+	factMoeCache:          {"--moe-cache-mib"},
 }
 
 // A flag as the install's help spelled it, the newest spelling when the help was not read
@@ -93,10 +107,68 @@ func rpcServerCandidates(in Install) []string {
 	return out
 }
 
-// Probes recording whether this build ships the rpc server and, from one reading of its help,
-// how it spells every flag that has been renamed
+// Paths where an install keeps llama-bench: beside llama-server, or in the source tree of a build
+// made before the recipe kept the tool among its outputs.
+func benchCandidates(in Install) []string {
+	name := "llama-bench"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	return []string{filepath.Join(filepath.Dir(in.Path), name), filepath.Join(in.Dir, "..", "src", "build", "bin", name)}
+}
+
+// BenchTool returns the probed path to the install's llama-bench binary, or empty when absent.
+func (LlamaCpp) BenchTool(in *v1.Install) string {
+	return strings.TrimSpace(in.GetFacts()[FactBench])
+}
+
+// Choices returns install-specific parameter choices parsed from llama-server help output.
+func (LlamaCpp) Choices(in *v1.Install) map[string][]string {
+	raw := strings.TrimSpace(in.GetFacts()[FactSpecTypes])
+	if raw == "" {
+		return nil
+	}
+	var specTypes []string
+	for _, item := range strings.Split(raw, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			specTypes = append(specTypes, item)
+		}
+	}
+	if len(specTypes) == 0 {
+		return nil
+	}
+	return map[string][]string{"spec_type": specTypes}
+}
+
+// Probes recording whether this build ships helper tools, how its help spells renamed flags, which
+// speculative methods it supports, and which CPU/backend features it reports on --version.
 func llamaShapeProbes() []Probe {
-	return []Probe{{Key: factRPC, Files: rpcServerCandidates}, {Key: factFitParams, Files: fitParamsCandidates}, helpProbe([]string{"--help"}, llamaFlags)}
+	return []Probe{
+		{Key: factRPC, Files: rpcServerCandidates},
+		{Key: factFitParams, Files: fitParamsCandidates},
+		{Key: FactBench, Files: benchCandidates},
+		llamaHelpProbe(),
+		{Key: FactFeatures, Args: []string{"--version"}, Parse: parseFeatures},
+	}
+}
+
+// Reads every renamed flag spelling and supported --spec-type values from one --help invocation.
+func llamaHelpProbe() Probe {
+	base := helpProbe([]string{"--help"}, llamaFlags)
+	keys := append(append([]string(nil), base.Keys...), FactSpecTypes)
+	sort.Strings(keys)
+	return Probe{
+		Key:  keys[0],
+		Keys: keys,
+		Args: base.Args,
+		Facts: func(out string) map[string]string {
+			facts := base.Facts(out)
+			if types := parseSpecTypes(out); len(types) > 0 {
+				facts[FactSpecTypes] = strings.Join(types, ",")
+			}
+			return facts
+		},
+	}
 }
 
 // A probe reading one help text for every flag spelling the map lists, the first listed
@@ -485,4 +557,575 @@ func (r LlamaCpp) draftHead(in Launch, stages []*v1.SeatPeer, facts map[string]s
 
 func shapeWord(s v1.Shape) string {
 	return strings.ToLower(strings.TrimPrefix(s.String(), "SHAPE_"))
+}
+
+// Parses supported --spec-type choice names from llama-server --help output.
+func parseSpecTypes(help string) []string {
+	block := specTypeBlock(help)
+	if len(block) == 0 {
+		return nil
+	}
+	if got := parseBracketedSpecTypes(block); len(got) > 0 {
+		return got
+	}
+	if got := parseBulletSpecTypes(block); len(got) > 0 {
+		return got
+	}
+	if got := parseLabelledSpecTypes(block); len(got) > 0 {
+		return got
+	}
+	return parseFallbackSpecTypes(block)
+}
+
+// Extracts the --spec-type option header line and its continuation lines from help output.
+func specTypeBlock(help string) []string {
+	lines := strings.Split(strings.ReplaceAll(help, "\r\n", "\n"), "\n")
+	start := -1
+	for i, line := range lines {
+		if isOptionHeader(line, "--spec-type") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return nil
+	}
+	block := []string{lines[start]}
+	for _, line := range lines[start+1:] {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "---") || strings.HasPrefix(trimmed, "===") {
+			break
+		}
+		if startsNewOption(trimmed) {
+			break
+		}
+		block = append(block, line)
+	}
+	return block
+}
+
+// Reports whether line declares flag in option-header position (optionally after a short flag).
+func isOptionHeader(line, flag string) bool {
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "-") && !strings.HasPrefix(trimmed, "--") {
+		if before, after, ok := strings.Cut(trimmed, ","); ok {
+			if len(before) >= 2 && !strings.ContainsAny(before, " \t") {
+				trimmed = strings.TrimSpace(after)
+			}
+		}
+	}
+	rest, ok := strings.CutPrefix(trimmed, flag)
+	if !ok {
+		return false
+	}
+	return rest == "" || !isFlagWordChar(rest[0])
+}
+
+// Reports whether a trimmed help line starts a new CLI option rather than a description or bullet.
+func startsNewOption(trimmed string) bool {
+	if len(trimmed) < 2 || trimmed[0] != '-' {
+		return false
+	}
+	if trimmed[1] == '-' {
+		return len(trimmed) >= 3 && isASCIIAlpha(trimmed[2])
+	}
+	if !isASCIIAlpha(trimmed[1]) {
+		return false
+	}
+	word := strings.Fields(trimmed)[0]
+	if strings.HasSuffix(word, ":") {
+		return false
+	}
+	flag := strings.TrimSuffix(word, ",")
+	for i := 1; i < len(flag); i++ {
+		c := flag[i]
+		if !(isASCIIAlpha(c) || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlpha(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func isFlagWordChar(c byte) bool {
+	return c == '-' || c == '_' || isASCIIAlpha(c) || c >= '0' && c <= '9'
+}
+
+func isSpecTypeToken(s string) bool {
+	if len(s) == 0 || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func trimQuotes(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) >= 2 {
+		if (s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '`' && s[len(s)-1] == '`') {
+			return strings.TrimSpace(s[1 : len(s)-1])
+		}
+	}
+	return s
+}
+
+func appendSpecToken(dst []string, seen map[string]bool, raw string) ([]string, bool) {
+	tok := trimQuotes(raw)
+	if !isSpecTypeToken(tok) {
+		return dst, false
+	}
+	if !seen[tok] {
+		seen[tok] = true
+		dst = append(dst, tok)
+	}
+	return dst, true
+}
+
+// Extracts choices from [a|b|c], {a,b,c}, or <a|b|c> lists inside the option block.
+func parseBracketedSpecTypes(block []string) []string {
+	pairs := [][2]byte{{'[', ']'}, {'{', '}'}, {'<', '>'}}
+	for _, line := range block {
+		for _, pair := range pairs {
+			for rest := line; ; {
+				open := strings.IndexByte(rest, pair[0])
+				if open < 0 {
+					break
+				}
+				closeIdx := strings.IndexByte(rest[open+1:], pair[1])
+				if closeIdx < 0 {
+					break
+				}
+				inner := rest[open+1 : open+1+closeIdx]
+				rest = rest[open+1+closeIdx+1:]
+				if strings.Contains(inner, ":") {
+					continue
+				}
+				sep := ""
+				switch {
+				case strings.Contains(inner, "|"):
+					sep = "|"
+				case strings.Contains(inner, ","):
+					sep = ","
+				default:
+					continue
+				}
+				var out []string
+				seen := map[string]bool{}
+				valid := true
+				for _, part := range strings.Split(inner, sep) {
+					part = strings.TrimSpace(part)
+					if part == "" {
+						continue
+					}
+					var ok bool
+					out, ok = appendSpecToken(out, seen, part)
+					if !ok {
+						valid = false
+						break
+					}
+				}
+				if valid && len(out) >= 2 {
+					return out
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// Non-choice bullet headers that may appear in option help text.
+var specBulletIgnore = map[string]bool{
+	"default": true,
+	"env":     true,
+	"note":    true,
+	"warning": true,
+	"example": true,
+	"tip":     true,
+	"see":     true,
+}
+
+// Extracts choices from "- <name>: ..." or "* <name>: ..." bullet lines in the option block.
+func parseBulletSpecTypes(block []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, line := range block[1:] {
+		t := strings.TrimSpace(line)
+		var rest string
+		switch {
+		case strings.HasPrefix(t, "- "):
+			rest = strings.TrimSpace(t[2:])
+		case strings.HasPrefix(t, "* "):
+			rest = strings.TrimSpace(t[2:])
+		default:
+			continue
+		}
+		if rest == "" {
+			continue
+		}
+		// Require a colon, dash separator, or a standalone token so prose bullets are ignored.
+		fields := strings.Fields(rest)
+		if len(fields) > 1 && !strings.Contains(rest, ":") && !strings.Contains(rest, " - ") {
+			continue
+		}
+		tok := fields[0]
+		if before, _, ok := strings.Cut(tok, ":"); ok {
+			tok = before
+		}
+		tok = trimQuotes(strings.TrimRight(tok, ",;"))
+		if specBulletIgnore[tok] {
+			continue
+		}
+		out, _ = appendSpecToken(out, seen, tok)
+	}
+	if len(out) >= 2 || (len(out) == 1 && slices.Contains(llamaSpecTypes, out[0])) {
+		return out
+	}
+	return nil
+}
+
+// Extracts choices following explicit labels such as "values:", "choices:", "available:", or "one of:".
+func parseLabelledSpecTypes(block []string) []string {
+	primary := []string{
+		"available types:",
+		"available values:",
+		"supported types:",
+		"supported values:",
+		"values:",
+		"choices:",
+		"available:",
+		"one of:",
+		"supported:",
+		"options:",
+		"types:",
+	}
+	for _, group := range [][]string{primary, {"type:"}} {
+		if got := scanSpecLabels(block, group); len(got) > 0 {
+			return got
+		}
+	}
+	return nil
+}
+
+func scanSpecLabels(block []string, labels []string) []string {
+	for i, line := range block {
+		lower := strings.ToLower(line)
+		for _, label := range labels {
+			at := strings.Index(lower, label)
+			if at < 0 {
+				continue
+			}
+			// Require a word boundary before the label so substrings inside other words do not match.
+			if at > 0 && isASCIIAlpha(lower[at-1]) {
+				continue
+			}
+			if got := collectSpecList(block, i, strings.TrimSpace(line[at+len(label):])); len(got) >= 2 {
+				return got
+			}
+		}
+	}
+	return nil
+}
+
+// Reads a comma- or pipe-separated list of spec-type tokens starting from after on block[idx],
+// continuing across subsequent lines while a line ends with a comma.
+func collectSpecList(block []string, idx int, after string) []string {
+	if after == "" {
+		idx++
+		if idx >= len(block) {
+			return nil
+		}
+		after = strings.TrimSpace(block[idx])
+	}
+	var out []string
+	seen := map[string]bool{}
+	for seg := after; ; {
+		stopped := false
+		for _, cut := range []string{"(", ")", ";", ". "} {
+			if pos := strings.Index(seg, cut); pos >= 0 {
+				seg = seg[:pos]
+				stopped = true
+			}
+		}
+		seg = strings.TrimSpace(seg)
+		if strings.HasSuffix(seg, ".") {
+			seg = strings.TrimSpace(strings.TrimSuffix(seg, "."))
+			stopped = true
+		}
+		continues := !stopped && strings.HasSuffix(seg, ",")
+		sep := ","
+		if strings.Contains(seg, "|") && !strings.Contains(seg, ",") {
+			sep = "|"
+		}
+		for _, item := range strings.Split(seg, sep) {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			if strings.Contains(item, ":") {
+				stopped = true
+				break
+			}
+			item = strings.TrimSpace(strings.TrimPrefix(item, "or "))
+			var ok bool
+			out, ok = appendSpecToken(out, seen, item)
+			if !ok {
+				return nil
+			}
+		}
+		if stopped || !continues {
+			break
+		}
+		idx++
+		if idx >= len(block) {
+			break
+		}
+		seg = strings.TrimSpace(block[idx])
+	}
+	return out
+}
+
+// Falls back to quoted tokens or known llamaSpecTypes names after stripping default/env annotations.
+func parseFallbackSpecTypes(block []string) []string {
+	text := stripParenClauses(strings.Join(block, "\n"))
+	var quoted []string
+	seen := map[string]bool{}
+	for _, q := range []byte{'\'', '"', '`'} {
+		for rest := text; ; {
+			start := strings.IndexByte(rest, q)
+			if start < 0 {
+				break
+			}
+			end := strings.IndexByte(rest[start+1:], q)
+			if end < 0 {
+				break
+			}
+			cand := rest[start+1 : start+1+end]
+			var ok bool
+			quoted, ok = appendSpecToken(quoted, seen, cand)
+			if ok {
+				rest = rest[start+1+end+1:]
+			} else {
+				rest = rest[start+1:]
+			}
+		}
+	}
+	if len(quoted) >= 2 {
+		return quoted
+	}
+	known := map[string]bool{}
+	for _, s := range llamaSpecTypes {
+		known[s] = true
+	}
+	var out []string
+	seen = map[string]bool{}
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == ',' || r == ';' || r == ':' || r == '.' || r == '(' || r == ')' || r == '[' || r == ']' || r == '{' || r == '}' || r == '|' || r == '\'' || r == '"' || r == '`'
+	}) {
+		if known[word] && !seen[word] {
+			seen[word] = true
+			out = append(out, word)
+		}
+	}
+	if len(out) >= 2 {
+		return out
+	}
+	return nil
+}
+
+// Removes parenthesized default/env clauses such as "(default: none)" or "(env: LLAMA_ARG_SPEC_TYPE)".
+func stripParenClauses(s string) string {
+	var b strings.Builder
+	for rest := s; ; {
+		open := strings.IndexByte(rest, '(')
+		if open < 0 {
+			b.WriteString(rest)
+			break
+		}
+		closeIdx := strings.IndexByte(rest[open+1:], ')')
+		if closeIdx < 0 {
+			b.WriteString(rest)
+			break
+		}
+		inner := strings.ToLower(strings.TrimSpace(rest[open+1 : open+1+closeIdx]))
+		if strings.HasPrefix(inner, "default:") || strings.HasPrefix(inner, "env:") {
+			b.WriteString(rest[:open])
+		} else {
+			b.WriteString(rest[:open+1+closeIdx+1])
+		}
+		rest = rest[open+1+closeIdx+1:]
+	}
+	return b.String()
+}
+
+// Canonical CPU ISA and runtime kernel features reported by ggml system_info.
+var llamaCPUFeatures = map[string]string{
+	"SSE3":           "SSE3",
+	"SSSE3":          "SSSE3",
+	"AVX":            "AVX",
+	"AVX_VNNI":       "AVX_VNNI",
+	"AVX2":           "AVX2",
+	"F16C":           "F16C",
+	"FMA":            "FMA",
+	"BMI2":           "BMI2",
+	"AVX512":         "AVX512",
+	"AVX512_VBMI":    "AVX512_VBMI",
+	"AVX512_VNNI":    "AVX512_VNNI",
+	"AVX512_BF16":    "AVX512_BF16",
+	"AMX_INT8":       "AMX_INT8",
+	"NEON":           "NEON",
+	"ARM_FMA":        "ARM_FMA",
+	"FP16_VA":        "FP16_VA",
+	"DOTPROD":        "DOTPROD",
+	"MATMUL_INT8":    "MATMUL_INT8",
+	"SVE":            "SVE",
+	"I8MM":           "I8MM",
+	"SME":            "SME",
+	"VSX":            "VSX",
+	"LSX":            "LSX",
+	"LASX":           "LASX",
+	"RISCV_VECT":     "RISCV_VECT",
+	"RVV":            "RVV",
+	"WASM_SIMD":      "WASM_SIMD",
+	"OPENMP":         "OPENMP",
+	"REPACK":         "REPACK",
+	"AARCH64_REPACK": "AARCH64_REPACK",
+	"LLAMAFILE":      "LLAMAFILE",
+	"ACCELERATE":     "ACCELERATE",
+	"BLAS":           "BLAS",
+}
+
+// Canonical accelerator backend feature names reported by ggml init logs and system_info.
+var llamaBackendFeatures = map[string]string{
+	"CUDA":   "CUDA",
+	"ROCM":   "ROCM",
+	"HIP":    "ROCM",
+	"VULKAN": "VULKAN",
+	"METAL":  "METAL",
+	"MTL":    "METAL",
+	"SYCL":   "SYCL",
+	"OPENCL": "OPENCL",
+	"BLAS":   "BLAS",
+	"CANN":   "CANN",
+	"MUSA":   "MUSA",
+	"WEBGPU": "WEBGPU",
+}
+
+func canonicalFeature(name string) (string, bool) {
+	key := strings.ToUpper(strings.TrimSpace(name))
+	if f, ok := llamaCPUFeatures[key]; ok {
+		return f, true
+	}
+	if f, ok := llamaBackendFeatures[key]; ok {
+		return f, true
+	}
+	return "", false
+}
+
+func isTruthyFlag(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+func isFalsyFlag(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "0", "false", "no", "off":
+		return true
+	}
+	return false
+}
+
+// Parses compiled CPU ISA and backend features from llama-server --version or backend init output.
+func parseFeatures(out string) (string, bool) {
+	found := map[string]bool{}
+	add := func(name string) {
+		if f, ok := canonicalFeature(name); ok {
+			found[f] = true
+		}
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		lower := strings.ToLower(trimmed)
+		switch {
+		case strings.Contains(lower, "ggml_cuda_init"):
+			if strings.Contains(lower, "rocm") || strings.Contains(lower, "hip") {
+				found["ROCM"] = true
+			} else {
+				found["CUDA"] = true
+			}
+		case strings.Contains(lower, "ggml_hip_init"):
+			found["ROCM"] = true
+		case strings.Contains(lower, "ggml_vulkan"):
+			found["VULKAN"] = true
+		case strings.Contains(lower, "ggml_metal"):
+			found["METAL"] = true
+		case strings.Contains(lower, "ggml_sycl"):
+			found["SYCL"] = true
+		}
+		if _, rest, ok := strings.Cut(lower, "loaded "); ok {
+			if name, _, ok := strings.Cut(rest, " backend"); ok {
+				if f, ok := llamaBackendFeatures[strings.ToUpper(strings.TrimSpace(name))]; ok {
+					found[f] = true
+				}
+			}
+		}
+		if strings.HasPrefix(line, "  ") {
+			if dev, after, ok := strings.Cut(trimmed, ":"); ok && !strings.ContainsAny(dev, " \t") && !isFalsyFlag(after) {
+				prefix := strings.TrimRight(dev, "0123456789")
+				if f, ok := llamaBackendFeatures[strings.ToUpper(prefix)]; ok {
+					found[f] = true
+				}
+			}
+		}
+		for _, seg := range strings.Split(trimmed, "|") {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			if colon := strings.Index(seg, ":"); colon >= 0 {
+				eq := strings.Index(seg, "=")
+				if eq < 0 || colon < eq {
+					label := strings.TrimSpace(seg[:colon])
+					rest := strings.TrimSpace(seg[colon+1:])
+					if f, ok := llamaBackendFeatures[strings.ToUpper(label)]; ok && !isFalsyFlag(rest) {
+						found[f] = true
+					}
+					labelLow := strings.ToLower(label)
+					if eq < 0 && (labelLow == "features" || labelLow == "cpu features" || labelLow == "build features" || labelLow == "backends") {
+						for _, tok := range strings.FieldsFunc(rest, func(r rune) bool {
+							return r == ',' || r == ' ' || r == '\t' || r == ';'
+						}) {
+							add(tok)
+						}
+					}
+					seg = rest
+				}
+			}
+			if key, val, ok := strings.Cut(seg, "="); ok && isTruthyFlag(val) {
+				add(key)
+			}
+		}
+	}
+	if len(found) == 0 {
+		return "", false
+	}
+	list := make([]string, 0, len(found))
+	for f := range found {
+		list = append(list, f)
+	}
+	sort.Strings(list)
+	return strings.Join(list, ","), true
 }

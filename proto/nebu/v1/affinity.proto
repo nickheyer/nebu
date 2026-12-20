@@ -38,6 +38,8 @@ message Affinity {
   string numa_node = 4 [(buf.validate.field).string.max_len = 64];
   // Fail the launch if CPU affinity or memory policy cannot be applied. When false, degrade gracefully and report the reason.
   bool strict = 5;
+  // Target L3/CCD cache domain selection within the resolved NUMA node(s): empty uses all domains; otherwise a domain ID or list such as "0" or "0-3".
+  string cache_domains = 6 [(buf.validate.field).string.max_len = 64];
 }
 
 // Resident memory measured on one NUMA node from /proc/<pid>/numa_maps.
@@ -79,4 +81,6 @@ message AffinityReport {
   string detail = 12;
   // Non-fatal warnings encountered while resolving, applying, or verifying placement.
   repeated string warnings = 13;
+  // L3/CCD cache domain indices resolved within target_nodes, empty when unrestricted.
+  repeated uint32 target_cache_domains = 14;
 }

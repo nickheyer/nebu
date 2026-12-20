@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { reason, rpc } from '#lib/api/transport.js';
-	import { clock, date, enumLabel, ms, num, when } from '#lib/format.js';
+	import { clock, date, enumLabel, ms, num, pct, tokensPerSecond, when } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { ApiFlavorSchema } from '#lib/proto/nebu/v1/runtime_pb.js';
 	import type { Trace, TraceConversation } from '#lib/proto/nebu/v1/gateway_pb.js';
@@ -18,7 +18,7 @@
 	import Stack from '#lib/ui/layout/Stack.svelte';
 	import { statusClassLamp } from '#lib/ui/status.js';
 	import Bodies from '#lib/pages/traffic/Bodies.svelte';
-	import { finished, firstToken, kindWord, started } from '#lib/pages/traffic/traffic.js';
+	import { decodeTps, draftAcceptancePct, finished, firstToken, hasRuntimeTimings, kindWord, promptTps, started } from '#lib/pages/traffic/traffic.js';
 
 	let { id, onclose }: { id: string; onclose: () => void } = $props();
 
@@ -75,6 +75,53 @@
 		if (end) out.push({ id: 'finished', label: 'finished', value: ms(end - (ft ?? fb ?? s)), tip: clock(t.finishedAt) });
 		return out;
 	});
+
+	const runtimeStrip = $derived.by((): FactItem[] => {
+		if (!t || !hasRuntimeTimings(t)) return [];
+		const out: FactItem[] = [];
+		const dTps = decodeTps(t);
+		const pTps = promptTps(t);
+		const acc = draftAcceptancePct(t);
+		if (pTps !== undefined) {
+			out.push({
+				id: 'prompt-tps',
+				label: 'prompt speed',
+				value: tokensPerSecond(pTps),
+				note: [t.promptEvalTokens ? `${num(t.promptEvalTokens)} tok` : '', t.promptEvalMs > 0 ? ms(t.promptEvalMs) : ''].filter(Boolean).join(' · ') || undefined
+			});
+		} else if (t.promptEvalMs > 0) {
+			out.push({
+				id: 'prompt-ms',
+				label: 'prompt eval',
+				value: ms(t.promptEvalMs),
+				note: t.promptEvalTokens ? `${num(t.promptEvalTokens)} tok` : undefined
+			});
+		}
+		if (dTps !== undefined) {
+			out.push({
+				id: 'predict-tps',
+				label: 'decode speed',
+				value: tokensPerSecond(dTps),
+				note: [t.predictTokens ? `${num(t.predictTokens)} tok` : '', t.predictMs > 0 ? ms(t.predictMs) : ''].filter(Boolean).join(' · ') || undefined
+			});
+		} else if (t.predictMs > 0) {
+			out.push({
+				id: 'predict-ms',
+				label: 'predict time',
+				value: ms(t.predictMs),
+				note: t.predictTokens ? `${num(t.predictTokens)} tok` : undefined
+			});
+		}
+		if (acc !== undefined) {
+			out.push({
+				id: 'draft-acc',
+				label: 'draft acceptance',
+				value: pct(acc, 1),
+				note: `${num(t.draftAccepted)} / ${num(t.draftOffered)} accepted`
+			});
+		}
+		return out;
+	});
 </script>
 
 {#if t}
@@ -82,8 +129,16 @@
 	<PageTabs tabs={tabsOf(t)} active={tabsOf(t).some((x) => x.id === tab) ? tab : 'summary'} onchange={(x) => (tab = x)} />
 	<div class="body">
 		{#if !tabsOf(t).some((x) => x.id === tab) || tab === 'summary'}
+			{@const pTps = promptTps(t)}
+			{@const dTps = decodeTps(t)}
+			{@const acc = draftAcceptancePct(t)}
 			<Stack gap={16}>
 				<Facts items={strip} size="section" />
+				{#if runtimeStrip.length}
+					<Section title="Runtime timings" level={3}>
+						<Facts items={runtimeStrip} size="section" />
+					</Section>
+				{/if}
 				{#if t.error}<p class="error-text failure">{t.error}</p>{/if}
 				<KeyRows
 					rows={[
@@ -98,6 +153,9 @@
 						{ label: 'finish reason', value: t.stop },
 						{ label: 'tokens', value: `${num(t.promptTokens)} in, ${num(t.completionTokens)} out` },
 						{ label: 'cached', value: t.cachedTokens ? num(t.cachedTokens) : '' },
+						{ label: 'prompt eval', value: [t.promptEvalMs > 0 ? ms(t.promptEvalMs) : '', t.promptEvalTokens ? `${num(t.promptEvalTokens)} tok` : '', pTps ? tokensPerSecond(pTps) : ''].filter(Boolean).join(' · ') },
+						{ label: 'predict', value: [t.predictMs > 0 ? ms(t.predictMs) : '', t.predictTokens ? `${num(t.predictTokens)} tok` : '', dTps ? tokensPerSecond(dTps) : ''].filter(Boolean).join(' · ') },
+						{ label: 'draft', value: acc !== undefined ? `${num(t.draftAccepted)} of ${num(t.draftOffered)} accepted (${pct(acc, 1)})` : '' },
 						{ label: 'queued behind', value: t.queuedBehind ? num(t.queuedBehind) : '' },
 						{ label: 'queue wait', value: t.queueWaitMs ? ms(t.queueWaitMs) : '' },
 						{ label: 'objective', value: t.objective ? `${t.objective}, ${t.objectiveAttained ? 'met' : 'missed'}` : '' },
@@ -107,8 +165,7 @@
 						{ label: 'node', value: live.nodes.get(t.nodeId)?.name ?? t.nodeId },
 						{ label: 'entry node', value: live.nodes.get(t.entryNode)?.name ?? t.entryNode },
 						{ label: 'instances', value: t.seats.map((s) => live.instances.get(s)?.name ?? s).join(', ') },
-						{ label: 'relay', value: t.relay },
-						{ label: 'draft', value: t.draftOffered ? `${t.draftAccepted} of ${t.draftOffered} accepted` : '' }
+						{ label: 'relay', value: t.relay }
 					]}
 				/>
 			</Stack>

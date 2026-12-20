@@ -10,6 +10,7 @@ import (
 	"connectrpc.com/connect"
 	"connectrpc.com/grpcreflect"
 	"github.com/nickheyer/nebu/internal/auth"
+	"github.com/nickheyer/nebu/internal/bench"
 	"github.com/nickheyer/nebu/internal/bots"
 	"github.com/nickheyer/nebu/internal/chats"
 	"github.com/nickheyer/nebu/internal/doctor"
@@ -50,15 +51,16 @@ type Deps struct {
 	Notifier services.WebhookTester
 	Sources  *sources.Manager
 	// Formats in priority order for search labels and UI display
-	Formats   *formats.Registry
-	Runtimes  *runtimes.Registry
-	Inspector *inspect.Inspector
-	Store     *store.Store
-	Puller    *pull.Puller
-	Tasks     *tasks.Manager
-	Installs  *installs.Manager
-	Instances *instances.Manager
-	Slots     *slots.Manager
+	Formats    *formats.Registry
+	Runtimes   *runtimes.Registry
+	Inspector  *inspect.Inspector
+	Store      *store.Store
+	Puller     *pull.Puller
+	Tasks      *tasks.Manager
+	Installs   *installs.Manager
+	Instances  *instances.Manager
+	Slots      *slots.Manager
+	Benchmarks *bench.Manager
 	// Pools, routes, objectives and scheduler configurations the gateway routes over
 	Pools   *pools.Manager
 	Gateway *gateway.Gateway
@@ -132,6 +134,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.Handle(nebuv1connect.NewTaskServiceHandler(services.NewTaskService(d.Tasks), opts))
 	mux.Handle(nebuv1connect.NewBuildServiceHandler(services.NewBuildService(d.Installs), opts))
 	mux.Handle(nebuv1connect.NewSlotServiceHandler(services.NewSlotService(d.Slots), opts))
+	mux.Handle(nebuv1connect.NewBenchmarkServiceHandler(services.NewBenchmarkService(d.Benchmarks), opts))
 	mux.Handle(nebuv1connect.NewGatewayServiceHandler(services.NewGatewayService(d.Gateway, d.Pools, d.Guard), opts))
 	mux.Handle(nebuv1connect.NewPoolImportServiceHandler(services.NewPoolImportService(d.Mesh, d.Events), opts))
 	mux.Handle(nebuv1connect.NewEventServiceHandler(services.NewEventService(d.Events, d.Snapshot), opts))
@@ -155,6 +158,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 		nebuv1connect.InstanceServiceName,
 		nebuv1connect.BuildServiceName,
 		nebuv1connect.SlotServiceName,
+		nebuv1connect.BenchmarkServiceName,
 		nebuv1connect.GatewayServiceName,
 		nebuv1connect.EventServiceName,
 		nebuv1connect.BotServiceName,

@@ -121,6 +121,8 @@ message MemoryPlan {
   // Temporary device memory used during requests, included in overhead_bytes. Subtracted from the plan when
   // comparing it with memory measured at readiness.
   uint64 serving_bytes = 17;
+  // Compute buffer bytes included in overhead_bytes, such as runtime graph scratch buffers scaling with n_ubatch and n_ctx.
+  uint64 compute_bytes = 18;
 }
 
 // Learned correction for one runtime and architecture

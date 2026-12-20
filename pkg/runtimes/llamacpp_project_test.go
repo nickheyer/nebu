@@ -115,3 +115,150 @@ func TestFitParamsCandidates(t *testing.T) {
 		t.Fatal("the tool is the install's fact")
 	}
 }
+
+func projectionWithInstall(t *testing.T, help string, facts, overrides map[string]string) (*Command, estimate.Params) {
+	t.Helper()
+	rt := LlamaCpp{}
+	params, err := Resolve(rt, overrides)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := Launch{
+		Params:    params,
+		Artifacts: map[string]string{"weights": "/w.gguf"},
+	}
+	if facts != nil {
+		in.InstallRecord = recorded(facts)
+	}
+	cmd, sized, err := rt.Project(in, "/bin/llama-fit-params", help)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cmd, sized
+}
+
+func TestLlamaCppProjectMoeCache(t *testing.T) {
+	helpWithMoe := fitHelp + "--moe-cache-mib N\n"
+	cmd, _ := projection(t, helpWithMoe, map[string]string{"n_ctx": "8192", "moe_cache_mib": "4096"})
+	if cmd == nil {
+		t.Fatal("expected projection command")
+	}
+	args := " " + strings.Join(cmd.Args, " ") + " "
+	if !strings.Contains(args, " --moe-cache-mib 4096 ") {
+		t.Fatalf("args %q lack --moe-cache-mib 4096", args)
+	}
+	// Zero or unset moe_cache_mib is not forwarded
+	for _, overrides := range []map[string]string{{"n_ctx": "8192"}, {"n_ctx": "8192", "moe_cache_mib": "0"}} {
+		cmd, _ = projection(t, helpWithMoe, overrides)
+		if cmd == nil || strings.Contains(strings.Join(cmd.Args, " "), "--moe-cache-mib") {
+			t.Fatalf("%v should omit --moe-cache-mib: %v", overrides, cmd)
+		}
+	}
+	// A fit tool lacking --moe-cache-mib still projects without aborting
+	cmd, _ = projection(t, fitHelp, map[string]string{"n_ctx": "8192", "moe_cache_mib": "4096"})
+	if cmd == nil || strings.Contains(strings.Join(cmd.Args, " "), "--moe-cache-mib") {
+		t.Fatalf("missing optional --moe-cache-mib should still project: %v", cmd)
+	}
+}
+
+func TestLlamaCppProjectDraftFlags(t *testing.T) {
+	modernHelp := fitHelp + "--spec-type TYPE\n--spec-draft-model FNAME\n--spec-draft-ngl N\n--spec-draft-type-k TYPE\n--spec-draft-type-v TYPE\n"
+	modernFacts := map[string]string{
+		factDraftModel:  "--spec-draft-model",
+		factDraftLayers: "--spec-draft-ngl",
+		factDraftCacheK: "--spec-draft-type-k",
+		factDraftCacheV: "--spec-draft-type-v",
+	}
+	overrides := map[string]string{
+		"n_ctx":              "16384",
+		"draft_model":        "/draft.gguf",
+		"spec_type":          "draft-simple",
+		"draft_layers":       "all",
+		"draft_cache_type_k": "q8_0",
+		"draft_cache_type_v": "q4_0",
+	}
+	// Modern build forwards all supported draft sizing flags
+	cmd, _ := projectionWithInstall(t, modernHelp, modernFacts, overrides)
+	if cmd == nil {
+		t.Fatal("expected projection command")
+	}
+	args := " " + strings.Join(cmd.Args, " ") + " "
+	for _, want := range []string{
+		" --spec-draft-model /draft.gguf ",
+		" --spec-type draft-simple ",
+		" --spec-draft-ngl all ",
+		" --spec-draft-type-k q8_0 ",
+		" --spec-draft-type-v q4_0 ",
+	} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("modern draft args %q lack %q", args, want)
+		}
+	}
+	// Unprobed install falls back to newest spellings
+	cmd, _ = projectionWithInstall(t, modernHelp, nil, overrides)
+	if cmd == nil || !strings.Contains(" "+strings.Join(cmd.Args, " ")+" ", " --spec-draft-model /draft.gguf ") {
+		t.Fatalf("unprobed install should forward newest draft flags: %v", cmd)
+	}
+	// Legacy build forwards legacy draft flag spellings
+	legacyHelp := fitHelp + "--spec-type TYPE\n--model-draft FNAME\n--n-gpu-layers-draft N\n--cache-type-k-draft TYPE\n--cache-type-v-draft TYPE\n"
+	legacyFacts := map[string]string{
+		factDraftModel:  "--model-draft",
+		factDraftLayers: "--n-gpu-layers-draft",
+		factDraftCacheK: "--cache-type-k-draft",
+		factDraftCacheV: "--cache-type-v-draft",
+	}
+	cmd, _ = projectionWithInstall(t, legacyHelp, legacyFacts, overrides)
+	if cmd == nil {
+		t.Fatal("expected legacy projection command")
+	}
+	args = " " + strings.Join(cmd.Args, " ") + " "
+	for _, want := range []string{
+		" --model-draft /draft.gguf ",
+		" --spec-type draft-simple ",
+		" --n-gpu-layers-draft all ",
+		" --cache-type-k-draft q8_0 ",
+		" --cache-type-v-draft q4_0 ",
+	} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("legacy draft args %q lack %q", args, want)
+		}
+	}
+	// Partial draft support in llama-fit-params forwards only flags listed in help without aborting
+	partialHelp := fitHelp + "--spec-draft-model FNAME\n--spec-draft-ngl N\n"
+	cmd, _ = projectionWithInstall(t, partialHelp, modernFacts, overrides)
+	if cmd == nil {
+		t.Fatal("partial draft help must not abort projection")
+	}
+	args = " " + strings.Join(cmd.Args, " ") + " "
+	if !strings.Contains(args, " --spec-draft-model /draft.gguf ") || !strings.Contains(args, " --spec-draft-ngl all ") {
+		t.Fatalf("partial draft args %q lack supported flags", args)
+	}
+	for _, absent := range []string{"--spec-type", "--spec-draft-type-k", "--spec-draft-type-v"} {
+		if strings.Contains(args, absent) {
+			t.Fatalf("partial draft args %q should omit unsupported %s", args, absent)
+		}
+	}
+	// A fit tool lacking the draft model flag still projects without emitting any draft flags
+	cmd, _ = projectionWithInstall(t, fitHelp, modernFacts, overrides)
+	if cmd == nil {
+		t.Fatal("missing draft flag must not abort projection")
+	}
+	if line := strings.Join(cmd.Args, " "); strings.Contains(line, "draft") || strings.Contains(line, "spec-type") {
+		t.Fatalf("tool without draft flag emitted draft args: %s", line)
+	}
+	// Unset or "none" draft_model forwards no draft flags
+	for _, draftVal := range []string{"", None} {
+		cmd, _ = projectionWithInstall(t, modernHelp, modernFacts, map[string]string{
+			"n_ctx":        "16384",
+			"draft_model":  draftVal,
+			"spec_type":    "draft-mtp",
+			"draft_layers": "all",
+		})
+		if cmd == nil {
+			t.Fatalf("draft_model=%q should still project", draftVal)
+		}
+		if line := strings.Join(cmd.Args, " "); strings.Contains(line, "draft") || strings.Contains(line, "spec-type") {
+			t.Fatalf("draft_model=%q emitted draft args: %s", draftVal, line)
+		}
+	}
+}

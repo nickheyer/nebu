@@ -584,13 +584,16 @@ func TestGatewayTracesShowTheSchedulingFields(t *testing.T) {
 			QueueWaitMs: 12, Priority: 3, Objective: "interactive", ObjectiveAttained: true, FairnessId: "team-a", FailedOpen: true,
 			Fallbacks: []*v1.TraceFallback{{Address: "10.0.0.2:9000", Reason: "connection refused"}, {Address: "10.0.0.3:9000", Reason: "503", RequestWritten: true, BytesToClient: 0}}, RequestId: "req-9", EntryNode: "edge-1", Status: 200,
 			StartedAt: timestamppb.New(start), FinishedAt: timestamppb.New(start.Add(time.Second)),
+			PromptEvalMs: 80.5, PredictMs: 1250.0, PromptTokensPerSecond: 2484.5, PredictTokensPerSecond: 64.0, PromptEvalTokens: 200, PredictTokens: 80,
+			DraftOffered: 60, DraftAccepted: 45,
 		}
 	})
 	out := d.run(t, "gateway", "trace", "tr1")
 	contains(t, out, "poolA", "10.0.0.1:9000", "default, score 0.75", "12ms", "interactive, attained yes", "team-a",
-		"failed open", "10.0.0.2:9000 (connection refused, before the request was written, 0 bytes to client), 10.0.0.3:9000 (503, after the request was written, 0 bytes to client)", "req-9", "edge-1")
+		"failed open", "10.0.0.2:9000 (connection refused, before the request was written, 0 bytes to client), 10.0.0.3:9000 (503, after the request was written, 0 bytes to client)", "req-9", "edge-1",
+		"prompt eval", "80.5ms, 2484.5 tok/s, 200 tok", "predict", "1250.0ms, 64.0 tok/s, 80 tok", "45 of 60 accepted (75.0%)")
 	out = d.run(t, "gateway", "traces", "--route", "chat", "--limit", "5")
-	contains(t, out, "POOL", "ENDPOINT", "WAIT", "tr1", "poolA", "10.0.0.1:9000", "12ms")
+	contains(t, out, "POOL", "ENDPOINT", "WAIT", "PROMPT T/S", "DECODE T/S", "DRAFT", "tr1", "poolA", "10.0.0.1:9000", "12ms", "2484.5", "64.0", "45/60 (75%)")
 	d.gateway.set(func(f *fakeGateway) {
 		if len(f.listCalls) != 1 || !proto.Equal(f.listCalls[0], &v1.ListTracesRequest{Route: "chat", Limit: 5}) {
 			t.Errorf("list calls %v", f.listCalls)
@@ -886,8 +889,8 @@ func TestSlotsUpdateMergesInheritsAndPoolCaps(t *testing.T) {
 
 func TestSlotAffinityFlags(t *testing.T) {
 	d := startDaemon(t, false)
-	out := d.run(t, "slots", "create", "numa-slot", "--cpu-policy", "gpu-local", "--memory-policy", "bind", "--physical-cores-only", "--numa-node", "auto", "--affinity-strict")
-	contains(t, out, "cpu=gpu-local,mem=bind,physical-cores,numa=auto,strict")
+	out := d.run(t, "slots", "create", "numa-slot", "--cpu-policy", "gpu-local", "--memory-policy", "bind", "--physical-cores-only", "--numa-node", "auto", "--cache-domains", "0,1", "--affinity-strict")
+	contains(t, out, "cpu=gpu-local,mem=bind,physical-cores,numa=auto,ccd=0-1,strict")
 
 	d.runs.mu.Lock()
 	if len(d.runs.creates) != 1 {
@@ -895,13 +898,13 @@ func TestSlotAffinityFlags(t *testing.T) {
 		t.Fatalf("creates %v", d.runs.creates)
 	}
 	aff := d.runs.creates[0].GetAffinity()
-	if aff == nil || aff.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_GPU_LOCAL || aff.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_BIND || !aff.GetPhysicalCoresOnly() || aff.GetNumaNode() != "auto" || !aff.GetStrict() {
+	if aff == nil || aff.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_GPU_LOCAL || aff.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_BIND || !aff.GetPhysicalCoresOnly() || aff.GetNumaNode() != "auto" || aff.GetCacheDomains() != "0-1" || !aff.GetStrict() {
 		d.runs.mu.Unlock()
 		t.Fatalf("created affinity = %+v", aff)
 	}
 	d.runs.slots[0].Affinity = proto.Clone(aff).(*v1.Affinity)
 	d.runs.mu.Unlock()
 
-	out = d.run(t, "slots", "update", "main", "--memory-policy", "interleave", "--numa-node", "0,1")
-	contains(t, out, "cpu=gpu-local,mem=interleave,physical-cores,numa=0-1,strict")
+	out = d.run(t, "slots", "update", "main", "--memory-policy", "interleave", "--numa-node", "0,1", "--cache-domains", "2-3")
+	contains(t, out, "cpu=gpu-local,mem=interleave,physical-cores,numa=0-1,ccd=2-3,strict")
 }

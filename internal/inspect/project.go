@@ -121,9 +121,10 @@ func (i *Inspector) projected(ctx context.Context, rt runtimes.Runtime, in estim
 		if got.Cache == 0 {
 			return in, plan
 		}
-		cache, overhead, serr := policy.Sized(in, plan, sized)
+		cache, overhead, serr := policy.Sized(in, plan, projectBaseline(sized))
 		next := in
 		next.Projected = true
+		next.ProjectedCompute = got.Compute
 		next.OverheadDelta = float64(got.Compute) - float64(overhead)
 		if serr == nil && cache > 0 {
 			next.CacheRatio = float64(got.Cache) / float64(cache)
@@ -208,13 +209,14 @@ func (i *Inspector) projectFallback(ctx context.Context, rt runtimes.Runtime, in
 	if policy.OverheadBytes != nil {
 		osScope := *s
 		osScope.Params = s.Params.Clone()
-		for k, v := range sized {
+		for k, v := range projectBaseline(sized) {
 			osScope.Params[k] = v
 		}
 		overhead = policy.OverheadBytes(&osScope)
 	}
 	next := in
 	next.Projected = true
+	next.ProjectedCompute = got.Compute
 	next.CacheRatio = 0
 	next.ProjectedCachePerToken = float64(got.Cache) / float64(ctxTokens)
 	next.OverheadDelta = float64(got.Compute) - float64(overhead)
@@ -226,6 +228,16 @@ func (i *Inspector) projectFallback(ctx context.Context, rt runtimes.Runtime, in
 		next, plan = i.projected(ctx, rt, next, plan, self, installID)
 	}
 	return next, plan, true
+}
+
+// projectBaseline zeroes parameters that the runtime's sizing tool does not account for
+// so their VRAM reservation survives the projected OverheadDelta correction.
+func projectBaseline(sized estimate.Params) estimate.Params {
+	out := sized.Clone()
+	if _, set := out["moe_cache_mib"]; !set {
+		out["moe_cache_mib"] = int64(0)
+	}
+	return out
 }
 
 // What a tool sizes for a command, asked once for the same command over the same files, a failure

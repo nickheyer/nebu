@@ -481,17 +481,17 @@ func TestToolAnnotations(t *testing.T) {
 	for _, tool := range res.Tools {
 		hints[tool.Name] = tool.Annotations
 	}
-	for _, name := range []string{"get_model_card", "resolve_model", "inspect_model", "get_runtime", "instance_logs", "list_recipes", "preview_build", "list_builds", "get_build", "preview_run", "get_instance", "get_slot", "get_model", "list_params", "instance_get", "chat", "transcribe", "list_speech_routes", "list_voices", "get_voice"} {
+	for _, name := range []string{"get_model_card", "resolve_model", "inspect_model", "get_runtime", "instance_logs", "list_recipes", "preview_build", "list_builds", "get_build", "preview_run", "get_instance", "get_slot", "get_model", "list_params", "instance_get", "chat", "transcribe", "list_speech_routes", "list_voices", "get_voice", "list_benchmarks", "get_benchmark", "compare_benchmarks"} {
 		if a, ok := hints[name]; !ok || a == nil || !a.ReadOnlyHint {
 			t.Fatalf("%s is not listed as read only: %v", name, a)
 		}
 	}
-	for _, name := range []string{"create_slot", "update_slot", "install_runtime", "build_runtime", "relaunch_slot", "instance_request", "speak", "create_voice", "update_voice"} {
+	for _, name := range []string{"create_slot", "update_slot", "install_runtime", "build_runtime", "relaunch_slot", "instance_request", "speak", "create_voice", "update_voice", "run_benchmark"} {
 		if a, ok := hints[name]; !ok || a != nil {
 			t.Fatalf("%s is not listed as a plain change: %v", name, a)
 		}
 	}
-	for _, name := range []string{"delete_slot", "remove_build", "remove_install", "delete_voice"} {
+	for _, name := range []string{"delete_slot", "remove_build", "remove_install", "delete_voice", "delete_benchmark"} {
 		if a := hints[name]; a == nil || a.DestructiveHint == nil || !*a.DestructiveHint || a.ReadOnlyHint {
 			t.Fatalf("%s is not listed as destructive: %v", name, a)
 		}
@@ -507,11 +507,12 @@ func TestSlotAffinityMCPTool(t *testing.T) {
 			"memory_policy":       "bind",
 			"physical_cores_only": true,
 			"numa_node":           "auto",
+			"cache_domains":       "0,1",
 		},
 	}, "")
 	slot := created["slot"].(map[string]any)
 	aff := slot["affinity"].(map[string]any)
-	if aff["cpu_policy"] != "CPU_POLICY_GPU_LOCAL" || aff["memory_policy"] != "MEMORY_POLICY_BIND" || aff["physical_cores_only"] != true || aff["numa_node"] != "auto" {
+	if aff["cpu_policy"] != "CPU_POLICY_GPU_LOCAL" || aff["memory_policy"] != "MEMORY_POLICY_BIND" || aff["physical_cores_only"] != true || aff["numa_node"] != "auto" || aff["cache_domains"] != "0-1" {
 		t.Fatalf("created slot affinity = %v", aff)
 	}
 	updated := call(t, cs, "update_slot", map[string]any{
@@ -522,9 +523,15 @@ func TestSlotAffinityMCPTool(t *testing.T) {
 		},
 	}, "")
 	uAff := updated["slot"].(map[string]any)["affinity"].(map[string]any)
-	if uAff["cpu_policy"] != "CPU_POLICY_GPU_LOCAL" || uAff["memory_policy"] != "MEMORY_POLICY_PREFERRED" || uAff["physical_cores_only"] != true || uAff["strict"] != true {
+	if uAff["cpu_policy"] != "CPU_POLICY_GPU_LOCAL" || uAff["memory_policy"] != "MEMORY_POLICY_PREFERRED" || uAff["physical_cores_only"] != true || uAff["cache_domains"] != "0-1" || uAff["strict"] != true {
 		t.Fatalf("partial update did not preserve omitted fields: %v", uAff)
 	}
+	call(t, cs, "update_slot", map[string]any{
+		"id": "numa-mcp",
+		"affinity": map[string]any{
+			"cache_domains": "bad-range",
+		},
+	}, "cache_domains")
 	cleared := call(t, cs, "update_slot", map[string]any{
 		"id": "numa-mcp",
 		"affinity": map[string]any{
@@ -532,6 +539,7 @@ func TestSlotAffinityMCPTool(t *testing.T) {
 			"memory_policy":       "none",
 			"physical_cores_only": false,
 			"numa_node":           "",
+			"cache_domains":       "",
 			"strict":              false,
 		},
 	}, "")

@@ -18,6 +18,8 @@ const (
 	leanFiles = 8
 	// Characters a descriptor's metadata value keeps
 	leanValue = 200
+	// Characters a benchmark run's raw profiler JSON keeps in lean mode
+	leanProfile = 512
 	// Instances that have ended a list names before it counts the rest
 	leanEnded = 5
 	// Lines from the end of a log a tool answers with when a call names no count
@@ -83,6 +85,15 @@ func (n *nebu) trim(m protoreflect.Message) {
 		delete(v.GetFacts(), "flags")
 	case *v1.HostProfile:
 		v.Probes = nil
+	case *v1.BenchmarkRun:
+		if v.GetRawProfileJson() != "" {
+			v.RawProfileJson = clip(v.GetRawProfileJson(), leanProfile)
+		}
+		for _, ms := range v.GetMeasurements() {
+			if !strings.HasSuffix(ms.GetKey(), ".failed") {
+				ms.Line = ""
+			}
+		}
 	}
 	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
 		switch {

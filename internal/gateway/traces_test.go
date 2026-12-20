@@ -4,13 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nickheyer/nebu/internal/db"
+	"github.com/nickheyer/nebu/internal/pools"
+	"github.com/nickheyer/nebu/pkg/datalayer"
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -173,4 +180,108 @@ func TestTraceFilterTakesSeveralValues(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTraceRecordsLlamaCppTimings(t *testing.T) {
+	t.Run("non-streaming", func(t *testing.T) {
+		h := newHarness(t)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"chatcmpl-1","object":"chat.completion","model":"llama","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":48,"total_tokens":148},"timings":{"cache_n":64,"prompt_n":36,"prompt_ms":125.5,"prompt_per_second":286.85,"predicted_n":48,"predicted_ms":2413.4,"predicted_per_second":19.89,"draft_n":10,"draft_n_accepted":7}}`)
+		}))
+		t.Cleanup(upstream.Close)
+		h.publish("llama-ns", "llama", "llamacpp", datalayer.AppProtocolHTTP, true, pools.RouteSpec{ServedName: "llama"}, upstream.URL)
+
+		r := h.do(http.MethodPost, "/v1/chat/completions", `{"model":"llama-ns","messages":[{"role":"user","content":"hi"}]}`)
+		if r.status != http.StatusOK {
+			t.Fatalf("status %d: %s", r.status, r.body)
+		}
+		tr := h.finishedTrace("llama-ns")
+		if tr.GetPromptEvalMs() != 125.5 || tr.GetPredictMs() != 2413.4 || tr.GetPromptTokensPerSecond() != 286.85 || tr.GetPredictTokensPerSecond() != 19.89 || tr.GetPromptEvalTokens() != 36 || tr.GetPredictTokens() != 48 {
+			t.Fatalf("non-streaming trace timings: eval_ms=%v predict_ms=%v eval_tps=%v predict_tps=%v eval_tok=%d predict_tok=%d",
+				tr.GetPromptEvalMs(), tr.GetPredictMs(), tr.GetPromptTokensPerSecond(), tr.GetPredictTokensPerSecond(), tr.GetPromptEvalTokens(), tr.GetPredictTokens())
+		}
+		if tr.GetCachedTokens() != 64 || tr.GetDraftOffered() != 10 || tr.GetDraftAccepted() != 7 {
+			t.Fatalf("cache/draft counters: cached=%d offered=%d accepted=%d", tr.GetCachedTokens(), tr.GetDraftOffered(), tr.GetDraftAccepted())
+		}
+		// Trace summaries in List preserve runtime timings alongside the full trace.
+		listed, _, err := h.g.Traces().List(context.Background(), Viewer{All: true}, TraceFilter{Route: "llama-ns"}, 0, 1)
+		if err != nil || len(listed) != 1 || listed[0].GetPromptEvalMs() != 125.5 || listed[0].GetPredictTokensPerSecond() != 19.89 || listed[0].GetPredictTokens() != 48 {
+			t.Fatalf("listed summary timings: %v %v", listed, err)
+		}
+	})
+
+	t.Run("streaming", func(t *testing.T) {
+		h := newHarness(t)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "data: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"model\":\"llama\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":null}]}\n\n")
+			io.WriteString(w, "data: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"model\":\"llama\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+			io.WriteString(w, "data: {\"id\":\"chatcmpl-s\",\"object\":\"chat.completion.chunk\",\"model\":\"llama\",\"choices\":[],\"usage\":{\"prompt_tokens\":88,\"completion_tokens\":32,\"total_tokens\":120},\"timings\":{\"cache_n\":40,\"prompt_n\":48,\"prompt_ms\":200.0,\"prompt_per_second\":240.0,\"predicted_n\":32,\"predicted_ms\":1600.0,\"predicted_per_second\":20.0,\"draft_n\":6,\"draft_n_accepted\":4}}\n\n")
+			io.WriteString(w, "data: [DONE]\n\n")
+		}))
+		t.Cleanup(upstream.Close)
+		h.publish("llama-stream", "llama", "llamacpp", datalayer.AppProtocolHTTP, true, pools.RouteSpec{ServedName: "llama"}, upstream.URL)
+
+		r := h.do(http.MethodPost, "/v1/chat/completions", `{"model":"llama-stream","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}`)
+		if r.status != http.StatusOK || !strings.Contains(string(r.body), "hello") {
+			t.Fatalf("status %d: %s", r.status, r.body)
+		}
+		tr := h.finishedTrace("llama-stream")
+		if tr.GetPromptEvalMs() != 200.0 || tr.GetPredictMs() != 1600.0 || tr.GetPromptTokensPerSecond() != 240.0 || tr.GetPredictTokensPerSecond() != 20.0 || tr.GetPromptEvalTokens() != 48 || tr.GetPredictTokens() != 32 {
+			t.Fatalf("streaming trace timings: eval_ms=%v predict_ms=%v eval_tps=%v predict_tps=%v eval_tok=%d predict_tok=%d",
+				tr.GetPromptEvalMs(), tr.GetPredictMs(), tr.GetPromptTokensPerSecond(), tr.GetPredictTokensPerSecond(), tr.GetPromptEvalTokens(), tr.GetPredictTokens())
+		}
+	})
+
+	t.Run("translated streaming single round", func(t *testing.T) {
+		h := newHarness(t)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			io.WriteString(w, "data: {\"id\":\"chatcmpl-rs\",\"object\":\"chat.completion.chunk\",\"model\":\"llama\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"yo\"},\"finish_reason\":null}]}\n\n")
+			io.WriteString(w, "data: {\"id\":\"chatcmpl-rs\",\"object\":\"chat.completion.chunk\",\"model\":\"llama\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
+			io.WriteString(w, "data: {\"id\":\"chatcmpl-rs\",\"object\":\"chat.completion.chunk\",\"model\":\"llama\",\"choices\":[],\"usage\":{\"prompt_tokens\":60,\"completion_tokens\":15,\"total_tokens\":75},\"timings\":{\"cache_n\":20,\"prompt_n\":40,\"prompt_ms\":100.0,\"prompt_per_second\":400.0,\"predicted_n\":15,\"predicted_ms\":500.0,\"predicted_per_second\":30.0}}\n\n")
+			io.WriteString(w, "data: [DONE]\n\n")
+		}))
+		t.Cleanup(upstream.Close)
+		h.publish("llama-resp-stream", "llama", "llamacpp", datalayer.AppProtocolHTTP, true, pools.RouteSpec{ServedName: "llama"}, upstream.URL)
+
+		r := h.do(http.MethodPost, "/v1/responses", `{"model":"llama-resp-stream","stream":true,"input":"hi"}`)
+		if r.status != http.StatusOK || !strings.Contains(string(r.body), "yo") {
+			t.Fatalf("status %d: %s", r.status, r.body)
+		}
+		tr := h.finishedTrace("llama-resp-stream")
+		if tr.GetPromptEvalMs() != 100.0 || tr.GetPredictMs() != 500.0 || tr.GetPromptTokensPerSecond() != 400.0 || tr.GetPredictTokensPerSecond() != 30.0 || tr.GetPromptEvalTokens() != 40 || tr.GetPredictTokens() != 15 {
+			t.Fatalf("translated streaming trace timings: eval_ms=%v predict_ms=%v eval_tps=%v predict_tps=%v eval_tok=%d predict_tok=%d",
+				tr.GetPromptEvalMs(), tr.GetPredictMs(), tr.GetPromptTokensPerSecond(), tr.GetPredictTokensPerSecond(), tr.GetPromptEvalTokens(), tr.GetPredictTokens())
+		}
+	})
+
+	t.Run("multi-round tool calls", func(t *testing.T) {
+		h := newHarness(t)
+		var calls atomic.Int32
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if calls.Add(1) == 1 {
+				io.WriteString(w, `{"id":"r1","object":"chat.completion","model":"tools","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"fake__echo","arguments":"{\"text\":\"hi\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120},"timings":{"cache_n":0,"prompt_n":100,"prompt_ms":500.0,"prompt_per_second":200.0,"predicted_n":20,"predicted_ms":1000.0,"predicted_per_second":20.0}}`)
+				return
+			}
+			io.WriteString(w, `{"id":"r2","object":"chat.completion","model":"tools","choices":[{"index":0,"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":150,"completion_tokens":30,"total_tokens":180},"timings":{"cache_n":100,"prompt_n":50,"prompt_ms":250.0,"prompt_per_second":200.0,"predicted_n":30,"predicted_ms":1000.0,"predicted_per_second":30.0}}`)
+		}))
+		t.Cleanup(upstream.Close)
+		mcpSrv := fakeMCP(t)
+		h.g.tools.Apply(context.Background(), []*v1.ToolServer{{Name: "fake", Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_HTTP, Url: mcpSrv.URL}})
+		t.Cleanup(h.g.tools.Close)
+		h.publish("tools-timings", "tools", "llamacpp", datalayer.AppProtocolHTTP, true, pools.RouteSpec{ServedName: "tools"}, upstream.URL)
+
+		r := h.do(http.MethodPost, "/v1/responses", `{"model":"tools-timings","input":"say hi"}`, ToolsHeader, "fake")
+		if r.status != http.StatusOK || !strings.Contains(string(r.body), "done") {
+			t.Fatalf("status %d: %s", r.status, r.body)
+		}
+		tr := h.finishedTrace("tools-timings")
+		if tr.GetPromptEvalTokens() != 150 || tr.GetPredictTokens() != 50 || tr.GetPromptEvalMs() != 750.0 || tr.GetPredictMs() != 2000.0 || tr.GetPromptTokensPerSecond() != 200.0 || tr.GetPredictTokensPerSecond() != 25.0 {
+			t.Fatalf("multi-round trace timings: eval_ms=%v predict_ms=%v eval_tps=%v predict_tps=%v eval_tok=%d predict_tok=%d",
+				tr.GetPromptEvalMs(), tr.GetPredictMs(), tr.GetPromptTokensPerSecond(), tr.GetPredictTokensPerSecond(), tr.GetPromptEvalTokens(), tr.GetPredictTokens())
+		}
+	})
 }

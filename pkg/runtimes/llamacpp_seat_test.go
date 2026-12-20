@@ -467,11 +467,15 @@ func TestLlamaCppShapesAndProbes(t *testing.T) {
 	if got := shapes(map[string]string{factRPCFlag: "--rpc", factDraftDevice: "--spec-draft-device", factDraftModel: "--spec-draft-model"}); got != "solo,replicas,chain,draft" {
 		t.Fatalf("no rpc server, still a head: %s", got)
 	}
-	var files, help Probe
+	var files, bench, help, features Probe
 	for _, p := range rt.Probes() {
 		switch {
 		case p.Key == factRPC:
 			files = p
+		case p.Key == FactBench:
+			bench = p
+		case p.Key == FactFeatures:
+			features = p
 		case p.Facts != nil:
 			help = p
 		}
@@ -482,24 +486,271 @@ func TestLlamaCppShapesAndProbes(t *testing.T) {
 	if c := files.Files(Install{Path: "/opt/llama/bin/llama-server"}); len(c) != 3 || c[0] != "/opt/llama/bin/rpc-server" || c[1] != "/opt/llama/bin/ggml-rpc-server" {
 		t.Fatalf("candidates %v", c)
 	}
-	// One reading of the help records every renamed flag's spelling
-	if help.Facts == nil || len(help.Keys) != len(llamaFlags) || help.Args[0] != "--help" {
-		t.Fatalf("the help probe reads every flag at once: %+v", help)
+	if bench.Files == nil || bench.Parse != nil {
+		t.Fatal("llama-bench is a file probe")
 	}
-	facts := help.Facts("  -lm, --load-mode MODE   model loading mode\n- dio: use DirectIO if available\n--spec-draft-device DEV\n--draft-max N (removed)\n--spec-draft-n-max N\n--spec-ngram-mod-n-max N\n--rpc SERVERS\n--spec-draft-ngl N")
-	for key, want := range map[string]string{factLoadMode: "--load-mode", factDraftDevice: "--spec-draft-device", factDraftMax: "--spec-draft-n-max", factRPCFlag: "--rpc", factDraftLayers: "--spec-draft-ngl", factSlotSave: "", factNoMmap: ""} {
+	if features.Parse == nil || len(features.Args) != 1 || features.Args[0] != "--version" {
+		t.Fatalf("features probe %+v", features)
+	}
+	// Probes()[0] still owns "version", untouched by the feature probe
+	if rt.Probes()[0].Key != "version" {
+		t.Fatalf("first probe key %q, want version", rt.Probes()[0].Key)
+	}
+	// One reading of the help records every renamed flag's spelling and --spec-type choices
+	if help.Facts == nil || len(help.Keys) != len(llamaFlags)+1 || !slices.Contains(help.Keys, FactSpecTypes) || !slices.Contains(help.Keys, factMoeCache) || help.Args[0] != "--help" {
+		t.Fatalf("the help probe reads every flag and spec_types at once: %+v", help)
+	}
+	facts := help.Facts("  -lm, --load-mode MODE   model loading mode\n- dio: use DirectIO if available\n--moe-cache-mib N\n--spec-draft-device DEV\n--draft-max N (removed)\n--spec-draft-n-max N\n--spec-ngram-mod-n-max N\n--rpc SERVERS\n--spec-draft-ngl N\n--spec-type TYPE  speculative decoding (values: none, draft-simple, draft-mtp)")
+	for key, want := range map[string]string{
+		factLoadMode:    "--load-mode",
+		factMoeCache:    "--moe-cache-mib",
+		factDraftDevice: "--spec-draft-device",
+		factDraftMax:    "--spec-draft-n-max",
+		factRPCFlag:     "--rpc",
+		factDraftLayers: "--spec-draft-ngl",
+		factSlotSave:    "",
+		factNoMmap:      "",
+		FactSpecTypes:   "none,draft-simple,draft-mtp",
+	} {
 		if facts[key] != want {
 			t.Errorf("%s read as %q, want %q", key, facts[key], want)
 		}
 	}
 	legacy := help.Facts("  -dio, --direct-io   use direct I/O if available\n--draft-max N\n--no-mmap\n--mlock\n--model-draft FNAME")
-	for key, want := range map[string]string{factLoadMode: "--direct-io", factDraftMax: "--draft-max", factNoMmap: "--no-mmap", factMlock: "--mlock", factDraftModel: "--model-draft", factDraftMin: ""} {
+	for key, want := range map[string]string{factLoadMode: "--direct-io", factDraftMax: "--draft-max", factNoMmap: "--no-mmap", factMlock: "--mlock", factDraftModel: "--model-draft", factDraftMin: "", factMoeCache: "", FactSpecTypes: ""} {
 		if legacy[key] != want {
 			t.Errorf("legacy %s read as %q, want %q", key, legacy[key], want)
 		}
 	}
 	// A flag is only listed as a word of its own, not as the start of a longer one
-	if f := help.Facts("--spec-draft-n-max-extra N"); f[factDraftMax] != "" {
+	if f := help.Facts("--spec-draft-n-max-extra N\n--moe-cache-mib-max N"); f[factDraftMax] != "" || f[factMoeCache] != "" {
 		t.Fatalf("a longer flag is not the flag: %v", f)
+	}
+}
+
+func TestLlamaCppBenchToolAndCandidates(t *testing.T) {
+	wantName := "llama-bench"
+	if runtime.GOOS == "windows" {
+		wantName += ".exe"
+	}
+	got := benchCandidates(Install{Path: "/b/abc/out/llama-server", Dir: "/b/abc/out"})
+	if len(got) != 2 || got[0] != filepath.FromSlash("/b/abc/out/"+wantName) || got[1] != filepath.FromSlash("/b/abc/src/build/bin/"+wantName) {
+		t.Fatalf("bench candidates %v", got)
+	}
+	rt := LlamaCpp{}
+	if tool := rt.BenchTool(recorded(map[string]string{FactBench: " /x/llama-bench "})); tool != "/x/llama-bench" {
+		t.Fatalf("bench tool %q", tool)
+	}
+	if tool := rt.BenchTool(nil); tool != "" {
+		t.Fatalf("nil install bench tool %q", tool)
+	}
+	if tool := rt.BenchTool(recorded(nil)); tool != "" {
+		t.Fatalf("missing fact bench tool %q", tool)
+	}
+}
+
+func TestLlamaCppSpecTypeParsing(t *testing.T) {
+	cases := []struct {
+		name string
+		help string
+		want []string
+	}{
+		{
+			name: "available list with env line",
+			help: "  --spec-type TYPE                      speculative decoding type (default: none)\n" +
+				"                                        available: none, ngram-simple, ngram-map-k, ngram-map-k4v, ngram-mod, ngram-cache\n" +
+				"                                        (env: LLAMA_ARG_SPEC_TYPE)\n" +
+				"  --spec-draft-model FNAME              draft model\n",
+			want: []string{"none", "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache"},
+		},
+		{
+			name: "multi-line wrapped values list",
+			help: "--spec-type TYPE                        speculative decoding type (default: none)\n" +
+				"                                        values: none, draft-simple, draft-eagle3, draft-mtp,\n" +
+				"                                        draft-dflash, draft-dspark, ngram-simple, ngram-map-k,\n" +
+				"                                        ngram-map-k4v, ngram-mod, ngram-cache\n" +
+				"                                        (env: LLAMA_ARG_SPEC_TYPE)\n" +
+				"--spec-draft-n-max N                    max tokens\n",
+			want: []string{"none", "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dspark", "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache"},
+		},
+		{
+			name: "bracketed pipe list",
+			help: "--spec-type [none|draft-simple|draft-eagle3|draft-mtp|ngram-mod]\n" +
+				"                                        speculative decoding type (default: none)\n",
+			want: []string{"none", "draft-simple", "draft-eagle3", "draft-mtp", "ngram-mod"},
+		},
+		{
+			name: "braced comma list",
+			help: "--spec-type {none,draft-simple,draft-mtp}   speculative decoding type\n",
+			want: []string{"none", "draft-simple", "draft-mtp"},
+		},
+		{
+			name: "parenthesized choices",
+			help: "--spec-type TYPE   type of speculative decoding (choices: none, draft-simple, draft-mtp) (default: none)\n",
+			want: []string{"none", "draft-simple", "draft-mtp"},
+		},
+		{
+			name: "parenthesized default and values",
+			help: "--spec-type TYPE   type of speculative decoding (default: none, values: none, draft-simple, ngram-mod)\n",
+			want: []string{"none", "draft-simple", "ngram-mod"},
+		},
+		{
+			name: "one of with trailing default inside parens",
+			help: "--spec-type TYPE   type of speculative decoding (one of: none, draft-simple, ngram-mod, default: none)\n",
+			want: []string{"none", "draft-simple", "ngram-mod"},
+		},
+		{
+			name: "bullet list",
+			help: "--spec-type TYPE                        speculative decoding type (default: none)\n" +
+				"- none: disable speculative decoding\n" +
+				"- draft-simple: simple draft model\n" +
+				"- draft-eagle3: EAGLE-3 drafting\n" +
+				"- draft-mtp: multi-token prediction\n" +
+				"--spec-draft-model FNAME                draft model\n",
+			want: []string{"none", "draft-simple", "draft-eagle3", "draft-mtp"},
+		},
+		{
+			name: "short flag header",
+			help: "  -st, --spec-type TYPE   speculative decoding (one of: none, draft-simple, or draft-mtp)\n",
+			want: []string{"none", "draft-simple", "draft-mtp"},
+		},
+		{
+			name: "colon followed by wrapped bare list",
+			help: "--spec-type TYPE                        speculative decoding type:\n" +
+				"                                        none, ngram-simple, ngram-map-k,\n" +
+				"                                        ngram-mod, ngram-cache (default: none)\n",
+			want: []string{"none", "ngram-simple", "ngram-map-k", "ngram-mod", "ngram-cache"},
+		},
+		{
+			name: "quoted fallback with apostrophe in prose",
+			help: "--spec-type TYPE   don't pick an unknown value; choose 'none', 'draft-simple', 'draft-mtp' (default: 'none')\n",
+			want: []string{"none", "draft-simple", "draft-mtp"},
+		},
+		{
+			name: "unknown future types preserved",
+			help: "--spec-type TYPE   values: none, draft-simple, draft-future, medusa\n",
+			want: []string{"none", "draft-simple", "draft-future", "medusa"},
+		},
+		{
+			name: "no choices listed",
+			help: "--spec-type TYPE   speculative decoding type (default: none)\n--spec-draft-model FNAME\n",
+			want: nil,
+		},
+		{
+			name: "mentioned only in another flag description",
+			help: "--spec-draft-model FNAME   used with --spec-type draft-simple or draft-mtp\n--draft-max N\n",
+			want: nil,
+		},
+		{
+			name: "longer flag prefix ignored",
+			help: "--spec-type-extra TYPE   values: foo, bar\n",
+			want: nil,
+		},
+		{
+			name: "absent flag",
+			help: "--model FNAME\n--ctx-size N\n",
+			want: nil,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := parseSpecTypes(c.help)
+			if !slices.Equal(got, c.want) {
+				t.Fatalf("parseSpecTypes = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestLlamaCppChoices(t *testing.T) {
+	var ic InstallChoices = LlamaCpp{}
+	if got := ic.Choices(nil); got != nil {
+		t.Fatalf("nil install choices = %v", got)
+	}
+	if got := ic.Choices(recorded(nil)); got != nil {
+		t.Fatalf("empty facts choices = %v", got)
+	}
+	if got := ic.Choices(recorded(map[string]string{FactSpecTypes: " , "})); got != nil {
+		t.Fatalf("blank spec_types choices = %v", got)
+	}
+	got := ic.Choices(recorded(map[string]string{FactSpecTypes: "none, draft-simple, draft-mtp"}))
+	if want := []string{"none", "draft-simple", "draft-mtp"}; !slices.Equal(got["spec_type"], want) || len(got) != 1 {
+		t.Fatalf("choices = %v, want spec_type=%v", got, want)
+	}
+}
+
+func TestLlamaCppFeatureParsing(t *testing.T) {
+	cases := []struct {
+		name string
+		out  string
+		want string
+		ok   bool
+	}{
+		{
+			name: "plain version emits no features",
+			out:  "version: 6100 (abc123)\nbuilt with cc (GCC) 13.3.0 for x86_64-linux-gnu\n",
+			want: "",
+			ok:   false,
+		},
+		{
+			name: "x86 system_info and cuda init",
+			out: "ggml_cuda_init: found 1 CUDA devices:\n" +
+				"  Device 0: NVIDIA GeForce RTX 4090, compute capability 8.9, VMM: yes\n" +
+				"version: 6100 (abc123)\n" +
+				"built with GNU 13.3.0 for Linux x86_64\n" +
+				"system_info: n_threads = 16 (n_threads_batch = 16) / 32 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX_VNNI = 0 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | AVX512 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | CUDA : ARCHS = 890 | USE_GRAPHS = 1 |\n",
+			want: "AVX,AVX2,AVX512,BMI2,CUDA,F16C,FMA,LLAMAFILE,OPENMP,REPACK,SSE3,SSSE3",
+			ok:   true,
+		},
+		{
+			name: "apple metal system_info",
+			out: "ggml_metal_device_init: GPU name: Apple M4 Max\n" +
+				"version: 6200 (def456)\n" +
+				"system_info: n_threads = 12 / 16 | CPU : NEON = 1 | ARM_FMA = 1 | FP16_VA = 1 | DOTPROD = 1 | ACCELERATE = 1 | REPACK = 1 | Metal : EMBED_LIBRARY = 1 |\n",
+			want: "ACCELERATE,ARM_FMA,DOTPROD,FP16_VA,METAL,NEON,REPACK",
+			ok:   true,
+		},
+		{
+			name: "dynamic backend loader vulkan and hip",
+			out: "load_backend: loaded RPC backend from /opt/llama/libggml-rpc.so\n" +
+				"load_backend: loaded Vulkan backend from /opt/llama/libggml-vulkan.so\n" +
+				"load_backend: loaded HIP backend from /opt/llama/libggml-hip.so\n" +
+				"load_backend: loaded CPU backend from /opt/llama/libggml-cpu.so\n" +
+				"version: 6200 (def456)\n",
+			want: "ROCM,VULKAN",
+			ok:   true,
+		},
+		{
+			name: "hipified ggml_cuda_init reports ROCM not CUDA",
+			out:  "ggml_cuda_init: found 1 ROCm devices:\n  Device 0: AMD Radeon RX 7900 XTX\nversion: 6200\n",
+			want: "ROCM",
+			ok:   true,
+		},
+		{
+			name: "device listing lines",
+			out:  "Available devices:\n  CUDA0: RTX 4090 (24000 MiB)\n  Vulkan0: RADV (16000 MiB)\n  MTL0: Apple M4\n",
+			want: "CUDA,METAL,VULKAN",
+			ok:   true,
+		},
+		{
+			name: "explicit features line",
+			out:  "version: 6200\nfeatures: AVX2, AVX512, FMA, F16C, BMI2, OPENMP, REPACK, CUDA, LLAMAFILE\n",
+			want: "AVX2,AVX512,BMI2,CUDA,F16C,FMA,LLAMAFILE,OPENMP,REPACK",
+			ok:   true,
+		},
+		{
+			name: "falsy flags excluded",
+			out:  "AVX512 = 0 | CUDA: 0\n  CUDA: off\n",
+			want: "",
+			ok:   false,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := parseFeatures(c.out)
+			if ok != c.ok || got != c.want {
+				t.Fatalf("parseFeatures = (%q, %v), want (%q, %v)", got, ok, c.want, c.ok)
+			}
+		})
 	}
 }

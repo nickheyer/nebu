@@ -275,34 +275,7 @@ func renderInstance(w io.Writer, in *v1.Instance, profile *v1.HostProfile) {
 		table(w, []string{"KEY", "BYTES", "LINE"}, rows)
 	}
 	if aff := in.GetAffinity(); aff != nil {
-		section(w, "affinity")
-		affRows := [][]string{
-			{"requested", affinity.Summary(aff.GetRequested())},
-			{"achieved", yes(aff.GetAchieved())},
-			{"target nodes", affinity.FormatList(aff.GetTargetNodes())},
-			{"target cpus", affinity.FormatList(aff.GetTargetCpus())},
-			{"cpu applied", yes(aff.GetCpuAffinityApplied())},
-			{"memory applied", yes(aff.GetMemoryPolicyApplied())},
-			{"observed cpus", aff.GetObservedCpus()},
-			{"observed policy", aff.GetObservedMemoryPolicy()},
-		}
-		if len(aff.GetMemoryNodes()) > 0 {
-			affRows = append(affRows, []string{"local memory", fmt.Sprintf("%.1f%% (anon %.1f%%)", aff.GetLocalMemoryRatio()*100, aff.GetLocalAnonRatio()*100)})
-		}
-		if aff.GetDetail() != "" {
-			affRows = append(affRows, []string{"detail", aff.GetDetail()})
-		}
-		table(w, nil, affRows)
-		if len(aff.GetMemoryNodes()) > 0 {
-			var memRows [][]string
-			for _, nm := range aff.GetMemoryNodes() {
-				memRows = append(memRows, []string{strconv.FormatUint(uint64(nm.GetNode()), 10), estimate.Human(nm.GetBytes()), estimate.Human(nm.GetAnonBytes()), estimate.Human(nm.GetFileBytes())})
-			}
-			table(w, []string{"NUMA NODE", "TOTAL", "ANON", "FILE"}, memRows)
-		}
-		for _, warn := range aff.GetWarnings() {
-			fmt.Fprintf(w, "warning: %s\n", warn)
-		}
+		renderAffinityReport(w, aff)
 	}
 	if len(in.GetTriage()) > 0 {
 		section(w, "triage")
@@ -313,6 +286,43 @@ func renderInstance(w io.Writer, in *v1.Instance, profile *v1.HostProfile) {
 	}
 	section(w, "command")
 	fmt.Fprintln(w, strings.Join(in.GetCommand(), " "))
+}
+
+// renderAffinityReport prints process CPU, CCD, and NUMA placement details and warnings.
+func renderAffinityReport(w io.Writer, aff *v1.AffinityReport) {
+	section(w, "affinity")
+	affRows := [][]string{
+		{"requested", affinity.Summary(aff.GetRequested())},
+		{"achieved", yes(aff.GetAchieved())},
+		{"target nodes", orDash(affinity.FormatList(aff.GetTargetNodes()))},
+	}
+	if len(aff.GetTargetCacheDomains()) > 0 {
+		affRows = append(affRows, []string{"target cache domains", affinity.FormatList(aff.GetTargetCacheDomains())})
+	}
+	affRows = append(affRows,
+		[]string{"target cpus", orDash(affinity.FormatList(aff.GetTargetCpus()))},
+		[]string{"cpu applied", yes(aff.GetCpuAffinityApplied())},
+		[]string{"memory applied", yes(aff.GetMemoryPolicyApplied())},
+		[]string{"observed cpus", orDash(aff.GetObservedCpus())},
+		[]string{"observed policy", orDash(aff.GetObservedMemoryPolicy())},
+	)
+	if len(aff.GetMemoryNodes()) > 0 {
+		affRows = append(affRows, []string{"local memory", fmt.Sprintf("%.1f%% (anon %.1f%%)", aff.GetLocalMemoryRatio()*100, aff.GetLocalAnonRatio()*100)})
+	}
+	if aff.GetDetail() != "" {
+		affRows = append(affRows, []string{"detail", aff.GetDetail()})
+	}
+	table(w, nil, affRows)
+	if len(aff.GetMemoryNodes()) > 0 {
+		var memRows [][]string
+		for _, nm := range aff.GetMemoryNodes() {
+			memRows = append(memRows, []string{strconv.FormatUint(uint64(nm.GetNode()), 10), estimate.Human(nm.GetBytes()), estimate.Human(nm.GetAnonBytes()), estimate.Human(nm.GetFileBytes())})
+		}
+		table(w, []string{"NUMA NODE", "TOTAL", "ANON", "FILE"}, memRows)
+	}
+	for _, warn := range aff.GetWarnings() {
+		fmt.Fprintf(w, "warning: %s\n", warn)
+	}
 }
 
 // One line of what a launch serves: context, quantization, accelerator, modalities and throughput class
@@ -597,6 +607,7 @@ func slotFlags(fs *flag.FlagSet) (*v1.UpdateSlotRequest, func() error) {
 	memPolicy := fs.String("memory-policy", "", "process NUMA memory policy: none, bind, preferred, or interleave")
 	physCores := fs.Bool("physical-cores-only", false, "restrict CPU affinity to one logical CPU per physical core")
 	numaNode := fs.String("numa-node", "", "target NUMA node(s): auto (from GPU PCIe locality), or node ID/list such as 0 or 0,1")
+	cacheDomains := fs.String("cache-domains", "", "target L3/CCD cache domain(s) within NUMA node(s), such as 0 or 0-3")
 	affStrict := fs.Bool("affinity-strict", false, "fail launch if requested CPU affinity or NUMA memory policy cannot be applied")
 	fs.StringVar(&req.RuntimeId, "runtime", "", "runtime the slot launches models with")
 	fs.StringVar(&req.InstallId, "install", "", "install of the runtime the slot launches, from nebu runtimes installs, the runtime's newest when empty")
@@ -616,7 +627,7 @@ func slotFlags(fs *flag.FlagSet) (*v1.UpdateSlotRequest, func() error) {
 		if req.Placement, err = parsePlacement(*placement); err != nil {
 			return err
 		}
-		aff := &v1.Affinity{PhysicalCoresOnly: *physCores, NumaNode: *numaNode, Strict: *affStrict}
+		aff := &v1.Affinity{PhysicalCoresOnly: *physCores, NumaNode: *numaNode, CacheDomains: *cacheDomains, Strict: *affStrict}
 		if aff.CpuPolicy, err = affinity.ParseCPUPolicy(*cpuPolicy); err != nil {
 			return err
 		}
@@ -653,7 +664,7 @@ func slotFlags(fs *flag.FlagSet) (*v1.UpdateSlotRequest, func() error) {
 func runSlotsCreate(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("slots create")
 	settings, read := slotFlags(fs)
-	positional, err := e.parse(fs, args, 1, 1, "slots create <name> [--alias NAME[=SLOT]] [--position N] [--placement device|host] [--cpu-policy none|gpu-local|all] [--memory-policy none|bind|preferred|interleave] [--physical-cores-only] [--numa-node auto|0] [--affinity-strict] [--device ID] [--memory 8GiB] [--pool-memory POOL=8GiB] [--runtime R] [--install ID] [--param k=v] [--args \"--flag {{.Name}}\"] [--max-in-flight N] [--rps R] [--burst N] [--timeout D] [--upstream-timeout D] [--tool-server REF] [--mutating-tools]")
+	positional, err := e.parse(fs, args, 1, 1, "slots create <name> [--alias NAME[=SLOT]] [--position N] [--placement device|host] [--cpu-policy none|gpu-local|all] [--memory-policy none|bind|preferred|interleave] [--physical-cores-only] [--numa-node auto|0] [--cache-domains 0-3] [--affinity-strict] [--device ID] [--memory 8GiB] [--pool-memory POOL=8GiB] [--runtime R] [--install ID] [--param k=v] [--args \"--flag {{.Name}}\"] [--max-in-flight N] [--rps R] [--burst N] [--timeout D] [--upstream-timeout D] [--tool-server REF] [--mutating-tools]")
 	if err != nil {
 		return err
 	}
@@ -730,6 +741,8 @@ func runSlotsUpdate(ctx context.Context, e *env, args []string) error {
 			req.Affinity.PhysicalCoresOnly = settings.GetAffinity().GetPhysicalCoresOnly()
 		case "numa-node":
 			req.Affinity.NumaNode = settings.GetAffinity().GetNumaNode()
+		case "cache-domains":
+			req.Affinity.CacheDomains = settings.GetAffinity().GetCacheDomains()
 		case "affinity-strict":
 			req.Affinity.Strict = settings.GetAffinity().GetStrict()
 		case "runtime":
@@ -1065,9 +1078,9 @@ func runGatewayTraces(ctx context.Context, e *env, args []string) error {
 	return e.print(resp.Msg, func(w io.Writer) {
 		var rows [][]string
 		for _, t := range resp.Msg.GetTraces() {
-			rows = append(rows, []string{t.GetId(), when(t.GetStartedAt(), time.RFC3339), t.GetRoute(), orDash(t.GetPoolId()), orDash(t.GetEndpoint()), text.Enum(t.GetKind()), traceFormat(t), strconv.Itoa(int(t.GetStatus())), millisText(t.GetQueueWaitMs()), traceQueued(t), traceMillis(t.GetStartedAt(), t.GetFirstTokenAt()), traceMillis(t.GetStartedAt(), t.GetFinishedAt()), strconv.Itoa(int(t.GetPromptTokens())), strconv.Itoa(int(t.GetCompletionTokens())), t.GetStop(), t.GetError()})
+			rows = append(rows, []string{t.GetId(), when(t.GetStartedAt(), time.RFC3339), t.GetRoute(), orDash(t.GetPoolId()), orDash(t.GetEndpoint()), text.Enum(t.GetKind()), traceFormat(t), strconv.Itoa(int(t.GetStatus())), millisText(t.GetQueueWaitMs()), traceQueued(t), traceMillis(t.GetStartedAt(), t.GetFirstTokenAt()), traceMillis(t.GetStartedAt(), t.GetFinishedAt()), strconv.Itoa(int(t.GetPromptTokens())), strconv.Itoa(int(t.GetCompletionTokens())), traceTPS(t.GetPromptTokensPerSecond()), traceTPS(t.GetPredictTokensPerSecond()), traceDraft(t), t.GetStop(), t.GetError()})
 		}
-		table(w, []string{"ID", "STARTED", "ROUTE", "POOL", "ENDPOINT", "KIND", "FORMAT", "STATUS", "WAIT", "QUEUED", "FIRST TOKEN", "TOTAL", "IN", "OUT", "STOP", "ERROR"}, rows)
+		table(w, []string{"ID", "STARTED", "ROUTE", "POOL", "ENDPOINT", "KIND", "FORMAT", "STATUS", "WAIT", "QUEUED", "FIRST TOKEN", "TOTAL", "IN", "OUT", "PROMPT T/S", "DECODE T/S", "DRAFT", "STOP", "ERROR"}, rows)
 	})
 }
 
@@ -1152,8 +1165,15 @@ func runGatewayTrace(ctx context.Context, e *env, args []string) error {
 		if len(t.GetSeats()) > 0 {
 			rows = append(rows, []string{"seats", strings.Join(t.GetSeats(), ", ")})
 		}
+		if t.GetPromptEvalMs() > 0 || t.GetPromptTokensPerSecond() > 0 || t.GetPromptEvalTokens() > 0 {
+			rows = append(rows, []string{"prompt eval", traceTimingDetail(t.GetPromptEvalMs(), t.GetPromptTokensPerSecond(), t.GetPromptEvalTokens())})
+		}
+		if t.GetPredictMs() > 0 || t.GetPredictTokensPerSecond() > 0 || t.GetPredictTokens() > 0 {
+			rows = append(rows, []string{"predict", traceTimingDetail(t.GetPredictMs(), t.GetPredictTokensPerSecond(), t.GetPredictTokens())})
+		}
 		if t.GetDraftOffered() > 0 {
-			rows = append(rows, []string{"draft", fmt.Sprintf("%d of %d accepted", t.GetDraftAccepted(), t.GetDraftOffered())})
+			pct := 100 * float64(t.GetDraftAccepted()) / float64(t.GetDraftOffered())
+			rows = append(rows, []string{"draft", fmt.Sprintf("%d of %d accepted (%.1f%%)", t.GetDraftAccepted(), t.GetDraftOffered(), pct)})
 		}
 		if t.GetError() != "" {
 			rows = append(rows, []string{"error", t.GetError()})
@@ -1231,6 +1251,38 @@ func traceTokens(t *v1.Trace) string {
 		out += fmt.Sprintf(", %d cached", t.GetCachedTokens())
 	}
 	return out
+}
+
+func traceTPS(v float64) string {
+	if v <= 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.1f", v)
+}
+
+func traceDraft(t *v1.Trace) string {
+	if t.GetDraftOffered() == 0 {
+		return "-"
+	}
+	pct := 100 * float64(t.GetDraftAccepted()) / float64(t.GetDraftOffered())
+	return fmt.Sprintf("%d/%d (%.0f%%)", t.GetDraftAccepted(), t.GetDraftOffered(), pct)
+}
+
+func traceTimingDetail(ms, tps float64, tokens uint32) string {
+	var parts []string
+	if ms > 0 {
+		parts = append(parts, fmt.Sprintf("%.1fms", ms))
+	}
+	if tps > 0 {
+		parts = append(parts, fmt.Sprintf("%.1f tok/s", tps))
+	}
+	if tokens > 0 {
+		parts = append(parts, fmt.Sprintf("%d tok", tokens))
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
 }
 
 // Each endpoint a request left with why and whether its request had been written, comma separated

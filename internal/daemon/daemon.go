@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nickheyer/nebu/internal/auth"
+	"github.com/nickheyer/nebu/internal/bench"
 	"github.com/nickheyer/nebu/internal/bots"
 	"github.com/nickheyer/nebu/internal/calibrate"
 	"github.com/nickheyer/nebu/internal/chats"
@@ -95,20 +96,21 @@ const (
 
 // Daemon managers and API handler
 type Daemon struct {
-	Config    *v1.Config
-	DB        *db.DB
-	Host      *host.Prober
-	Settings  *settings.Manager
-	Sources   *sources.Manager
-	Inspector *inspect.Inspector
-	Doctor    *doctor.Doctor
-	Store     *store.Store
-	Tasks     *tasks.Manager
-	Puller    *pull.Puller
-	Installs  *installs.Manager
-	Instances *instances.Manager
-	Slots     *slots.Manager
-	Notifier  *notify.Notifier
+	Config     *v1.Config
+	DB         *db.DB
+	Host       *host.Prober
+	Settings   *settings.Manager
+	Sources    *sources.Manager
+	Inspector  *inspect.Inspector
+	Doctor     *doctor.Doctor
+	Store      *store.Store
+	Tasks      *tasks.Manager
+	Puller     *pull.Puller
+	Installs   *installs.Manager
+	Instances  *instances.Manager
+	Slots      *slots.Manager
+	Benchmarks *bench.Manager
+	Notifier   *notify.Notifier
 	// Pools, routes, objectives and scheduler configurations every owner publishes into
 	Pools   *pools.Manager
 	Gateway *gateway.Gateway
@@ -380,6 +382,21 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	}
 	d.Voices.Speech = d.Gateway.VoicesSpeech()
 	d.Pools.SetIndexer(d.Gateway.Index())
+	d.Benchmarks = &bench.Manager{
+		DB:        d.DB,
+		Slots:     d.Slots,
+		Instances: d.Instances,
+		Installs:  d.Installs,
+		Store:     blobStore,
+		Host:      prober,
+		Tasks:     d.Tasks,
+		Events:    bus,
+		Gateway:   d.Gateway,
+		Log:       log,
+	}
+	if err = d.Benchmarks.Recover(context.Background()); err != nil {
+		return nil, err
+	}
 	// Load bots now and connect enabled bots when serving starts
 	d.Bots = bots.New(base, d.DB, d.Gateway, d.Pools, bus, log, cfg.GetDiscord().GetFfmpeg())
 	d.Bots.Tools = d.Tools
@@ -617,25 +634,26 @@ func (d *Daemon) openHandlers(fmts *formats.Registry, rts *runtimes.Registry, re
 		ui = web.Handler()
 	}
 	deps := rpc.Deps{
-		Host:      d.Host,
-		Doctor:    d.Doctor,
-		Settings:  d.Settings,
-		Notifier:  d.Notifier,
-		Sources:   d.Sources,
-		Formats:   fmts,
-		Runtimes:  rts,
-		Inspector: d.Inspector,
-		Store:     d.Store,
-		Puller:    d.Puller,
-		Tasks:     d.Tasks,
-		Installs:  d.Installs,
-		Instances: d.Instances,
-		Slots:     d.Slots,
-		Pools:     d.Pools,
-		Gateway:   d.Gateway,
-		Bots:      d.Bots,
-		Chats:     d.Chats,
-		Voices:    d.Voices,
+		Host:       d.Host,
+		Doctor:     d.Doctor,
+		Settings:   d.Settings,
+		Notifier:   d.Notifier,
+		Sources:    d.Sources,
+		Formats:    fmts,
+		Runtimes:   rts,
+		Inspector:  d.Inspector,
+		Store:      d.Store,
+		Puller:     d.Puller,
+		Tasks:      d.Tasks,
+		Installs:   d.Installs,
+		Instances:  d.Instances,
+		Slots:      d.Slots,
+		Benchmarks: d.Benchmarks,
+		Pools:      d.Pools,
+		Gateway:    d.Gateway,
+		Bots:       d.Bots,
+		Chats:      d.Chats,
+		Voices:     d.Voices,
 		// The gateway shares the API listener unless config gives it one
 		GatewayShared: d.Config.GetGateway().GetListen() == "",
 		Events:        bus,
@@ -656,7 +674,7 @@ func (d *Daemon) openHandlers(fmts *formats.Registry, rts *runtimes.Registry, re
 		CacheDir:      d.Formations.CacheDir,
 		Tools:         d.Tools,
 	}
-	deps.MCP = mcpserver.Handler(mcpserver.Deps{Host: d.Host, Doctor: d.Doctor, Sources: d.Sources, Inspector: d.Inspector, Formats: fmts, Runtimes: rts, Store: d.Store, Puller: d.Puller, Tasks: d.Tasks, Installs: d.Installs, Instances: d.Instances, Slots: d.Slots, Pools: d.Pools, Gateway: d.Gateway, Mesh: d.Mesh, Formations: d.Formations, Perf: d.Perf, Guard: d.Guard, Credentials: d.Credentials, Tools: d.Tools, Voices: d.Voices, Events: bus, Version: Version, Log: d.Log})
+	deps.MCP = mcpserver.Handler(mcpserver.Deps{Host: d.Host, Doctor: d.Doctor, Sources: d.Sources, Inspector: d.Inspector, Formats: fmts, Runtimes: rts, Store: d.Store, Puller: d.Puller, Tasks: d.Tasks, Installs: d.Installs, Instances: d.Instances, Slots: d.Slots, Benchmarks: d.Benchmarks, Pools: d.Pools, Gateway: d.Gateway, Mesh: d.Mesh, Formations: d.Formations, Perf: d.Perf, Guard: d.Guard, Credentials: d.Credentials, Tools: d.Tools, Voices: d.Voices, Events: bus, Version: Version, Log: d.Log})
 	var err error
 	if d.handler, err = rpc.NewHandler(deps); err != nil {
 		return err

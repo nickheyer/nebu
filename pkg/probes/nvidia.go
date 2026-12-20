@@ -21,8 +21,17 @@ func (nvidiaSMI) Runs(string, string) bool {
 	return true
 }
 
+const (
+	nvidiaBaseFields = "index,name,uuid,memory.total,memory.used,memory.free,compute_cap,driver_version,pci.bus_id"
+	nvidiaFullFields = nvidiaBaseFields + ",pcie.link.gen.current,pcie.link.width.current,pcie.link.gen.max,pcie.link.width.max"
+)
+
 func (p nvidiaSMI) Run(ctx context.Context) host.Result {
-	out, res, ok := command(ctx, 0, "nvidia-smi", "--query-gpu=index,name,uuid,memory.total,memory.used,memory.free,compute_cap,driver_version,pci.bus_id", "--format=csv,noheader,nounits")
+	out, res, ok := command(ctx, 0, "nvidia-smi", "--query-gpu="+nvidiaFullFields, "--format=csv,noheader,nounits")
+	if !ok && res.Status == v1.ProbeStatus_PROBE_STATUS_FAILED && ctx.Err() == nil {
+		// Older drivers can reject extended PCIe query fields; fall back to the core GPU fields.
+		out, res, ok = command(ctx, 0, "nvidia-smi", "--query-gpu="+nvidiaBaseFields, "--format=csv,noheader,nounits")
+	}
 	if !ok {
 		return res
 	}
@@ -127,6 +136,20 @@ func parseNvidiaSMI(out []byte) host.Result {
 		if err != nil {
 			return failed(err)
 		}
+		facts := map[string]string{
+			"index":              index,
+			"compute_capability": compute,
+			"driver_version":     driver,
+			"pci_bus_id":         bus,
+		}
+		pcieKeys := [4]string{"pcie_gen", "pcie_width", "pcie_max_gen", "pcie_max_width"}
+		for i, key := range pcieKeys {
+			if col := 9 + i; col < len(rec) {
+				if val, ok := parsePCIeMetric(rec[col]); ok {
+					facts[key] = val
+				}
+			}
+		}
 		devices = append(devices, &v1.Device{
 			Id:               uuid,
 			Kind:             v1.DeviceKind_DEVICE_KIND_GPU,
@@ -134,7 +157,7 @@ func parseNvidiaSMI(out []byte) host.Result {
 			Name:             name,
 			MemoryTotalBytes: totalBytes,
 			MemoryFreeBytes:  freeBytes,
-			Facts:            map[string]string{"index": index, "compute_capability": compute, "driver_version": driver, "pci_bus_id": bus},
+			Facts:            facts,
 		})
 		pools = append(pools, &v1.MemoryPool{Id: uuid, Kind: v1.PoolKind_POOL_KIND_DEVICE, DeviceId: uuid, TotalBytes: totalBytes, FreeBytes: freeBytes})
 	}
@@ -143,4 +166,16 @@ func parseNvidiaSMI(out []byte) host.Result {
 		detail = "driver " + driverVersion
 	}
 	return found(devices, pools, nil, detail)
+}
+
+func parsePCIeMetric(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" || strings.HasPrefix(v, "[") || strings.EqualFold(v, "N/A") {
+		return "", false
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return "", false
+	}
+	return strconv.Itoa(n), true
 }

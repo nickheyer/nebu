@@ -69,6 +69,24 @@ func (r LlamaCpp) Project(in Launch, tool, help string) (*Command, estimate.Para
 		}
 		args = append(args, flags...)
 	}
+	if moeCache := p.Int("moe_cache_mib"); moeCache > 0 && listsFlag(help, "--moe-cache-mib") {
+		args = append(args, "--moe-cache-mib", strconv.FormatInt(moeCache, 10))
+	}
+	if draft := llamaFile(p, "draft_model"); draft != "" {
+		if draftFlag := flagOf(in.InstallRecord, factDraftModel); listsFlag(help, draftFlag) {
+			args = append(args, draftFlag, draft)
+			for _, opt := range []struct{ param, flag string }{
+				{"spec_type", "--spec-type"},
+				{"draft_layers", flagOf(in.InstallRecord, factDraftLayers)},
+				{"draft_cache_type_k", flagOf(in.InstallRecord, factDraftCacheK)},
+				{"draft_cache_type_v", flagOf(in.InstallRecord, factDraftCacheV)},
+			} {
+				if val := strings.TrimSpace(p.Str(opt.param)); val != "" && listsFlag(help, opt.flag) {
+					args = append(args, opt.flag, val)
+				}
+			}
+		}
+	}
 	parallel := p.Int("n_parallel")
 	sequences := parallel
 	if sequences < 0 {

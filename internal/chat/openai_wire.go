@@ -8,18 +8,18 @@ import (
 
 // A chat, completions, or embeddings request as OpenAI clients write it
 type oaiRequest struct {
-	Model       string
-	Messages    []oaiMessage
-	Prompt      []Part
-	Input       []Part
+	Model               string
+	Messages            []oaiMessage
+	Prompt              []Part
+	Input               []Part
 	MaxTokens           int
 	MaxCompletionTokens bool
 	Temperature         *float64
-	TopP        *float64
-	TopK        *int
-	N           int
-	Stop        []string
-	Stream      bool
+	TopP                *float64
+	TopK                *int
+	N                   int
+	Stop                []string
+	Stream              bool
 	// The include_usage flag of stream_options
 	IncludeUsage bool
 	Tools        []oaiTool
@@ -580,9 +580,21 @@ func appendUsage(b *[]byte, u Usage) {
 	o.close(nil)
 }
 
-// Per request timings a llama.cpp server adds, with the prompt cache and speculative decoding counters
+// Per request timings a llama.cpp server adds, with prompt cache, eval/decode throughput, and speculative decoding counters
 type oaiTimings struct {
 	CacheN, DraftN, DraftNAccepted int
+	PromptN, PredictedN            int
+	PromptMs, PredictedMs          float64
+	PromptPerSecond                float64
+	PredictedPerSecond             float64
+}
+
+func readFloat(s *scan) (float64, error) {
+	v, err := s.optFloat()
+	if err != nil || v == nil {
+		return 0, err
+	}
+	return *v, nil
 }
 
 func (t *oaiTimings) read(s *scan) error {
@@ -591,6 +603,18 @@ func (t *oaiTimings) read(s *scan) error {
 		switch string(k) {
 		case "cache_n":
 			t.CacheN, err = s.integer()
+		case "prompt_n":
+			t.PromptN, err = s.integer()
+		case "prompt_ms":
+			t.PromptMs, err = readFloat(s)
+		case "prompt_per_second":
+			t.PromptPerSecond, err = readFloat(s)
+		case "predicted_n":
+			t.PredictedN, err = s.integer()
+		case "predicted_ms":
+			t.PredictedMs, err = readFloat(s)
+		case "predicted_per_second":
+			t.PredictedPerSecond, err = readFloat(s)
 		case "draft_n":
 			t.DraftN, err = s.integer()
 		case "draft_n_accepted":
@@ -693,6 +717,10 @@ func (a *oaiAnswer) read(s *scan) error {
 			a.Usage = &oaiUsage{}
 			err = a.Usage.read(s)
 		case "timings":
+			if s.null() {
+				a.Timings = nil
+				break
+			}
 			a.Timings = &oaiTimings{}
 			err = a.Timings.read(s)
 		case "prompt_token_ids":

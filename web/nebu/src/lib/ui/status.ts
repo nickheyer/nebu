@@ -1,3 +1,4 @@
+import { BenchmarkState } from '#lib/proto/nebu/v1/benchmark_pb.js';
 import { BotState } from '#lib/proto/nebu/v1/bot_pb.js';
 import { RouteState } from '#lib/proto/nebu/v1/gateway_pb.js';
 import { InstanceState } from '#lib/proto/nebu/v1/instance_pb.js';
@@ -124,6 +125,25 @@ export function buildLamp(s: BuildState): Lamp {
 		default:
 			return 'muted';
 	}
+}
+
+export function benchmarkLamp(s: BenchmarkState): Lamp {
+	switch (s) {
+		case BenchmarkState.SUCCEEDED:
+			return 'success';
+		case BenchmarkState.RUNNING:
+			return 'warning';
+		case BenchmarkState.FAILED:
+			return 'error';
+		default:
+			return 'muted';
+	}
+}
+
+export function benchmarkShape(s: BenchmarkState): DotShape {
+	if (s === BenchmarkState.RUNNING) return 'half';
+	if (s === BenchmarkState.CANCELLED || s === BenchmarkState.UNSPECIFIED) return 'hollow';
+	return 'filled';
 }
 
 export function nodeLamp(s: NodeState): Lamp {

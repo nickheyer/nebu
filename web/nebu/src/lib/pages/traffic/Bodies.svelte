@@ -132,7 +132,7 @@
 				<div class="head">
 					<span class="role">{trace.error ? 'error' : 'assistant'}</span>
 					<span class="fill"></span>
-					{#if capped(trace.response, trace.responseBytes)}<StateWord label="capped" lamp="warning" />{/if}
+					{#if capped(trace.response) || capped(trace.reasoning)}<StateWord label="capped" lamp="warning" />{/if}
 					{#if trace.response}<CopyButton text={trace.response} />{/if}
 				</div>
 				{#if trace.error}<p class="error-text failure">{trace.error}</p>{/if}
@@ -148,8 +148,8 @@
 	{:else}
 		{@render section('Request', trace.request, capped(trace.request, trace.requestBytes))}
 		{#if trace.upstreamRequest}{@render section('Request sent to the runtime', trace.upstreamRequest, capped(trace.upstreamRequest))}{/if}
-		{#if trace.reasoning}{@render section('Reasoning', trace.reasoning, false)}{/if}
-		{#if trace.response}{@render section('Response', trace.response, capped(trace.response, trace.responseBytes))}{/if}
+		{#if trace.reasoning}{@render section('Reasoning', trace.reasoning, capped(trace.reasoning))}{/if}
+		{#if trace.response}{@render section('Response', trace.response, capped(trace.response))}{/if}
 	{/if}
 </Stack>
 

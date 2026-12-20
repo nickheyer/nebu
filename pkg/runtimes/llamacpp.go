@@ -122,7 +122,7 @@ var llamaDraftMethods = []string{"draft-simple", "draft-eagle3", "draft-mtp", "d
 // Draft architectures whose layers read the target's cache instead of keeping their own
 var llamaSharedCacheArchs = []string{"gemma4-assistant"}
 
-// Draft architectures that are MTP head files without nextn tensors, drafting only with draft-mtp
+// Explicit draft architectures that are MTP head files without draft tensors, in addition to header-based detection
 var llamaHeadArchs = []string{"gemma4-assistant"}
 
 // Ids of the groups Solve adds for the projector and draft files the params name
@@ -512,25 +512,44 @@ func llamaSpeculative(in Launch, p estimate.Params) ([]string, map[string]string
 	return args, emitted
 }
 
-// The method llama.cpp reads from a named draft file's header, draft-mtp for a head file, none for any other
+// The method llama.cpp reads from a named draft file's header, draft-mtp for an MTP head file, none for any other
 func llamaDraftMethod(s *estimate.Scope) string {
-	if d := s.Draft; d != nil && llamaFile(s.Params, "draft_model") != "" && (llamaHeads(d) || slices.Contains(llamaHeadArchs, d.GetArchitecture())) {
+	d := s.Draft
+	if d == nil || llamaFile(s.Params, "draft_model") == "" {
+		return ""
+	}
+	if llamaHeads(d) || llamaHeadSidecar(d) {
 		return "draft-mtp"
 	}
 	return ""
 }
 
-// Whether the model's file carries MTP heads, the nextn layers past its trunk
+// Whether the model's file carries MTP heads, either past its trunk or as a standalone head file
 func llamaHeads(d *v1.Descriptor) bool {
-	if formats.ParamsOf(d.GetParams()).DraftLayers <= 0 {
-		return false
+	draftLayers := formats.ParamsOf(d.GetParams()).DraftLayers > 0
+	if llamaHasDraftGroup(d) {
+		return draftLayers || !llamaTrunk(d)
 	}
+	return draftLayers && !llamaTrunk(d)
+}
+
+// Whether d contains draft tensor groups read from its own file
+func llamaHasDraftGroup(d *v1.Descriptor) bool {
 	for _, g := range d.GetGroups() {
 		if g.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT && g.GetId() != llamaDraftGroup {
 			return true
 		}
 	}
 	return false
+}
+
+// Whether d's architecture or metadata identifies an MTP or assistant head file
+func llamaHeadSidecar(d *v1.Descriptor) bool {
+	arch := strings.ToLower(strings.TrimSpace(d.GetArchitecture()))
+	if slices.Contains(llamaHeadArchs, arch) || strings.Contains(arch, "mtp") || strings.HasSuffix(arch, "-assistant") || strings.HasSuffix(arch, "_assistant") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(d.GetMetadata()["general.type"]), "mtp")
 }
 
 // The file a path param names, empty when it names none
@@ -704,21 +723,72 @@ func llamaMTP(p estimate.Params) bool { return slices.Contains(llamaMTPMethods, 
 // Returns zero without erroring when the draft architecture's cache cannot be sized from its header.
 func llamaDraftElements(s *estimate.Scope, run archs.Run) (float64, error) {
 	d := s.Draft
-	if d == nil || slices.Contains(llamaSharedCacheArchs, d.GetArchitecture()) || s.DraftFamily == nil {
+	if d == nil || slices.Contains(llamaSharedCacheArchs, strings.ToLower(d.GetArchitecture())) || s.DraftFamily == nil {
 		return 0, nil
 	}
-	layers, err := s.DraftFamily.CacheLayers(formats.ParamsOf(d.GetParams()), run)
-	if err != nil {
+	p := formats.ParamsOf(d.GetParams())
+	if llamaTrunk(d) {
+		layers, err := s.DraftFamily.CacheLayers(p, run)
+		if err != nil {
+			return 0, nil
+		}
+		var total float64
+		for _, g := range d.GetGroups() {
+			if g.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER && g.GetLayer() >= 0 && int(g.GetLayer()) < len(layers) && layers[g.GetLayer()] > 0 {
+				total += layers[g.GetLayer()]
+			}
+		}
+		return total, nil
+	}
+	var numbered []int32
+	hasLayerless := false
+	for _, g := range d.GetGroups() {
+		if g.GetKind() != v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT || g.GetId() == llamaDraftGroup {
+			continue
+		}
+		if g.GetLayer() >= 0 {
+			numbered = append(numbered, g.GetLayer())
+		} else {
+			hasLayerless = true
+		}
+	}
+	if len(numbered) == 0 && !hasLayerless {
 		return 0, nil
 	}
-	kind := v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER
-	if !llamaTrunk(d) {
-		kind = v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT
+	if !(p.Layers >= 1) {
+		switch {
+		case int(p.DraftLayers) > 0:
+			p.Layers = float64(int(p.DraftLayers))
+		case len(numbered) > 0:
+			p.Layers = float64(len(numbered))
+		default:
+			p.Layers = 1
+		}
+	}
+	layers, err := s.DraftFamily.CacheLayers(p, run)
+	if err != nil || len(layers) == 0 {
+		return 0, nil
 	}
 	var total float64
-	for _, g := range d.GetGroups() {
-		if g.GetKind() == kind && g.GetLayer() >= 0 && int(g.GetLayer()) < len(layers) {
-			total += layers[g.GetLayer()]
+	if len(numbered) > 0 {
+		for i, layer := range numbered {
+			idx := int(layer)
+			if idx >= len(layers) {
+				idx = min(i, len(layers)-1)
+			}
+			if v := layers[idx]; v > 0 {
+				total += v
+			}
+		}
+		return total, nil
+	}
+	count := 1
+	if n := int(p.DraftLayers); n > 0 {
+		count = min(n, len(layers))
+	}
+	for _, v := range layers[len(layers)-count:] {
+		if v > 0 {
+			total += v
 		}
 	}
 	return total, nil
@@ -737,6 +807,9 @@ func llamaTrunk(d *v1.Descriptor) bool {
 // Bytes the draft model loads, its heads left on disk unless the method drafts with them
 func llamaDraftWeights(s *estimate.Scope) uint64 {
 	d := s.Draft
+	if d == nil {
+		return 0
+	}
 	trunk := llamaTrunk(d)
 	var total uint64
 	for _, g := range d.GetGroups() {
@@ -787,7 +860,7 @@ func (LlamaCpp) Policy() *estimate.Policy {
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EMBEDDING, Pool: v1.PoolKind_POOL_KIND_HOST},
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Pool: device, Param: "n_gpu_layers", SpillPriority: 10},
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_OUTPUT, Pool: device, Param: "n_gpu_layers", SpillPriority: 10},
-			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Pool: device, Param: "n_cpu_moe", ParamCountsHost: true, SpillPriority: 1, Requires: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER},
+			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Pool: device, Param: "n_cpu_moe", ParamCountsHost: true, ParamIndexesLayer: true, SpillPriority: 1, Requires: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER},
 			// Only the projector file the param names loads, whole and on device
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_VISION, Pool: device, Loaded: llamaProjectorLoads},
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_AUDIO, Pool: device, Loaded: llamaProjectorLoads},
@@ -818,10 +891,12 @@ func (LlamaCpp) Policy() *estimate.Policy {
 		},
 		// The cache stays in system memory under --no-kv-offload, whichever layers the device holds
 		CacheOnHost: func(s *estimate.Scope) bool { return s.Params.Str("kv_offload") == "off" },
-		// Device context and compute buffer estimate, fitted to CUDA runs with flash attention.
+		// Compute scratch buffers scaling with context and micro-batch size, included in OverheadBytes.
+		ComputeBytes: llamaComputeBytes,
+		// Device context, compute buffer, and expert cache estimate, fitted to CUDA runs with flash attention.
 		OverheadBytes: func(s *estimate.Scope) uint64 {
-			ctx, ubatch := float64(s.Params.Int("n_ctx")), float64(s.Params.Int("n_ubatch"))
-			return uint64(384*(1<<20) + ctx*ubatch*10 + ubatch*s.Model.Embedding*16)
+			moeCache := uint64(max(s.Params.Int("moe_cache_mib"), 0)) << 20
+			return 384*(1<<20) + llamaComputeBytes(s) + moeCache
 		},
 		Margin:       0.05,
 		ContextParam: "n_ctx",
@@ -893,10 +968,34 @@ func (LlamaCpp) Policy() *estimate.Policy {
 	}
 }
 
-// What an unprojected, uncalibrated cache estimate could not account for: a sliding window in the
-// header without per-layer marks or a pattern, whose layers fall back to full-context sizing until
-// llama-fit-params or a measured run sizes them
+const (
+	// Default micro-batch size used as the baseline for compute-buffer warnings.
+	llamaDefaultUBatch = 512
+	// Compute buffer thresholds (4 GiB or 15% of device capacity) that trigger an n_ubatch advisory under VRAM pressure.
+	llamaComputeWarnBytes = 4 << 30
+	llamaComputeWarnShare = 0.15
+)
+
+// llamaComputeBytes estimates the n_ubatch-dependent compute scratch buffers.
+func llamaComputeBytes(s *estimate.Scope) uint64 {
+	ctx, ubatch := float64(max(s.Params.Int("n_ctx"), 0)), float64(max(s.Params.Int("n_ubatch"), 0))
+	return uint64(ctx*ubatch*10 + ubatch*s.Model.Embedding*16)
+}
+
+// llamaWarning reports unaccounted cache layouts and oversized compute buffers under device memory pressure.
 func llamaWarning(s *estimate.Scope) string {
+	var warnings []string
+	if w := llamaSlidingWarning(s); w != "" {
+		warnings = append(warnings, w)
+	}
+	if w := llamaUBatchWarning(s); w != "" {
+		warnings = append(warnings, w)
+	}
+	return strings.Join(warnings, ". ")
+}
+
+// llamaSlidingWarning reports an unmarked sliding window on unprojected, uncalibrated plans.
+func llamaSlidingWarning(s *estimate.Scope) string {
 	if s.Projected || (s.CacheRatio > 0 && s.CacheRatio != 1) {
 		return ""
 	}
@@ -905,6 +1004,126 @@ func llamaWarning(s *estimate.Scope) string {
 		return ""
 	}
 	return fmt.Sprintf("the header gives %s a sliding window of %d tokens without marking which layers use it, so this uncalibrated estimate sizes every layer at full context", s.Descriptor.GetArchitecture(), int64(m.SlidingWindow))
+}
+
+// llamaUBatchWarning advises lowering n_ubatch to 512 when oversized compute buffers coincide with host spill or draft overflow.
+func llamaUBatchWarning(s *estimate.Scope) string {
+	ubatch := s.Params.Int("n_ubatch")
+	if ubatch <= llamaDefaultUBatch {
+		return ""
+	}
+	computeBytes := s.Plan.GetComputeBytes()
+	if computeBytes == 0 {
+		computeBytes = llamaComputeBytes(s)
+	}
+	if computeBytes == 0 {
+		return ""
+	}
+	devCap := llamaDeviceCapacity(s)
+	if devCap == 0 {
+		return ""
+	}
+	if computeBytes < llamaComputeWarnBytes && float64(computeBytes) < llamaComputeWarnShare*float64(devCap) {
+		return ""
+	}
+	if !llamaUnderPressure(s) {
+		return ""
+	}
+	reclaim := uint64(float64(computeBytes) * float64(ubatch-llamaDefaultUBatch) / float64(ubatch))
+	if blocks := llamaReclaimableExpertBlocks(s.Descriptor, reclaim); blocks > 0 {
+		unit := "expert blocks"
+		if blocks == 1 {
+			unit = "expert block"
+		}
+		return fmt.Sprintf("compute buffers take %s at n_ubatch=%d; lowering n_ubatch to %d reclaims about %s (~%d %s) of device memory", estimate.Human(computeBytes), ubatch, llamaDefaultUBatch, estimate.Human(reclaim), blocks, unit)
+	}
+	return fmt.Sprintf("compute buffers take %s at n_ubatch=%d; lowering n_ubatch to %d reclaims about %s of device memory", estimate.Human(computeBytes), ubatch, llamaDefaultUBatch, estimate.Human(reclaim))
+}
+
+// llamaDeviceCapacity returns the total capacity of primary device or unified pools.
+func llamaDeviceCapacity(s *estimate.Scope) uint64 {
+	var total uint64
+	if s.Plan != nil && len(s.Plan.GetPools()) > 0 {
+		for _, pu := range s.Plan.GetPools() {
+			if pu.GetKind() == v1.PoolKind_POOL_KIND_DEVICE || pu.GetKind() == v1.PoolKind_POOL_KIND_UNIFIED {
+				total += pu.GetCapacityBytes()
+			}
+		}
+		return total
+	}
+	var unified uint64
+	for _, pl := range s.Host.GetPools() {
+		switch pl.GetKind() {
+		case v1.PoolKind_POOL_KIND_DEVICE:
+			total += pl.GetTotalBytes()
+		case v1.PoolKind_POOL_KIND_UNIFIED:
+			unified += pl.GetTotalBytes()
+		}
+	}
+	if total > 0 {
+		return total
+	}
+	return unified
+}
+
+// llamaUnderPressure reports whether weights spill to host or a draft model fails to fit.
+func llamaUnderPressure(s *estimate.Scope) bool {
+	if s.Params.Int("n_cpu_moe") > 0 && llamaHasExperts(s.Descriptor) {
+		return true
+	}
+	if s.Plan == nil {
+		return false
+	}
+	if s.Plan.GetVerdict() == v1.FitVerdict_FIT_VERDICT_PARTIAL {
+		return true
+	}
+	hostPool := text.Enum(v1.PoolKind_POOL_KIND_HOST)
+	hasDraft := llamaFile(s.Params, "draft_model") != "" || s.Draft != nil || llamaMTP(s.Params)
+	if hasDraft && s.Plan.GetVerdict() == v1.FitVerdict_FIT_VERDICT_NO {
+		return true
+	}
+	for _, pl := range s.Plan.GetPlacements() {
+		if pl.GetPoolId() != hostPool || pl.GetBytes() == 0 {
+			continue
+		}
+		if pl.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS || pl.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT {
+			return true
+		}
+	}
+	return false
+}
+
+// llamaHasExperts reports whether d declares any expert groups, or assumes true when d has no groups.
+func llamaHasExperts(d *v1.Descriptor) bool {
+	groups := d.GetGroups()
+	if len(groups) == 0 {
+		return true
+	}
+	for _, g := range groups {
+		if g.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS {
+			return true
+		}
+	}
+	return false
+}
+
+// llamaReclaimableExpertBlocks estimates how many average expert groups fit into reclaim bytes.
+func llamaReclaimableExpertBlocks(d *v1.Descriptor, reclaim uint64) uint64 {
+	var totalBytes, count uint64
+	for _, g := range d.GetGroups() {
+		if g.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS {
+			totalBytes += g.GetBytes()
+			count++
+		}
+	}
+	if count == 0 || totalBytes == 0 {
+		return 0
+	}
+	perBlock := totalBytes / count
+	if perBlock == 0 {
+		return 0
+	}
+	return reclaim / perBlock
 }
 
 // Slots llama.cpp serves when it picks the count itself

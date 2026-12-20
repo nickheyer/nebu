@@ -321,6 +321,7 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 		total.Usage.In, total.Usage.Out, total.Stop, total.Extra = total.Usage.In+res.Usage.In, total.Usage.Out+res.Usage.Out, res.Stop, mergeExtra(total.Extra, res.Extra)
 		total.Usage.Cached += res.Usage.Cached
 		total.Usage.DraftOffered, total.Usage.DraftAccepted = total.Usage.DraftOffered+res.Usage.DraftOffered, total.Usage.DraftAccepted+res.Usage.DraftAccepted
+		mergeRoundTimings(&total.Usage, res.Usage, round == 0)
 		total.Usage.Rounds = append(total.Usage.Rounds, res.Usage.RoundsOrSelf()...)
 		total.More = nil
 		for _, m := range res.More {
@@ -474,6 +475,31 @@ func mergeExtra(into, from map[string]json.RawMessage) map[string]json.RawMessag
 		into[k] = v
 	}
 	return into
+}
+
+// Aggregates runtime eval and decode timings across rounds, preserving exact rates on a single round
+// and recomputing weighted throughput when multiple rounds accumulate.
+func mergeRoundTimings(total *chat.Usage, round chat.Usage, first bool) {
+	if first {
+		total.PromptEvalTokens, total.PredictTokens = round.PromptEvalTokens, round.PredictTokens
+		total.PromptEvalMs, total.PredictMs = round.PromptEvalMs, round.PredictMs
+		total.PromptTokensPerSecond, total.PredictTokensPerSecond = round.PromptTokensPerSecond, round.PredictTokensPerSecond
+		return
+	}
+	total.PromptEvalTokens += round.PromptEvalTokens
+	total.PredictTokens += round.PredictTokens
+	total.PromptEvalMs += round.PromptEvalMs
+	total.PredictMs += round.PredictMs
+	if total.PromptEvalMs > 0 && total.PromptEvalTokens > 0 {
+		total.PromptTokensPerSecond = float64(total.PromptEvalTokens) * 1000 / total.PromptEvalMs
+	} else if total.PromptTokensPerSecond == 0 {
+		total.PromptTokensPerSecond = round.PromptTokensPerSecond
+	}
+	if total.PredictMs > 0 && total.PredictTokens > 0 {
+		total.PredictTokensPerSecond = float64(total.PredictTokens) * 1000 / total.PredictMs
+	} else if total.PredictTokensPerSecond == 0 {
+		total.PredictTokensPerSecond = round.PredictTokensPerSecond
+	}
 }
 
 // Reads one answer, thinking and text as they arrive, calls and usage whole, the thinking kept on the result

@@ -23,7 +23,49 @@ type affinityIn struct {
 	MemoryPolicy      *string `json:"memory_policy,omitempty" jsonschema:"none, bind, preferred, or interleave"`
 	PhysicalCoresOnly *bool   `json:"physical_cores_only,omitempty" jsonschema:"restrict CPU affinity to one logical CPU per physical core"`
 	NumaNode          *string `json:"numa_node,omitempty" jsonschema:"auto (from GPU PCIe locality), or node ID/list such as 0 or 0,1"`
+	CacheDomains      *string `json:"cache_domains,omitempty" jsonschema:"CCD/L3 cache domain IDs within the selected NUMA node(s), such as 0 or 0-3"`
 	Strict            *bool   `json:"strict,omitempty" jsonschema:"fail launch when requested CPU affinity or memory policy cannot be applied"`
+}
+
+// apply overlays supplied affinity fields onto base, validates the result, and normalizes it.
+func (in *affinityIn) apply(base *v1.Affinity) (*v1.Affinity, error) {
+	if in == nil {
+		return base, nil
+	}
+	aff := &v1.Affinity{}
+	if base != nil {
+		aff = proto.Clone(base).(*v1.Affinity)
+	}
+	if in.CPUPolicy != nil {
+		p, err := affinity.ParseCPUPolicy(*in.CPUPolicy)
+		if err != nil {
+			return nil, err
+		}
+		aff.CpuPolicy = p
+	}
+	if in.MemoryPolicy != nil {
+		p, err := affinity.ParseMemoryPolicy(*in.MemoryPolicy)
+		if err != nil {
+			return nil, err
+		}
+		aff.MemoryPolicy = p
+	}
+	if in.PhysicalCoresOnly != nil {
+		aff.PhysicalCoresOnly = *in.PhysicalCoresOnly
+	}
+	if in.NumaNode != nil {
+		aff.NumaNode = *in.NumaNode
+	}
+	if in.CacheDomains != nil {
+		aff.CacheDomains = *in.CacheDomains
+	}
+	if in.Strict != nil {
+		aff.Strict = *in.Strict
+	}
+	if err := affinity.Validate(aff); err != nil {
+		return nil, err
+	}
+	return affinity.Normalize(aff), nil
 }
 
 type slotIn struct {
@@ -34,7 +76,7 @@ type slotIn struct {
 	ResetParams   bool              `json:"reset_params,omitempty" jsonschema:"Clear saved parameters before applying the supplied values"`
 	Args          *string           `json:"args,omitempty" jsonschema:"extra arguments for the runtime's server command"`
 	Placement     string            `json:"placement,omitempty" jsonschema:"auto, device, or host"`
-	Affinity      *affinityIn       `json:"affinity,omitempty" jsonschema:"process-level CPU affinity and NUMA memory placement policy; omitted fields are preserved on update"`
+	Affinity      *affinityIn       `json:"affinity,omitempty" jsonschema:"process-level CPU affinity, CCD/L3 cache domain, and NUMA memory placement policy; omitted fields are preserved on update"`
 	DeviceIDs     []string          `json:"device_ids,omitempty" jsonschema:"devices the slot may use"`
 	PoolBytes     map[string]uint64 `json:"pool_bytes,omitempty" jsonschema:"byte limit per memory pool, by pool id"`
 	Policy        *policyIn         `json:"policy,omitempty"`
@@ -93,37 +135,11 @@ func (in slotIn) over(s *v1.Slot) error {
 	}
 	s.Placement = placement
 	if in.Affinity != nil {
-		aff := &v1.Affinity{}
-		if s.GetAffinity() != nil {
-			aff = proto.Clone(s.GetAffinity()).(*v1.Affinity)
-		}
-		if in.Affinity.CPUPolicy != nil {
-			p, err := affinity.ParseCPUPolicy(*in.Affinity.CPUPolicy)
-			if err != nil {
-				return err
-			}
-			aff.CpuPolicy = p
-		}
-		if in.Affinity.MemoryPolicy != nil {
-			p, err := affinity.ParseMemoryPolicy(*in.Affinity.MemoryPolicy)
-			if err != nil {
-				return err
-			}
-			aff.MemoryPolicy = p
-		}
-		if in.Affinity.PhysicalCoresOnly != nil {
-			aff.PhysicalCoresOnly = *in.Affinity.PhysicalCoresOnly
-		}
-		if in.Affinity.NumaNode != nil {
-			aff.NumaNode = *in.Affinity.NumaNode
-		}
-		if in.Affinity.Strict != nil {
-			aff.Strict = *in.Affinity.Strict
-		}
-		if err := affinity.Validate(aff); err != nil {
+		aff, err := in.Affinity.apply(s.GetAffinity())
+		if err != nil {
 			return err
 		}
-		s.Affinity = affinity.Normalize(aff)
+		s.Affinity = aff
 	}
 	if in.Description != nil {
 		s.Description = *in.Description

@@ -188,29 +188,38 @@ func (Format) Params(raw *v1.RawModel) formats.Params {
 		Vocab:             formats.Num(m, key("vocab_size"), "tokenizer.ggml.tokens.length"),
 		Experts:           formats.Num(m, key("expert_count")),
 		ExpertsUsed:       formats.Num(m, key("expert_used_count")),
-		DraftLayers:       formats.Num(m, key("nextn_predict_layers")),
-		KVLoraRank:        formats.Num(m, key("attention.kv_lora_rank")),
-		RopeDim:           formats.Num(m, key("rope.dimension_count")),
-		SlidingWindow:     formats.Num(m, key("attention.sliding_window")),
-		SlidingPattern:    pattern,
-		NoSliding:         windowed && strings.TrimSpace(window) == "0",
-		HeadDimSWA:        formats.Num(m, key("attention.key_length_swa")),
-		HeadDimVSWA:       formats.Num(m, key("attention.value_length_swa")),
-		LoopStart:         formats.Num(m, key("loop.start")),
-		LoopEnd:           formats.Num(m, key("loop.end")),
-		LoopCount:         formats.Num(m, key("loop.count")),
-		HeadsKVLayers:     formats.PerLayer(m[key("attention.head_count_kv")]),
-		SlidingLayers:     sliding,
+		DraftLayers: formats.Num(m,
+			key("nextn_predict_layers"),
+			key("mtp.layer_count"),
+			key("mtp_layers"),
+			key("num_nextn_predict_layers"),
+			"mtp.layer_count",
+			"mtp_layers",
+			"num_nextn_predict_layers",
+			"nextn_predict_layers",
+		),
+		KVLoraRank:     formats.Num(m, key("attention.kv_lora_rank")),
+		RopeDim:        formats.Num(m, key("rope.dimension_count")),
+		SlidingWindow:  formats.Num(m, key("attention.sliding_window")),
+		SlidingPattern: pattern,
+		NoSliding:      windowed && strings.TrimSpace(window) == "0",
+		HeadDimSWA:     formats.Num(m, key("attention.key_length_swa")),
+		HeadDimVSWA:    formats.Num(m, key("attention.value_length_swa")),
+		LoopStart:      formats.Num(m, key("loop.start")),
+		LoopEnd:        formats.Num(m, key("loop.end")),
+		LoopCount:      formats.Num(m, key("loop.count")),
+		HeadsKVLayers:  formats.PerLayer(m[key("attention.head_count_kv")]),
+		SlidingLayers:  sliding,
 	}
 }
 
-// Classifies numbered blocks, nextn prediction heads, _exps experts, and projector tensors.
+// Classifies numbered blocks, nextn and mtp prediction heads, _exps experts, and projector tensors.
 func (Format) Tensor(name string) (v1.TensorGroupKind, int32) {
 	if rest, ok := strings.CutPrefix(name, "blk."); ok {
 		if n, tail, ok := strings.Cut(rest, "."); ok {
 			if layer, err := strconv.Atoi(n); err == nil {
 				switch {
-				case strings.HasPrefix(tail, "nextn."):
+				case strings.HasPrefix(tail, "nextn.") || strings.HasPrefix(tail, "mtp."):
 					return v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, int32(layer)
 				case strings.Contains(tail, "_exps."):
 					return v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, int32(layer)
@@ -218,6 +227,13 @@ func (Format) Tensor(name string) (v1.TensorGroupKind, int32) {
 				return v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, int32(layer)
 			}
 		}
+	}
+	if strings.HasPrefix(name, "mtp.") {
+		layer := formats.LayerAfter(formats.Segments(name), "blk", "layers", "mtp")
+		if layer < 0 {
+			layer = -1
+		}
+		return v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, layer
 	}
 	switch {
 	case strings.HasPrefix(name, "enc.blk.") || strings.HasPrefix(name, "enc.output_norm"):

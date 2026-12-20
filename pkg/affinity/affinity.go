@@ -8,9 +8,10 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -33,16 +34,17 @@ const (
 // ErrAffinity reports an invalid or unachievable process affinity configuration.
 var ErrAffinity = errors.New("invalid affinity")
 
-// Plan holds resolved CPU and NUMA memory targets for one process launch.
+// Plan holds resolved CPU, cache domain, and NUMA memory targets for one process launch.
 type Plan struct {
-	Requested    *v1.Affinity
-	TargetNodes  []uint32
-	TargetCPUs   []uint32
-	MemoryPolicy v1.MemoryPolicy
-	ApplyCPU     bool
-	ApplyMemory  bool
-	Strict       bool
-	Warnings     []string
+	Requested          *v1.Affinity
+	TargetNodes        []uint32
+	TargetCPUs         []uint32
+	TargetCacheDomains []uint32
+	MemoryPolicy       v1.MemoryPolicy
+	ApplyCPU           bool
+	ApplyMemory        bool
+	Strict             bool
+	Warnings           []string
 }
 
 // Applied reports which pre-exec placement controls succeeded when starting a process.
@@ -70,7 +72,8 @@ func Enabled(a *v1.Affinity) bool {
 	return a.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_UNSPECIFIED ||
 		a.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_UNSPECIFIED ||
 		a.GetPhysicalCoresOnly() ||
-		explicitNode
+		explicitNode ||
+		strings.TrimSpace(a.GetCacheDomains()) != ""
 }
 
 // Normalize returns a canonical copy of a, or nil when no placement is requested.
@@ -92,10 +95,18 @@ func Normalize(a *v1.Affinity) *v1.Affinity {
 			out.NumaNode = node
 		}
 	}
+	ccd := strings.TrimSpace(out.GetCacheDomains())
+	if ccd == "" {
+		out.CacheDomains = ""
+	} else if ids, err := ParseList(ccd); err == nil {
+		out.CacheDomains = FormatList(ids)
+	} else {
+		out.CacheDomains = ccd
+	}
 	return out
 }
 
-// Validate checks a for invalid enum values or malformed NUMA node syntax.
+// Validate checks a for invalid enum values or malformed NUMA node or cache domain syntax.
 func Validate(a *v1.Affinity) error {
 	if a == nil {
 		return nil
@@ -119,6 +130,11 @@ func Validate(a *v1.Affinity) error {
 	if node != "" && !strings.EqualFold(node, Auto) {
 		if _, err := ParseList(node); err != nil {
 			return fmt.Errorf("%w: numa_node %q: %v", ErrAffinity, a.GetNumaNode(), err)
+		}
+	}
+	if ccd := strings.TrimSpace(a.GetCacheDomains()); ccd != "" {
+		if _, err := ParseList(ccd); err != nil {
+			return fmt.Errorf("%w: cache_domains %q: %v", ErrAffinity, a.GetCacheDomains(), err)
 		}
 	}
 	return nil
@@ -159,6 +175,8 @@ func Resolve(req *v1.Affinity, topo *v1.NumaTopology, devices []*v1.Device) (*Pl
 
 	nodeSpec := strings.TrimSpace(req.GetNumaNode())
 	explicitNode := nodeSpec != "" && !strings.EqualFold(nodeSpec, Auto)
+	cacheSpec := strings.TrimSpace(req.GetCacheDomains())
+	hasCacheDomains := cacheSpec != ""
 	wantNodes := explicitNode ||
 		req.GetCpuPolicy() == v1.CpuPolicy_CPU_POLICY_GPU_LOCAL ||
 		req.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_UNSPECIFIED
@@ -169,11 +187,18 @@ func Resolve(req *v1.Affinity, topo *v1.NumaTopology, devices []*v1.Device) (*Pl
 			return nil, err
 		}
 		plan.TargetNodes = nodes
+	} else if hasCacheDomains && req.GetCpuPolicy() == v1.CpuPolicy_CPU_POLICY_UNSPECIFIED && hasGPUDevices(devices) {
+		nodes, _ := resolveNodes(nodeSpec, false, topo, nodeMap, devices, func(string) error { return nil })
+		plan.TargetNodes = nodes
 	}
 
-	cpuPolicy := effectiveCPUPolicy(req, explicitNode)
+	cpuPolicy := effectiveCPUPolicy(req, explicitNode, len(plan.TargetNodes) > 0)
 	if cpuPolicy != v1.CpuPolicy_CPU_POLICY_UNSPECIFIED {
-		cpus := selectCPUs(cpuPolicy, req.GetPhysicalCoresOnly(), plan.TargetNodes, topo, nodeMap)
+		cpus, targetDomains, err := selectCPUs(cpuPolicy, req.GetPhysicalCoresOnly(), cacheSpec, plan.TargetNodes, topo, nodeMap, warnOrFail)
+		if err != nil {
+			return nil, err
+		}
+		plan.TargetCacheDomains = targetDomains
 		if len(cpus) == 0 {
 			if err := warnOrFail("no usable CPUs resolved for requested placement"); err != nil {
 				return nil, err
@@ -225,6 +250,7 @@ func Evaluate(plan *Plan, applied Applied, obs Observed) *v1.AffinityReport {
 		Requested:            proto.Clone(plan.Requested).(*v1.Affinity),
 		TargetNodes:          slices.Clone(plan.TargetNodes),
 		TargetCpus:           slices.Clone(plan.TargetCPUs),
+		TargetCacheDomains:   slices.Clone(plan.TargetCacheDomains),
 		CpuAffinityApplied:   applied.CPU,
 		MemoryPolicyApplied:  applied.Memory,
 		ObservedCpus:         obs.CPUs,
@@ -237,8 +263,9 @@ func Evaluate(plan *Plan, applied Applied, obs Observed) *v1.AffinityReport {
 
 	nodeSpec := strings.TrimSpace(plan.Requested.GetNumaNode())
 	explicitNode := nodeSpec != "" && !strings.EqualFold(nodeSpec, Auto)
-	wantCPU := effectiveCPUPolicy(plan.Requested, explicitNode) != v1.CpuPolicy_CPU_POLICY_UNSPECIFIED
+	wantCPU := effectiveCPUPolicy(plan.Requested, explicitNode, len(plan.TargetNodes) > 0) != v1.CpuPolicy_CPU_POLICY_UNSPECIFIED
 	wantMem := plan.Requested.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_UNSPECIFIED
+	wantCCD := strings.TrimSpace(plan.Requested.GetCacheDomains()) != ""
 
 	achieved := true
 	if wantCPU {
@@ -250,6 +277,9 @@ func Evaluate(plan *Plan, applied Applied, obs Observed) *v1.AffinityReport {
 				report.Warnings = append(report.Warnings, fmt.Sprintf("observed CPU mask %s extends beyond target CPUs %s", obs.CPUs, FormatList(plan.TargetCPUs)))
 			}
 		}
+	}
+	if wantCCD && len(plan.TargetCacheDomains) == 0 {
+		achieved = false
 	}
 
 	targetSet := toSet(plan.TargetNodes)
@@ -504,15 +534,24 @@ func Summary(a *v1.Affinity) string {
 	if node := strings.TrimSpace(a.GetNumaNode()); node != "" {
 		parts = append(parts, "numa="+node)
 	}
+	if ccd := strings.TrimSpace(a.GetCacheDomains()); ccd != "" {
+		parts = append(parts, "ccd="+ccd)
+	}
 	if a.GetStrict() {
 		parts = append(parts, "strict")
 	}
 	return strings.Join(parts, ",")
 }
 
-func effectiveCPUPolicy(req *v1.Affinity, explicitNode bool) v1.CpuPolicy {
+func effectiveCPUPolicy(req *v1.Affinity, explicitNode, hasResolvedNodes bool) v1.CpuPolicy {
 	if req.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_UNSPECIFIED {
 		return req.GetCpuPolicy()
+	}
+	if strings.TrimSpace(req.GetCacheDomains()) != "" {
+		if explicitNode || hasResolvedNodes {
+			return v1.CpuPolicy_CPU_POLICY_GPU_LOCAL
+		}
+		return v1.CpuPolicy_CPU_POLICY_ALL
 	}
 	if req.GetPhysicalCoresOnly() {
 		if explicitNode {
@@ -521,6 +560,15 @@ func effectiveCPUPolicy(req *v1.Affinity, explicitNode bool) v1.CpuPolicy {
 		return v1.CpuPolicy_CPU_POLICY_ALL
 	}
 	return v1.CpuPolicy_CPU_POLICY_UNSPECIFIED
+}
+
+func hasGPUDevices(devices []*v1.Device) bool {
+	for _, d := range devices {
+		if d.GetKind() == v1.DeviceKind_DEVICE_KIND_GPU || d.GetKind() == v1.DeviceKind_DEVICE_KIND_ACCELERATOR {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveNodes(nodeSpec string, explicit bool, topo *v1.NumaTopology, nodeMap map[uint32]*v1.NumaNode, devices []*v1.Device, warnOrFail func(string) error) ([]uint32, error) {
@@ -615,7 +663,15 @@ func resolveNodes(nodeSpec string, explicit bool, topo *v1.NumaTopology, nodeMap
 	return raw, nil
 }
 
-func selectCPUs(policy v1.CpuPolicy, physicalOnly bool, targetNodes []uint32, topo *v1.NumaTopology, nodeMap map[uint32]*v1.NumaNode) []uint32 {
+func selectCPUs(
+	policy v1.CpuPolicy,
+	physicalOnly bool,
+	cacheSpec string,
+	targetNodes []uint32,
+	topo *v1.NumaTopology,
+	nodeMap map[uint32]*v1.NumaNode,
+	warnOrFail func(string) error,
+) ([]uint32, []uint32, error) {
 	var nodes []*v1.NumaNode
 	switch policy {
 	case v1.CpuPolicy_CPU_POLICY_GPU_LOCAL:
@@ -627,8 +683,71 @@ func selectCPUs(policy v1.CpuPolicy, physicalOnly bool, targetNodes []uint32, to
 	case v1.CpuPolicy_CPU_POLICY_ALL:
 		nodes = topo.GetNodes()
 	default:
-		return nil
+		return nil, nil, nil
 	}
+
+	if cacheSpec != "" && len(nodes) > 0 {
+		hasDomains := false
+		for _, n := range nodes {
+			if len(n.GetCacheDomains()) > 0 {
+				hasDomains = true
+				break
+			}
+		}
+		if !hasDomains {
+			if err := warnOrFail("L3/CCD cache domain topology is unavailable on this host"); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			requested, err := ParseList(cacheSpec)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%w: cache_domains %q: %v", ErrAffinity, cacheSpec, err)
+			}
+			reqSet := toSet(requested)
+			found := make(map[uint32]bool, len(requested))
+			var out []uint32
+			for _, n := range nodes {
+				var nodePhysSet map[uint32]bool
+				if physicalOnly && len(n.GetPhysicalCpus()) > 0 {
+					nodePhysSet = toSet(n.GetPhysicalCpus())
+				}
+				for _, dom := range n.GetCacheDomains() {
+					if !reqSet[dom.GetId()] {
+						continue
+					}
+					found[dom.GetId()] = true
+					switch {
+					case physicalOnly && len(dom.GetPhysicalCpus()) > 0:
+						out = append(out, dom.GetPhysicalCpus()...)
+					case physicalOnly && len(nodePhysSet) > 0:
+						for _, cpu := range dom.GetCpus() {
+							if nodePhysSet[cpu] {
+								out = append(out, cpu)
+							}
+						}
+					default:
+						out = append(out, dom.GetCpus()...)
+					}
+				}
+			}
+			var matched, missing []uint32
+			for _, id := range requested {
+				if found[id] {
+					matched = append(matched, id)
+				} else {
+					missing = append(missing, id)
+				}
+			}
+			if len(missing) > 0 {
+				if err := warnOrFail(fmt.Sprintf("requested L3/CCD cache domain(s) %s do not exist on target NUMA node(s)", FormatList(missing))); err != nil {
+					return nil, nil, err
+				}
+			}
+			slices.Sort(out)
+			return slices.Compact(out), matched, nil
+		}
+	}
+
 	var out []uint32
 	for _, n := range nodes {
 		if physicalOnly && len(n.GetPhysicalCpus()) > 0 {
@@ -641,13 +760,16 @@ func selectCPUs(policy v1.CpuPolicy, physicalOnly bool, targetNodes []uint32, to
 		out = append(out, topo.GetAllowedCpus()...)
 	}
 	slices.Sort(out)
-	return slices.Compact(out)
+	return slices.Compact(out), nil, nil
 }
 
 func describeReport(r *v1.AffinityReport, totalBytes uint64, wantCPU, wantMem bool) string {
 	var parts []string
 	if len(r.GetTargetNodes()) > 0 {
 		parts = append(parts, "nodes "+FormatList(r.GetTargetNodes()))
+	}
+	if len(r.GetTargetCacheDomains()) > 0 {
+		parts = append(parts, "CCDs "+FormatList(r.GetTargetCacheDomains()))
 	}
 	if wantCPU {
 		if r.GetCpuAffinityApplied() {

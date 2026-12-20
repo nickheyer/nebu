@@ -65,9 +65,9 @@ func runHost(ctx context.Context, e *env, args []string) error {
 		section(w, "devices")
 		var rows [][]string
 		for _, d := range p.GetDevices() {
-			rows = append(rows, []string{d.GetId(), text.Enum(d.GetKind()), d.GetVendor(), d.GetName(), estimate.Human(d.GetMemoryTotalBytes()), compact(d.GetFacts())})
+			rows = append(rows, []string{d.GetId(), text.Enum(d.GetKind()), d.GetVendor(), d.GetName(), estimate.Human(d.GetMemoryTotalBytes()), devicePCIeText(d), compact(d.GetFacts())})
 		}
-		table(w, []string{"ID", "KIND", "VENDOR", "NAME", "MEMORY", "FACTS"}, rows)
+		table(w, []string{"ID", "KIND", "VENDOR", "NAME", "MEMORY", "PCIE", "FACTS"}, rows)
 		section(w, "pools")
 		rows = nil
 		for _, pl := range p.GetPools() {
@@ -83,16 +83,36 @@ func runHost(ctx context.Context, e *env, args []string) error {
 		if numa := p.GetNuma(); numa != nil && len(numa.GetNodes()) > 0 {
 			section(w, "numa")
 			rows = nil
+			var ccdRows [][]string
 			for _, n := range numa.GetNodes() {
+				nodeID := strconv.FormatUint(uint64(n.GetId()), 10)
 				rows = append(rows, []string{
-					strconv.FormatUint(uint64(n.GetId()), 10),
+					nodeID,
 					affinity.FormatList(n.GetCpus()),
 					affinity.FormatList(n.GetPhysicalCpus()),
+					cacheDomainSummary(n.GetCacheDomains()),
 					estimate.Human(n.GetMemoryTotalBytes()),
 					estimate.Human(n.GetMemoryFreeBytes()),
 				})
+				for _, dom := range n.GetCacheDomains() {
+					l3 := "-"
+					if dom.GetSizeBytes() > 0 {
+						l3 = estimate.Human(dom.GetSizeBytes())
+					}
+					ccdRows = append(ccdRows, []string{
+						nodeID,
+						strconv.FormatUint(uint64(dom.GetId()), 10),
+						l3,
+						orDash(affinity.FormatList(dom.GetCpus())),
+						orDash(affinity.FormatList(dom.GetPhysicalCpus())),
+					})
+				}
 			}
-			table(w, []string{"NODE", "CPUS", "PHYSICAL CPUS", "TOTAL", "FREE"}, rows)
+			table(w, []string{"NODE", "CPUS", "PHYSICAL CPUS", "CACHE DOMAINS", "TOTAL", "FREE"}, rows)
+			if len(ccdRows) > 0 {
+				section(w, "cache domains")
+				table(w, []string{"NODE", "DOMAIN", "L3", "CPUS", "PHYSICAL CPUS"}, ccdRows)
+			}
 			cpuPerm := "permitted"
 			if !numa.GetCpuAffinityPermitted() {
 				cpuPerm = "blocked: " + numa.GetCpuAffinityError()
@@ -589,9 +609,19 @@ func runInspect(ctx context.Context, e *env, args []string) error {
 		rows = nil
 		for _, r := range resp.Msg.GetRows() {
 			plan := r.GetPlan()
-			rows = append(rows, []string{r.GetGroup(), r.GetRuntimeId(), fitContext(r), loud(plan.GetVerdict()), loud(r.GetFree().GetVerdict()), poolUsage(plan, v1.PoolKind_POOL_KIND_DEVICE), poolUsage(plan, v1.PoolKind_POOL_KIND_HOST), estimate.Human(plan.GetCacheBytes()), placements(plan), plan.GetDetail()})
+			rows = append(rows, []string{r.GetGroup(), r.GetRuntimeId(), fitContext(r), loud(plan.GetVerdict()), loud(r.GetFree().GetVerdict()), poolUsage(plan, v1.PoolKind_POOL_KIND_DEVICE), poolUsage(plan, v1.PoolKind_POOL_KIND_HOST), estimate.Human(plan.GetCacheBytes()), planComputeText(plan), placements(plan), plan.GetDetail()})
 		}
-		table(w, []string{"GROUP", "RUNTIME", "CTX", "TOTAL", "FREE NOW", "DEVICE", "HOST", "CACHE", "PLACEMENT", "DETAIL"}, rows)
+		table(w, []string{"GROUP", "RUNTIME", "CTX", "TOTAL", "FREE NOW", "DEVICE", "HOST", "CACHE", "COMPUTE", "PLACEMENT", "DETAIL"}, rows)
+		var draftRows [][]string
+		for _, a := range m.GetArtifacts() {
+			if a.GetRole() == v1.ArtifactRole_ARTIFACT_ROLE_DRAFT {
+				draftRows = append(draftRows, []string{orDash(a.GetGroup()), a.GetPath(), estimate.Human(a.GetSizeBytes())})
+			}
+		}
+		if len(draftRows) > 0 {
+			section(w, "optional draft parts")
+			table(w, []string{"GROUP", "PATH", "SIZE"}, draftRows)
+		}
 		for _, warn := range resp.Msg.GetWarnings() {
 			fmt.Fprintln(w, "warning:", warn)
 		}
@@ -661,5 +691,64 @@ func placements(plan *v1.MemoryPlan) string {
 
 // Summarizes a plan
 func planLine(plan *v1.MemoryPlan) string {
-	return fmt.Sprintf("%s device %s host %s cache %s reserve %s %s %s", loud(plan.GetVerdict()), poolUsage(plan, v1.PoolKind_POOL_KIND_DEVICE), poolUsage(plan, v1.PoolKind_POOL_KIND_HOST), estimate.Human(plan.GetCacheBytes()), estimate.Human(plan.GetReserveBytes()), placements(plan), plan.GetDetail())
+	compute := ""
+	if plan.GetComputeBytes() > 0 {
+		compute = " compute " + estimate.Human(plan.GetComputeBytes())
+	}
+	return fmt.Sprintf("%s device %s host %s cache %s%s reserve %s %s %s", loud(plan.GetVerdict()), poolUsage(plan, v1.PoolKind_POOL_KIND_DEVICE), poolUsage(plan, v1.PoolKind_POOL_KIND_HOST), estimate.Human(plan.GetCacheBytes()), compute, estimate.Human(plan.GetReserveBytes()), placements(plan), plan.GetDetail())
+}
+
+func planComputeText(plan *v1.MemoryPlan) string {
+	if plan.GetComputeBytes() == 0 {
+		return "-"
+	}
+	return estimate.Human(plan.GetComputeBytes())
+}
+
+func devicePCIeText(d *v1.Device) string {
+	f := d.GetFacts()
+	cur := formatPCIeLink(strings.TrimSpace(f["pcie_gen"]), strings.TrimSpace(f["pcie_width"]))
+	maxLink := formatPCIeLink(strings.TrimSpace(f["pcie_max_gen"]), strings.TrimSpace(f["pcie_max_width"]))
+	switch {
+	case cur == "" && maxLink == "":
+		return "-"
+	case cur != "" && maxLink != "" && cur != maxLink:
+		return cur + " (max " + maxLink + ")"
+	case cur != "":
+		return cur
+	default:
+		return "max " + maxLink
+	}
+}
+
+func formatPCIeLink(gen, width string) string {
+	switch {
+	case gen != "" && width != "":
+		return "Gen" + gen + " x" + width
+	case gen != "":
+		return "Gen" + gen
+	case width != "":
+		return "x" + width
+	default:
+		return ""
+	}
+}
+
+func cacheDomainSummary(domains []*v1.CacheDomain) string {
+	if len(domains) == 0 {
+		return "-"
+	}
+	var size uint64
+	uniform := true
+	for i, d := range domains {
+		if i == 0 {
+			size = d.GetSizeBytes()
+		} else if d.GetSizeBytes() != size {
+			uniform = false
+		}
+	}
+	if uniform && size > 0 {
+		return fmt.Sprintf("%d x %s", len(domains), estimate.Human(size))
+	}
+	return strconv.Itoa(len(domains))
 }

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Tip from '#lib/ui/Tip.svelte';
 
-	export type Segment = { kind: 'instance' | 'reservation' | 'other' | 'free' | 'used' | 'planned' | 'warning'; label: string; bytes: number };
+	export type Segment = { kind: 'instance' | 'reservation' | 'other' | 'free' | 'used' | 'planned' | 'compute' | 'warning'; label: string; bytes: number };
 
 	let {
 		segments,
@@ -59,6 +59,9 @@
 	}
 	.planned {
 		background: repeating-linear-gradient(135deg, var(--nebu-steel) 0 3px, transparent 3px 6px);
+	}
+	.compute {
+		background: repeating-linear-gradient(135deg, var(--neo-color-warning) 0 3px, transparent 3px 6px);
 	}
 	.other {
 		background: var(--nebu-text-muted);

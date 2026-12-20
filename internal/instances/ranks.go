@@ -133,9 +133,13 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 	reqAff := p.affinity()
 	var plans []*affinity.Plan
 	var appliedList []affinity.Applied
+	var adjustedArgs [][]string
+	var adjustedParams []map[string]string
 	if affinity.Enabled(reqAff) {
 		plans = make([]*affinity.Plan, len(cmds))
 		appliedList = make([]affinity.Applied, len(cmds))
+		adjustedArgs = make([][]string, len(cmds))
+		adjustedParams = make([]map[string]string, len(cmds))
 	}
 	var handles []launch.Handle
 	for i, cmd := range cmds {
@@ -162,7 +166,19 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 				if len(cmds) > 1 {
 					prefix = fmt.Sprintf("rank %d affinity", i)
 				}
-				h.Logf("%s plan: nodes %s, CPUs %s, mem %s", prefix, affinity.FormatList(plan.TargetNodes), affinity.FormatList(plan.TargetCPUs), affinity.FormatMemoryPolicy(plan.MemoryPolicy))
+				helper := p != nil && p.role.Helper
+				updatedArgs, updatedParams, threadsSet := coordinateAffinityLaunch(rec.GetRuntimeId(), helper, plan, spec.Args, cmd.Params)
+				if threadsSet > 0 {
+					spec.Args = updatedArgs
+					adjustedArgs[i] = updatedArgs
+					adjustedParams[i] = updatedParams
+					h.Logf("%s set unset threads to %d matching pinned CPUs", prefix, threadsSet)
+				}
+				if len(plan.TargetCacheDomains) > 0 {
+					h.Logf("%s plan: nodes %s, CCDs %s, CPUs %s, mem %s", prefix, affinity.FormatList(plan.TargetNodes), affinity.FormatList(plan.TargetCacheDomains), affinity.FormatList(plan.TargetCPUs), affinity.FormatMemoryPolicy(plan.MemoryPolicy))
+				} else {
+					h.Logf("%s plan: nodes %s, CPUs %s, mem %s", prefix, affinity.FormatList(plan.TargetNodes), affinity.FormatList(plan.TargetCPUs), affinity.FormatMemoryPolicy(plan.MemoryPolicy))
+				}
 				for _, w := range plan.Warnings {
 					h.Logf("%s warning: %s", prefix, w)
 				}
@@ -190,8 +206,17 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 	gen := rec.GetGeneration()
 	in.update(func(r *v1.Instance) {
 		r.Pid = int32(handles[0].Pid())
+		if len(adjustedArgs) > 0 && adjustedArgs[0] != nil {
+			r.Command = append([]string{cmds[0].Command}, adjustedArgs[0]...)
+		}
+		if len(adjustedParams) > 0 && adjustedParams[0] != nil {
+			r.Params = adjustedParams[0]
+		}
 		for i, rr := range r.GetRanks() {
 			rr.Pid = int32(handles[i].Pid())
+			if i < len(adjustedArgs) && adjustedArgs[i] != nil {
+				rr.Command = append([]string{cmds[i].Command}, adjustedArgs[i]...)
+			}
 		}
 		r.Conditions = SetCondition(r.Conditions, CondLaunched, true, ReasonRunning, pidsText(r), gen)
 	})

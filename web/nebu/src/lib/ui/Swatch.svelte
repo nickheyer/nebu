@@ -25,6 +25,9 @@
 	.planned {
 		background: repeating-linear-gradient(135deg, var(--nebu-steel) 0 3px, transparent 3px 6px);
 	}
+	.compute {
+		background: repeating-linear-gradient(135deg, var(--neo-color-warning) 0 3px, transparent 3px 6px);
+	}
 	.other {
 		background: var(--nebu-text-muted);
 	}

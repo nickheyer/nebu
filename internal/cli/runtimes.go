@@ -12,6 +12,7 @@ import (
 
 	"connectrpc.com/connect"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/text"
 )
 
@@ -109,9 +110,44 @@ func runRuntimesInstalls(ctx context.Context, e *env, args []string) error {
 func installsTable(w io.Writer, list []*v1.Install) {
 	var rows [][]string
 	for _, in := range list {
-		rows = append(rows, []string{in.GetId(), in.GetRuntimeId(), text.Enum(in.GetKind()), in.GetVersion(), in.GetPath(), compact(in.GetFacts())})
+		rows = append(rows, []string{in.GetId(), in.GetRuntimeId(), text.Enum(in.GetKind()), in.GetVersion(), in.GetPath(), installCapabilities(in.GetFacts()), compact(otherInstallFacts(in.GetFacts()))})
 	}
-	table(w, []string{"ID", "RUNTIME", "KIND", "VERSION", "PATH", "FACTS"}, rows)
+	table(w, []string{"ID", "RUNTIME", "KIND", "VERSION", "PATH", "CAPABILITIES", "FACTS"}, rows)
+}
+
+func installCapabilities(facts map[string]string) string {
+	var caps []string
+	if b := strings.TrimSpace(facts[runtimes.FactBench]); b != "" {
+		caps = append(caps, "bench="+filepath.Base(b))
+	}
+	if strings.TrimSpace(facts["moe_cache"]) != "" {
+		caps = append(caps, "moe_cache")
+	}
+	if st := strings.TrimSpace(facts[runtimes.FactSpecTypes]); st != "" {
+		caps = append(caps, "spec_types="+st)
+	}
+	if feat := strings.TrimSpace(facts[runtimes.FactFeatures]); feat != "" {
+		caps = append(caps, "features="+feat)
+	}
+	if len(caps) == 0 {
+		return "-"
+	}
+	return strings.Join(caps, " ")
+}
+
+func otherInstallFacts(facts map[string]string) map[string]string {
+	if len(facts) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(facts))
+	for k, v := range facts {
+		switch k {
+		case runtimes.FactBench, runtimes.FactSpecTypes, runtimes.FactFeatures, "moe_cache":
+			continue
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func runRuntimesAdopt(ctx context.Context, e *env, args []string) error {

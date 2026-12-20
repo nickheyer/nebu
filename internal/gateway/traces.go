@@ -425,6 +425,24 @@ func (s *traceSink) result(res *chat.Result) {
 	if res.Usage.DraftOffered > 0 {
 		s.t.DraftOffered, s.t.DraftAccepted = uint32(res.Usage.DraftOffered), uint32(res.Usage.DraftAccepted)
 	}
+	if res.Usage.PromptEvalMs > 0 {
+		s.t.PromptEvalMs = res.Usage.PromptEvalMs
+	}
+	if res.Usage.PredictMs > 0 {
+		s.t.PredictMs = res.Usage.PredictMs
+	}
+	if res.Usage.PromptTokensPerSecond > 0 {
+		s.t.PromptTokensPerSecond = res.Usage.PromptTokensPerSecond
+	}
+	if res.Usage.PredictTokensPerSecond > 0 {
+		s.t.PredictTokensPerSecond = res.Usage.PredictTokensPerSecond
+	}
+	if res.Usage.PromptEvalTokens > 0 {
+		s.t.PromptEvalTokens = uint32(res.Usage.PromptEvalTokens)
+	}
+	if res.Usage.PredictTokens > 0 {
+		s.t.PredictTokens = uint32(res.Usage.PredictTokens)
+	}
 	if s.keep && res.Text != "" && s.text.Len() == 0 {
 		s.text.WriteString(res.Text)
 	}

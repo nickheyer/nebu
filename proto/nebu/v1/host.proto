@@ -84,6 +84,18 @@ message ProbeResult {
   string description = 4;
 }
 
+// Shared last-level cache domain (such as an AMD Zen CCD or L3 cluster) within a NUMA node.
+message CacheDomain {
+  // Zero-based domain index within its NUMA node, ordered by lowest logical CPU ID.
+  uint32 id = 1;
+  // Shared cache size in bytes, zero when unknown.
+  uint64 size_bytes = 2;
+  // Logical CPU IDs sharing this cache domain, intersected with the process's allowed CPUs.
+  repeated uint32 cpus = 3;
+  // One logical CPU per physical core in this cache domain, intersected with allowed CPUs.
+  repeated uint32 physical_cpus = 4;
+}
+
 // One NUMA node probed on the host.
 message NumaNode {
   uint32 id = 1;
@@ -95,6 +107,8 @@ message NumaNode {
   uint64 memory_total_bytes = 4;
   // Free host memory on this NUMA node in bytes, zero when unknown.
   uint64 memory_free_bytes = 5;
+  // Shared L3/CCD cache domains within this NUMA node, empty when cache topology is unavailable.
+  repeated CacheDomain cache_domains = 6;
 }
 
 // Host NUMA topology and container syscall permissions for process placement.

@@ -42,8 +42,14 @@ type Pick struct {
 	Err error
 }
 
-// Pulls reports whether the part needs downloading.
-func (p Pick) Pulls() bool { return p.Stored == nil && !p.Bundled && p.Err == nil && p.Group != nil }
+// Pulls reports whether the part downloads automatically with the model.
+// Optional draft sidecars are opt-in and never pulled automatically.
+func (p Pick) Pulls() bool {
+	if p.Fill.Slot == blueprint.SlotDraft && !p.Fill.Required {
+		return false
+	}
+	return p.Stored == nil && !p.Bundled && p.Err == nil && p.Group != nil
+}
 
 // Artifacts returns selected files or all files in the group.
 func (p Pick) Artifacts() []*v1.Artifact {
@@ -53,16 +59,20 @@ func (p Pick) Artifacts() []*v1.Artifact {
 	return GroupArtifacts(p.Group)
 }
 
-// Bytes returns the download size.
-func (p Pick) Bytes() uint64 {
-	if !p.Pulls() {
-		return 0
-	}
+func (p Pick) artifactBytes() uint64 {
 	var n uint64
 	for _, a := range p.Artifacts() {
 		n += a.GetSizeBytes()
 	}
 	return n
+}
+
+// Bytes returns the automatic download size.
+func (p Pick) Bytes() uint64 {
+	if !p.Pulls() {
+		return 0
+	}
+	return p.artifactBytes()
 }
 
 func (p Pick) Proto() *v1.Part {
@@ -80,9 +90,24 @@ func (p Pick) Proto() *v1.Part {
 		out.SourceId, out.Repo, out.Revision, out.Group = p.Stored.GetSourceId(), p.Stored.GetRepo(), p.Stored.GetRevision(), p.Stored.GetGroup()
 		out.SizeBytes = p.Stored.GetBytes()
 		out.Subfolder = p.Subfolder
+		if len(p.Files) > 0 {
+			var n uint64
+			for _, a := range p.Files {
+				out.Paths = append(out.Paths, a.GetPath())
+				n += a.GetSizeBytes()
+			}
+			if n > 0 {
+				out.SizeBytes = n
+			}
+		}
 	case p.Group != nil:
-		out.SourceId, out.Repo, out.Revision, out.Group = p.Source.Spec().GetId(), p.Model.GetRepo(), p.Model.GetRevision(), p.Group.Name
-		out.SizeBytes = p.Bytes()
+		if p.Source != nil {
+			out.SourceId = p.Source.Spec().GetId()
+		} else {
+			out.SourceId = p.Model.GetSourceId()
+		}
+		out.Repo, out.Revision, out.Group = p.Model.GetRepo(), p.Model.GetRevision(), p.Group.Name
+		out.SizeBytes = p.artifactBytes()
 		out.Subfolder = p.Subfolder
 		for _, a := range p.Files {
 			out.Paths = append(out.Paths, a.GetPath())
@@ -180,7 +205,7 @@ func (i *Inspector) Parts(ctx context.Context, src sources.Source, model *v1.Mod
 		return plan, nil
 	}
 	if plan.Family.ID == blueprint.Language {
-		plan.Picks = i.languagePicks(plan.Family, g)
+		plan.Picks = i.languagePicksFor(src, model, plan.Family, g)
 		return plan, nil
 	}
 	if plan.Family.ID == blueprint.Speech {
@@ -251,8 +276,12 @@ func (p *Pick) carries(fill blueprint.Fill, t blueprint.Target) bool {
 }
 
 // Language model parts are bundled in the group. Self-contained formats (e.g. GGUF, NeMo) embed config
-// and tokenizer data. A projector is included when present.
+// and tokenizer data. Projectors and optional draft sidecars are included when present.
 func (i *Inspector) languagePicks(f *blueprint.Family, g *formats.Group) []Pick {
+	return i.languagePicksFor(nil, nil, f, g)
+}
+
+func (i *Inspector) languagePicksFor(src sources.Source, model *v1.Model, f *blueprint.Family, g *formats.Group) []Pick {
 	selfContained := i.Formats != nil && formats.IsSelfContained(i.Formats.Get(g.FormatID))
 	var out []Pick
 	for _, fill := range f.Fills {
@@ -269,6 +298,13 @@ func (i *Inspector) languagePicks(f *blueprint.Family, g *formats.Group) []Pick 
 				continue
 			}
 			pick.Bundled = true
+		case blueprint.SlotDraft:
+			dp, ok := i.draftPick(src, model, g, fill)
+			if !ok {
+				continue
+			}
+			out = append(out, dp)
+			continue
 		}
 		if !pick.Bundled {
 			pick.Err = fmt.Errorf("group has no %s", blueprint.Label(fill.Slot))
@@ -276,6 +312,201 @@ func (i *Inspector) languagePicks(f *blueprint.Family, g *formats.Group) []Pick 
 		out = append(out, pick)
 	}
 	return out
+}
+
+// Finds an optional companion draft or MTP sidecar in the same repository.
+func (i *Inspector) draftPick(src sources.Source, model *v1.Model, g *formats.Group, fill blueprint.Fill) (Pick, bool) {
+	candidates := g.Files[v1.ArtifactRole_ARTIFACT_ROLE_DRAFT]
+	if len(candidates) == 0 && model != nil && g.FormatID == "gguf" {
+		for _, a := range model.GetArtifacts() {
+			if a.GetRole() == v1.ArtifactRole_ARTIFACT_ROLE_DRAFT && a.GetFormatId() == g.FormatID {
+				candidates = append(candidates, a)
+			}
+		}
+	}
+	if len(candidates) > 0 {
+		files := i.selectDraftFiles(model, g, candidates)
+		pick := Pick{Fill: fill, Files: files}
+		if model != nil {
+			if sm := i.storedHolding(model.GetSourceId(), model.GetRepo(), files); sm != nil {
+				pick.Stored = sm
+				return pick, true
+			}
+		}
+		pick.Source, pick.Model, pick.Group = src, model, g
+		return pick, true
+	}
+	if model == nil || i.Formats == nil || g.FormatID != "gguf" || isDraftGroup(g) {
+		return Pick{}, false
+	}
+	var siblings []*formats.Group
+	for _, sg := range i.Formats.Groups(model) {
+		if sg.FormatID != "gguf" || same(sg, g) || len(sg.Weights) == 0 || !isDraftGroup(sg) {
+			continue
+		}
+		siblings = append(siblings, sg)
+	}
+	if len(siblings) == 0 {
+		return Pick{}, false
+	}
+	sort.SliceStable(siblings, func(a, b int) bool {
+		sa, sb := siblings[a], siblings[b]
+		storedA := i.stored(model.GetSourceId(), model.GetRepo(), sa.Name) != nil
+		storedB := i.stored(model.GetSourceId(), model.GetRepo(), sb.Name) != nil
+		if storedA != storedB {
+			return storedA
+		}
+		matchA, matchB := groupMatchesName(sa, g.Name), groupMatchesName(sb, g.Name)
+		if matchA != matchB {
+			return matchA
+		}
+		dirA, dirB := sa.Root == g.Root, sb.Root == g.Root
+		if dirA != dirB {
+			return dirA
+		}
+		return sa.Name < sb.Name
+	})
+	best := siblings[0]
+	pick := Pick{Fill: fill}
+	if sm := i.stored(model.GetSourceId(), model.GetRepo(), best.Name); sm != nil {
+		pick.Stored = sm
+		return pick, true
+	}
+	pick.Source, pick.Model, pick.Group = src, model, best
+	return pick, true
+}
+
+// Groups draft candidates by shard stem and returns the best match for g.
+func (i *Inspector) selectDraftFiles(model *v1.Model, g *formats.Group, candidates []*v1.Artifact) []*v1.Artifact {
+	type stemGroup struct {
+		stem  string
+		files []*v1.Artifact
+	}
+	byStem := map[string]*stemGroup{}
+	var groups []*stemGroup
+	for _, a := range candidates {
+		stem := formats.Stem(a.GetPath())
+		sg, ok := byStem[stem]
+		if !ok {
+			sg = &stemGroup{stem: stem}
+			byStem[stem] = sg
+			groups = append(groups, sg)
+		}
+		sg.files = append(sg.files, a)
+	}
+	for _, sg := range groups {
+		sort.SliceStable(sg.files, func(a, b int) bool { return sg.files[a].GetPath() < sg.files[b].GetPath() })
+	}
+	sort.SliceStable(groups, func(a, b int) bool {
+		ga, gb := groups[a], groups[b]
+		if model != nil {
+			sa := i.storedHolding(model.GetSourceId(), model.GetRepo(), ga.files) != nil
+			sb := i.storedHolding(model.GetSourceId(), model.GetRepo(), gb.files) != nil
+			if sa != sb {
+				return sa
+			}
+		}
+		ma, mb := matchesGroupName(ga.stem, g.Name), matchesGroupName(gb.stem, g.Name)
+		if ma != mb {
+			return ma
+		}
+		da, _ := formats.Split(ga.files[0].GetPath())
+		db, _ := formats.Split(gb.files[0].GetPath())
+		if (da == g.Root) != (db == g.Root) {
+			return da == g.Root
+		}
+		return ga.files[0].GetPath() < gb.files[0].GetPath()
+	})
+	return groups[0].files
+}
+
+// Returns the stored model in sourceID/repo holding every path in files, or nil.
+func (i *Inspector) storedHolding(sourceID, repo string, files []*v1.Artifact) *v1.StoredModel {
+	if i.Stored == nil || len(files) == 0 {
+		return nil
+	}
+	list, err := i.Stored()
+	if err != nil {
+		return nil
+	}
+	for _, m := range list {
+		if m.GetSourceId() != sourceID || m.GetRepo() != repo {
+			continue
+		}
+		have := map[string]bool{}
+		for _, sa := range m.GetArtifacts() {
+			have[sa.GetArtifact().GetPath()] = true
+		}
+		all := true
+		for _, a := range files {
+			if !have[a.GetPath()] {
+				all = false
+				break
+			}
+		}
+		if all {
+			return m
+		}
+	}
+	return nil
+}
+
+// Reports whether s contains a standalone mtp or draft token.
+func hasDraftToken(s string) bool {
+	for _, tok := range blueprint.Tokens(s) {
+		if tok == "mtp" || tok == "draft" {
+			return true
+		}
+	}
+	return false
+}
+
+// Reports whether a group's name or weight paths carry a standalone mtp or draft token.
+func isDraftGroup(g *formats.Group) bool {
+	if hasDraftToken(g.Name) {
+		return true
+	}
+	for _, w := range g.Weights {
+		if hasDraftToken(w.GetPath()) {
+			return true
+		}
+	}
+	return false
+}
+
+// Reports whether a sibling group matches the target group's quantization tokens.
+func groupMatchesName(g *formats.Group, name string) bool {
+	if matchesGroupName(g.Name, name) {
+		return true
+	}
+	for _, w := range g.Weights {
+		if matchesGroupName(w.GetPath(), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// Reports whether s contains the consecutive tokens of groupName.
+func matchesGroupName(s, groupName string) bool {
+	want := blueprint.Tokens(groupName)
+	if len(want) == 0 {
+		return false
+	}
+	have := blueprint.Tokens(s)
+	for i := 0; i+len(want) <= len(have); i++ {
+		match := true
+		for j := range want {
+			if have[i+j] != want[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // Resolves a slot from the store, the model's repository, then blueprint

@@ -2,15 +2,20 @@ package instances
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/nickheyer/nebu/internal/tasks"
 	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"google.golang.org/protobuf/proto"
 )
+
+const mmapMempolicyWarning = "NUMA memory policy is set with mmap weight loading; file-backed page cache may reside on remote nodes (consider load_mode=none or dio)"
 
 // The process affinity policy this launch carries from its seat or slot, nil when unconfigured.
 func (p *prepared) affinity() *v1.Affinity {
@@ -162,7 +167,7 @@ func aggregateAffinityReports(reports []*v1.AffinityReport) *v1.AffinityReport {
 	}
 	type totals struct{ bytes, anon, file uint64 }
 	byNode := map[uint32]*totals{}
-	var targetNodes, targetCPUs []uint32
+	var targetNodes, targetCPUs, targetCacheDomains []uint32
 	var obsCPUs, obsPols, details []string
 	seenCPU, seenPol, seenWarn := map[string]bool{}, map[string]bool{}, map[string]bool{}
 
@@ -178,6 +183,7 @@ func aggregateAffinityReports(reports []*v1.AffinityReport) *v1.AffinityReport {
 		}
 		targetNodes = append(targetNodes, r.GetTargetNodes()...)
 		targetCPUs = append(targetCPUs, r.GetTargetCpus()...)
+		targetCacheDomains = append(targetCacheDomains, r.GetTargetCacheDomains()...)
 		if c := r.GetObservedCpus(); c != "" && !seenCPU[c] {
 			seenCPU[c] = true
 			obsCPUs = append(obsCPUs, c)
@@ -212,6 +218,8 @@ func aggregateAffinityReports(reports []*v1.AffinityReport) *v1.AffinityReport {
 	out.TargetNodes = slices.Compact(targetNodes)
 	slices.Sort(targetCPUs)
 	out.TargetCpus = slices.Compact(targetCPUs)
+	slices.Sort(targetCacheDomains)
+	out.TargetCacheDomains = slices.Compact(targetCacheDomains)
 	out.ObservedCpus = strings.Join(obsCPUs, "; ")
 	out.ObservedMemoryPolicy = strings.Join(obsPols, "; ")
 
@@ -248,4 +256,140 @@ func aggregateAffinityReports(reports []*v1.AffinityReport) *v1.AffinityReport {
 	}
 	out.Detail = strings.Join(details, "; ")
 	return out
+}
+
+// Coordinates llama.cpp launch arguments with a resolved affinity plan: sets unset/default
+// threads to match pinned CPUs and appends a non-blocking warning when bind/preferred NUMA
+// memory policy is combined with mmap weight loading.
+func coordinateAffinityLaunch(runtimeID string, helper bool, plan *affinity.Plan, args []string, params map[string]string) ([]string, map[string]string, int) {
+	if plan == nil || runtimeID != "llamacpp" || helper {
+		return args, nil, 0
+	}
+	updatedArgs := args
+	var updatedParams map[string]string
+	var threadsSet int
+	if plan.ApplyCPU && len(plan.TargetCPUs) > 0 {
+		if nextArgs, ok := applyAffinityThreads(args, params, len(plan.TargetCPUs)); ok {
+			updatedArgs = nextArgs
+			updatedParams = maps.Clone(params)
+			if updatedParams == nil {
+				updatedParams = map[string]string{}
+			}
+			updatedParams["threads"] = strconv.Itoa(len(plan.TargetCPUs))
+			threadsSet = len(plan.TargetCPUs)
+		}
+	}
+	if plan.ApplyMemory && (plan.MemoryPolicy == v1.MemoryPolicy_MEMORY_POLICY_BIND || plan.MemoryPolicy == v1.MemoryPolicy_MEMORY_POLICY_PREFERRED) {
+		if llamaUsesMmapWeightLoading(updatedArgs, params) {
+			plan.Warnings = append(plan.Warnings, mmapMempolicyWarning)
+		}
+	}
+	return updatedArgs, updatedParams, threadsSet
+}
+
+// Replaces default/non-positive --threads or -t flags with targetCPUs, or appends --threads
+// when unset. Leaves explicit positive thread counts and --threads-batch untouched.
+func applyAffinityThreads(args []string, params map[string]string, targetCPUs int) ([]string, bool) {
+	if targetCPUs <= 0 {
+		return args, false
+	}
+	type replacement struct {
+		idx    int
+		prefix string
+	}
+	var replace []replacement
+	sawFlag := false
+
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--threads" || a == "-t":
+			sawFlag = true
+			if i+1 >= len(args) {
+				return args, false
+			}
+			n, err := strconv.Atoi(strings.TrimSpace(args[i+1]))
+			if err != nil || n > 0 {
+				return args, false
+			}
+			replace = append(replace, replacement{idx: i + 1})
+			i++
+		case strings.HasPrefix(a, "--threads="):
+			sawFlag = true
+			n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(a, "--threads=")))
+			if err != nil || n > 0 {
+				return args, false
+			}
+			replace = append(replace, replacement{idx: i, prefix: "--threads="})
+		case strings.HasPrefix(a, "-t="):
+			sawFlag = true
+			n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(a, "-t=")))
+			if err != nil || n > 0 {
+				return args, false
+			}
+			replace = append(replace, replacement{idx: i, prefix: "-t="})
+		case len(a) > 2 && strings.HasPrefix(a, "-t"):
+			n, err := strconv.Atoi(a[2:])
+			if err != nil {
+				continue
+			}
+			sawFlag = true
+			if n > 0 {
+				return args, false
+			}
+			replace = append(replace, replacement{idx: i, prefix: "-t"})
+		}
+	}
+	if !sawFlag && params != nil {
+		if v := strings.TrimSpace(params["threads"]); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				return args, false
+			}
+		}
+	}
+
+	out := slices.Clone(args)
+	val := strconv.Itoa(targetCPUs)
+	if len(replace) > 0 {
+		for _, r := range replace {
+			out[r.idx] = r.prefix + val
+		}
+		return out, true
+	}
+	return append(out, "--threads", val), true
+}
+
+// Reports whether llama.cpp weight loading relies on mmap (unset, auto, mmap, or mmap+mlock)
+// rather than private/direct I/O loading (none, dio, or mlock without mmap).
+func llamaUsesMmapWeightLoading(args []string, params map[string]string) bool {
+	usesMmap := true
+	if params != nil {
+		if mode := strings.TrimSpace(params["load_mode"]); mode != "" {
+			usesMmap = loadModeUsesMmap(mode)
+		}
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--no-mmap" || a == "--direct-io" || a == "-dio":
+			usesMmap = false
+		case a == "--mmap":
+			usesMmap = true
+		case a == "--load-mode" && i+1 < len(args):
+			usesMmap = loadModeUsesMmap(args[i+1])
+			i++
+		case strings.HasPrefix(a, "--load-mode="):
+			usesMmap = loadModeUsesMmap(strings.TrimPrefix(a, "--load-mode="))
+		}
+	}
+	return usesMmap
+}
+
+func loadModeUsesMmap(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "none", "dio", "mlock":
+		return false
+	default:
+		return true
+	}
 }

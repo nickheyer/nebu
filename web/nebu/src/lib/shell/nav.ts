@@ -31,7 +31,7 @@ export const pages: NavPage[] = [
 	{ id: 'chat', path: '/chat', label: 'Chat', icon: ChatsCircleIcon, roles: everyone, match: ['/chat'], bottom: true },
 	{ id: 'voices', path: '/voices', label: 'Voices', icon: UserSoundIcon, roles: everyone, match: ['/voices'] },
 	{ id: 'models', path: '/models', label: 'Models', icon: CubeIcon, roles: operators, match: ['/models', '/discover'], morpheus: true },
-	{ id: 'serve', path: '/serve', label: 'Serve', icon: PlayIcon, roles: operators, match: ['/serve', '/runtimes'], bottom: true, morpheus: true },
+	{ id: 'serve', path: '/serve', label: 'Serve', icon: PlayIcon, roles: operators, match: ['/serve', '/runtimes', '/benchmarks'], bottom: true, morpheus: true },
 	{ id: 'gateway', path: '/traffic', label: 'Gateway', icon: TreeStructureIcon, roles: operators, match: ['/gateway', '/traffic'], bottom: true, morpheus: true },
 	{ id: 'mesh', path: '/mesh', label: 'Mesh', icon: ShareNetworkIcon, roles: operators, match: ['/mesh'], morpheus: true },
 	{ id: 'bots', path: '/bots', label: 'Bots', icon: RobotIcon, roles: operators, match: ['/bots'] },

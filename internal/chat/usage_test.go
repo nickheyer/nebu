@@ -230,3 +230,48 @@ func TestRetryAfter(t *testing.T) {
 		t.Fatal("a failure with no wait set Retry-After")
 	}
 }
+
+func TestOpenAITimingsPopulateUsage(t *testing.T) {
+	req := &Request{Kind: Chat, Model: "m"}
+	body := `{"id":"chatcmpl-1","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":48},"timings":{"cache_n":64,"prompt_n":36,"prompt_ms":125.5,"prompt_per_second":286.85,"predicted_n":48,"predicted_ms":2413.4,"predicted_per_second":19.89,"draft_n":12,"draft_n_accepted":9}}`
+	r, err := openai{}.ParseResult(req, []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := r.Usage
+	if u.Cached != 64 || u.PromptEvalTokens != 36 || u.PromptEvalMs != 125.5 || u.PromptTokensPerSecond != 286.85 || u.PredictTokens != 48 || u.PredictMs != 2413.4 || u.PredictTokensPerSecond != 19.89 || u.DraftOffered != 12 || u.DraftAccepted != 9 {
+		t.Fatalf("non-streaming timings usage = %+v", u)
+	}
+
+	// Missing per-second fields derive throughput from token counts and durations.
+	derivedBody := `{"id":"chatcmpl-2","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":10},"timings":{"prompt_n":50,"prompt_ms":250,"prompt_per_second":null,"predicted_n":10,"predicted_ms":500}}`
+	r, err = openai{}.ParseResult(req, []byte(derivedBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Usage.PromptTokensPerSecond != 200 || r.Usage.PredictTokensPerSecond != 20 {
+		t.Fatalf("derived rates = (%v, %v), want (200, 20)", r.Usage.PromptTokensPerSecond, r.Usage.PredictTokensPerSecond)
+	}
+
+	// Streaming preserves timings even when a subsequent usage chunk omits or nulls timings.
+	sse := "data: {\"id\":\"chatcmpl-3\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":null}]}\n\n" +
+		"data: {\"id\":\"chatcmpl-3\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"cache_n\":16,\"prompt_n\":24,\"prompt_ms\":120.0,\"prompt_per_second\":200.0,\"predicted_n\":40,\"predicted_ms\":2000.0,\"predicted_per_second\":20.0,\"draft_n\":8,\"draft_n_accepted\":6}}\n\n" +
+		"data: {\"id\":\"chatcmpl-3\",\"model\":\"m\",\"choices\":[],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":40},\"timings\":null}\n\n" +
+		"data: [DONE]\n\n"
+	var stopped *Result
+	if err := (openai{}).ParseStream(strings.NewReader(sse), func(ev Event) error {
+		if ev.Kind == Stopped {
+			stopped = ev.Res
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if stopped == nil {
+		t.Fatal("stream did not stop")
+	}
+	su := stopped.Usage
+	if su.In != 40 || su.Out != 40 || su.Cached != 16 || su.PromptEvalTokens != 24 || su.PromptEvalMs != 120.0 || su.PromptTokensPerSecond != 200.0 || su.PredictTokens != 40 || su.PredictMs != 2000.0 || su.PredictTokensPerSecond != 20.0 || su.DraftOffered != 8 || su.DraftAccepted != 6 {
+		t.Fatalf("streaming timings usage = %+v", su)
+	}
+}

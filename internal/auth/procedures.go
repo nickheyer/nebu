@@ -43,6 +43,12 @@ var procedures = map[string]rule{
 	nebuv1connect.AuthServiceStartSignInProcedure:         needInference,
 	nebuv1connect.AuthServiceFinishSignInProcedure:        needInference,
 
+	nebuv1connect.BenchmarkServiceRunBenchmarkProcedure:      needOperate,
+	nebuv1connect.BenchmarkServiceListBenchmarksProcedure:    needRead,
+	nebuv1connect.BenchmarkServiceGetBenchmarkProcedure:      needRead,
+	nebuv1connect.BenchmarkServiceDeleteBenchmarkProcedure:   needOperate,
+	nebuv1connect.BenchmarkServiceCompareBenchmarksProcedure: needRead,
+
 	nebuv1connect.BotServiceListBotsProcedure:        needRead,
 	nebuv1connect.BotServiceGetBotProcedure:          needRead,
 	nebuv1connect.BotServiceListBotActivityProcedure: needRead,

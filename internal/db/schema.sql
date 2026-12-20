@@ -118,7 +118,8 @@ CREATE TABLE instance_plans (
   overhead_bytes INTEGER NOT NULL,
   detail TEXT NOT NULL DEFAULT '',
   overhead_delta REAL NOT NULL DEFAULT 0,
-  serving_bytes INTEGER NOT NULL DEFAULT 0
+  serving_bytes INTEGER NOT NULL DEFAULT 0,
+  compute_bytes INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE instance_plan_pools (
@@ -854,3 +855,24 @@ CREATE TABLE traces (
 CREATE INDEX traces_by_started ON traces (started_at);
 CREATE INDEX traces_by_owner ON traces (owner, started_at);
 CREATE INDEX traces_by_route ON traces (route, started_at);
+
+-- Benchmark runs and parameter sweeps, indexed columns beside the full protobuf record
+CREATE TABLE benchmarks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  kind INTEGER NOT NULL DEFAULT 0,
+  state INTEGER NOT NULL DEFAULT 0,
+  task_id TEXT NOT NULL DEFAULT '',
+  slot_id TEXT NOT NULL DEFAULT '',
+  instance_id TEXT NOT NULL DEFAULT '',
+  repo TEXT NOT NULL DEFAULT '',
+  weight_group TEXT NOT NULL DEFAULT '',
+  runtime_id TEXT NOT NULL DEFAULT '',
+  install_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  finished_at TEXT,
+  record BLOB NOT NULL
+);
+CREATE INDEX benchmarks_by_created ON benchmarks (created_at);
+CREATE INDEX benchmarks_by_slot ON benchmarks (slot_id, created_at);
+CREATE INDEX benchmarks_by_install ON benchmarks (install_id, created_at);

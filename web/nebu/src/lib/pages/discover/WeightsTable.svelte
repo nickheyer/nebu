@@ -1,9 +1,14 @@
 <script lang="ts">
+	import { SvelteMap } from 'svelte/reactivity';
+	import { isCancel, rpc } from '#lib/api/transport.js';
 	import { bytes } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
-	import type { Model } from '#lib/proto/nebu/v1/model_pb.js';
+	import type { Part } from '#lib/proto/nebu/v1/estimate_pb.js';
+	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
+	import { ArtifactRole, type Model } from '#lib/proto/nebu/v1/model_pb.js';
 	import Empty from '#lib/ui/Empty.svelte';
 	import RowAction from '#lib/ui/RowAction.svelte';
+	import StateWord from '#lib/ui/StateWord.svelte';
 	import Tip from '#lib/ui/Tip.svelte';
 	import PullButton from '#lib/pages/discover/PullButton.svelte';
 	import { weightGroups } from '#lib/pages/discover/discover.js';
@@ -18,7 +23,68 @@
 
 	const groups = $derived(weightGroups(model));
 	const stored = $derived(new Set([...live.models.values()].filter((m) => m.sourceId === sourceId && m.repo === repo).map((m) => m.group)));
+	const storedFiles = $derived(
+		new Set([...live.models.values()].filter((m) => m.sourceId === sourceId && m.repo === repo).flatMap((m) => m.artifacts.map((a) => a.artifact?.path ?? '')))
+	);
 	const contexts = new Contexts();
+
+	// Only probe Parts for optional MTP/draft companions when the repository carries draft artifacts or MTP/draft group tokens
+	const hasDraftCandidates = $derived(
+		model.artifacts.some(
+			(a) =>
+				a.role === ArtifactRole.DRAFT ||
+				/(?:^|[^a-z0-9])(mtp|draft)(?:$|[^a-z0-9])/i.test(a.path) ||
+				/(?:^|[^a-z0-9])(mtp|draft)(?:$|[^a-z0-9])/i.test(a.group)
+		)
+	);
+	const drafts = new SvelteMap<string, Part | null>();
+
+	// Resolves optional SlotDraft companions for visible weight groups without auto-pulling them
+	$effect(() => {
+		const src = sourceId;
+		const r = repo;
+		const rev = revision;
+		const list = groups;
+		drafts.clear();
+		if (!hasDraftCandidates || list.length === 0) return;
+		const abort = new AbortController();
+		let cursor = 0;
+		const run = async () => {
+			while (cursor < list.length && !abort.signal.aborted) {
+				const g = list[cursor++]!;
+				try {
+					const res = await rpc.estimate.parts({ sourceId: src, repo: r, revision: rev, group: g.name }, { signal: abort.signal });
+					if (abort.signal.aborted) return;
+					const draft = res.parts.find((p) => p.slot === 'draft' && !p.required && !p.bundled && !p.error) ?? null;
+					drafts.set(g.name, draft);
+				} catch (err) {
+					if (isCancel(err) || abort.signal.aborted) return;
+					drafts.set(g.name, null);
+				}
+			}
+		};
+		for (let w = 0; w < Math.min(3, list.length); w++) void run();
+		const off = live.on(EventKind.MODEL, () => {
+			if (abort.signal.aborted) return;
+			cursor = 0;
+			for (let w = 0; w < Math.min(3, list.length); w++) void run();
+		});
+		return () => {
+			off();
+			abort.abort();
+		};
+	});
+
+	function draftStored(p: Part): boolean {
+		if (p.stored) return true;
+		if (p.paths.length > 0) return p.paths.every((path) => storedFiles.has(path));
+		return p.group !== '' && stored.has(p.group);
+	}
+
+	function draftTarget(p: Part): string {
+		if (p.paths.length > 0) return p.paths.join(', ');
+		return p.group || p.name || 'draft companion';
+	}
 </script>
 
 {#if groups.length === 0}
@@ -35,7 +101,8 @@
 			{@const name = g.name || g.formatId}
 			{@const known = contexts.get({ sourceId, repo, revision, group: g.name })}
 			{@const what = known?.what}
-			<div class="row">
+			{@const draft = drafts.get(g.name)}
+			<div class="row" class:has-companion={draft != null}>
 				<span class="icon"><CubeIcon size={18} /></span>
 				<span class="name">
 					<span class="file"><span class="mono">{name}</span>{#if stored.has(g.name)}<Tip text="Stored" tag="span"><span class="stored" role="img" aria-label="Stored"><CheckCircleIcon size={16} weight="fill" /></span></Tip>{/if}</span>
@@ -52,6 +119,35 @@
 					{/if}
 				</span>
 			</div>
+			{#if draft}
+				{@const hasDraft = draftStored(draft)}
+				<div class="companion">
+					<span class="companion-info">
+						<StateWord label="optional MTP / draft" lamp="muted" />
+						<span class="mono companion-target">{draftTarget(draft)}</span>
+						{#if hasDraft}
+							<Tip text="Stored" tag="span"><span class="stored" role="img" aria-label="Stored"><CheckCircleIcon size={14} weight="fill" /></span></Tip>
+						{/if}
+					</span>
+					<span class="size">{draft.sizeBytes ? bytes(draft.sizeBytes) : ''}</span>
+					<span class="act">
+						{#if !hasDraft}
+							<PullButton
+								sourceId={draft.sourceId || sourceId}
+								repo={draft.repo || repo}
+								revision={draft.revision || revision}
+								group={draft.group}
+								paths={draft.paths}
+								alone
+								slot={draft.paths.length > 0 ? draft.slot || 'draft' : ''}
+								label="Pull"
+								name={draftTarget(draft)}
+								{nodeId}
+							/>
+						{/if}
+					</span>
+				</div>
+			{/if}
 		{/each}
 	</div>
 {/if}
@@ -91,6 +187,31 @@
 		padding-bottom: var(--nebu-space-1);
 		border-bottom: 1px solid var(--nebu-border);
 		animation: nebu-reveal 220ms var(--nebu-settle) backwards;
+	}
+	.row.has-companion {
+		border-bottom: 0;
+	}
+	.companion {
+		display: grid;
+		grid-template-columns: subgrid;
+		grid-column: 1 / -1;
+		align-items: center;
+		min-height: 34px;
+		padding: 0 var(--nebu-row-inset, var(--nebu-space-2)) var(--nebu-space-2);
+		border-bottom: 1px solid var(--nebu-border);
+	}
+	.companion-info {
+		grid-column: 2 / 4;
+		display: inline-flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		align-items: center;
+		min-width: 0;
+	}
+	.companion-target {
+		font-size: var(--nebu-text-caption);
+		color: var(--nebu-text-muted);
+		overflow-wrap: anywhere;
 	}
 	.icon {
 		display: inline-flex;
@@ -171,6 +292,9 @@
 		}
 		.cap {
 			display: inline;
+		}
+		.companion-info {
+			grid-column: 2 / 3;
 		}
 	}
 </style>

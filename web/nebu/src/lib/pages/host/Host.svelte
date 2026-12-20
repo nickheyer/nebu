@@ -7,7 +7,7 @@
 	import { live } from '#lib/live/events.svelte.js';
 	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
 	import type { GatewayStatus, Trace } from '#lib/proto/nebu/v1/gateway_pb.js';
-	import { DeviceKind, PoolKind, ProbeStatus, type Device, type ProbeResult, type ProcessUse, type Storage } from '#lib/proto/nebu/v1/host_pb.js';
+	import { DeviceKind, PoolKind, ProbeStatus, type CacheDomain, type Device, type ProbeResult, type ProcessUse, type Storage } from '#lib/proto/nebu/v1/host_pb.js';
 	import type { Instance } from '#lib/proto/nebu/v1/instance_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 
@@ -22,6 +22,7 @@
 	import MemoryLegend from '#lib/ui/MemoryLegend.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
 	import Sparkline from '#lib/ui/Sparkline.svelte';
+	import StateWord from '#lib/ui/StateWord.svelte';
 	import Swatch from '#lib/ui/Swatch.svelte';
 	import Tip from '#lib/ui/Tip.svelte';
 	import Card from '#lib/ui/layout/Card.svelte';
@@ -150,16 +151,67 @@
 		return [...(named ? [{ value: String(p.pid), tip: 'pid', mono: true }] : []), { value: bytes(p.bytes) }];
 	}
 
+	const pcieFactKeys = new Set(['pcie_gen', 'pcie_width', 'pcie_max_gen', 'pcie_max_width']);
+
+	function pcieLink(d: Device): { text: string; degraded: boolean } | undefined {
+		const gen = d.facts['pcie_gen'];
+		const width = d.facts['pcie_width'];
+		if (!gen && !width) return undefined;
+		const maxGen = d.facts['pcie_max_gen'];
+		const maxWidth = d.facts['pcie_max_width'];
+		const cur = [gen ? `Gen${gen}` : '', width ? `x${width}` : ''].filter(Boolean).join(' ');
+		const max = [maxGen ? `Gen${maxGen}` : '', maxWidth ? `x${maxWidth}` : ''].filter(Boolean).join(' ');
+		const degraded =
+			(gen !== undefined && maxGen !== undefined && Number(gen) < Number(maxGen)) ||
+			(width !== undefined && maxWidth !== undefined && Number(width) < Number(maxWidth));
+		return {
+			text: degraded && max ? `PCIe ${cur} (max ${max})` : `PCIe ${cur}`,
+			degraded
+		};
+	}
+
+	function barPcieLink(bar: PoolBar): { text: string; degraded: boolean } | undefined {
+		for (const d of bar.devices) {
+			if (d.kind === DeviceKind.CPU) continue;
+			const link = pcieLink(d);
+			if (link) return link;
+		}
+		return undefined;
+	}
+
 	function deviceRows(d: Device) {
+		const link = pcieLink(d);
 		return [
 			{ label: 'ID', value: d.id, mono: true, copy: true },
 			{ label: 'vendor', value: d.vendor },
 			{ label: 'name', value: d.name },
 			{ label: 'memory', value: d.memoryTotalBytes ? `${bytes(d.memoryTotalBytes - d.memoryFreeBytes)} of ${bytes(d.memoryTotalBytes)}` : poolMemory(d.poolId) },
+			...(link ? [{ label: 'PCIe link', value: link.text, mono: true, color: link.degraded ? ('warning' as const) : undefined }] : []),
 			...Object.entries(d.facts)
+				.filter(([k]) => !pcieFactKeys.has(k))
 				.sort(([a], [b]) => a.localeCompare(b))
 				.map(([k, v]) => ({ label: factLabel(k), value: v, mono: true }))
 		];
+	}
+
+	function formatL3(sizeBytes: bigint): string {
+		if (sizeBytes <= 0n) return '';
+		const mib = 1024n * 1024n;
+		if (sizeBytes >= mib) {
+			return sizeBytes % mib === 0n ? `${Number(sizeBytes / mib)} MiB` : `${(Number(sizeBytes) / Number(mib)).toFixed(1)} MiB`;
+		}
+		if (sizeBytes >= 1024n) return `${Math.round(Number(sizeBytes) / 1024)} KiB`;
+		return `${Number(sizeBytes)} B`;
+	}
+
+	function cacheDomainSummary(domains: CacheDomain[]): string {
+		if (!domains.length) return '';
+		const sizes = new Set(domains.map((d) => d.sizeBytes).filter((s) => s > 0n));
+		const cores = new Set(domains.map((d) => d.physicalCpus.length).filter((c) => c > 0));
+		const count = domains.length === 1 ? '1 CCD' : `${domains.length} CCDs`;
+		const l3 = sizes.size === 1 ? `${formatL3([...sizes][0]!)} L3` : '';
+		const per = cores.size === 1 ? `${[...cores][0]} cores/CCD` : '';
+		return [count, l3, per].filter(Boolean).join(' · ');
 	}
 
 	// The pool a device without memory of its own draws on
@@ -224,8 +276,12 @@
 </script>
 
 {#snippet deviceRow(bar: PoolBar)}
+	{@const link = barPcieLink(bar)}
 	<ListRow primary={bar.name || bar.label} primaryWidth="30ch">
 		{#snippet leading()}<span class="devlabel">{bar.label}</span>{/snippet}
+		{#snippet badges()}
+			{#if link}<StateWord label={link.text} lamp={link.degraded ? 'warning' : 'muted'} />{/if}
+		{/snippet}
 		{#snippet instrument()}
 			<div class="gauge">
 				<span class="track"><Bar segments={bar.segments} total={bar.total} format={(n) => bytes(n)} /></span>
@@ -308,9 +364,22 @@
 
 {#snippet numaCard()}
 	{#if profile?.numa && profile.numa.nodes.length > 0}
-		<Card title="NUMA topology" info="Host NUMA nodes and container syscall permissions for slot process affinity" flush>
-			<List head={{ primary: 'Node', secondary: 'Physical CPUs', facts: ['CPUs', 'Memory'] }}>
+		<Card title="NUMA topology" info="Host NUMA nodes, L3/CCD cache domains, and container syscall permissions for slot process affinity" flush>
+			<List head={{ primary: 'Node', secondary: 'Physical CPUs', facts: ['Cache domains', 'CPUs', 'Memory'] }}>
 				{#each profile.numa.nodes as n (n.id)}
+					{@const domainSummary = cacheDomainSummary(n.cacheDomains)}
+					{#snippet domainDetails()}
+						<div class="domains">
+							{#each n.cacheDomains as cd (cd.id)}
+								<span class="domain-chip">
+									<span class="domain-id">CCD {cd.id}</span>
+									{#if cd.sizeBytes > 0n}<span class="muted">{formatL3(cd.sizeBytes)} L3</span>{/if}
+									<span class="muted">{cd.physicalCpus.length || cd.cpus.length}c / {cd.cpus.length}t</span>
+									<span class="mono muted">{formatRanges(cd.cpus)}</span>
+								</span>
+							{/each}
+						</div>
+					{/snippet}
 					<ListRow
 						primary="node {n.id}"
 						primaryWidth="10ch"
@@ -318,9 +387,11 @@
 						secondaryKind="address"
 						secondaryWidth="16ch"
 						facts={[
+							{ value: domainSummary || '-' },
 							{ value: formatRanges(n.cpus), mono: true },
 							{ value: n.memoryTotalBytes ? bytes(n.memoryTotalBytes) : '-' }
 						]}
+						expand={n.cacheDomains.length > 0 ? domainDetails : undefined}
 					/>
 				{/each}
 			</List>
@@ -482,5 +553,23 @@
 	}
 	.legend {
 		padding: var(--nebu-space-3) var(--nebu-card-pad) var(--nebu-space-2);
+	}
+	.domains {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+	}
+	.domain-chip {
+		display: inline-flex;
+		gap: 6px;
+		align-items: center;
+		padding: 2px 8px;
+		font-size: var(--nebu-text-caption);
+		background: var(--nebu-surface-sunken);
+		border-radius: 4px;
+		box-shadow: var(--neo-box-shadow-inset-1);
+	}
+	.domain-id {
+		font-weight: 500;
 	}
 </style>

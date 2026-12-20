@@ -30,8 +30,11 @@ func (LlamaCpp) Source() Source {
 
 // cmake configures and drives the build, cc and c++ compile it
 func (LlamaCpp) Tools() []string { return []string{"cmake", "cc", "c++"} }
+
+// Facts lists host and device properties folded into the build identity hash, including CPU name
+// and ISA flags so native builds hash per host microarchitecture.
 func (LlamaCpp) Facts() []string {
-	return []string{"device.vendor", "device.compute_capability", "device.driver_version"}
+	return []string{"device.vendor", "device.name", "device.flags", "device.compute_capability", "device.driver_version"}
 }
 func (LlamaCpp) Vars() []Var {
 	return []Var{
@@ -134,10 +137,10 @@ func cmakeBuild(b *Build) []string {
 	return compile
 }
 
-// The server, the rpc server under whatever name this revision builds it, and the fit tool plans
-// are sized with, where the revision has one and the targets build it
+// Outputs lists the server, the rpc server under whatever name this revision builds it, the fit
+// sizing tool, and llama-bench where the revision provides them and the targets build them.
 func (LlamaCpp) Outputs() []string {
-	return []string{"build/bin/llama-server", "build/bin/*rpc-server*", "build/bin/llama-fit-param*"}
+	return []string{"build/bin/llama-server", "build/bin/*rpc-server*", "build/bin/llama-fit-param*", "build/bin/llama-bench*"}
 }
 func (LlamaCpp) Binary() string         { return "llama-server" }
 func (LlamaCpp) Timeout() time.Duration { return 3 * time.Hour }

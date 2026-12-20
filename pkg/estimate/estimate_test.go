@@ -1149,3 +1149,335 @@ func TestUnsetContextIsTheRuntimesOwnPick(t *testing.T) {
 		}
 	}
 }
+
+func sparseMoEDescriptor(totalLayers int, moeLayers []int, layerBytes, expertBytes uint64) *v1.Descriptor {
+	moe := make(map[int]bool, len(moeLayers))
+	for _, idx := range moeLayers {
+		moe[idx] = true
+	}
+	d := &v1.Descriptor{
+		Architecture: "deepseek2",
+		Family:       "default",
+		Params: map[string]float64{
+			"n_layer": float64(totalLayers), "n_head_kv": 8, "head_dim": 128, "head_dim_v": 128, "n_embd": 4096, "n_vocab": 150000,
+		},
+	}
+	d.Groups = append(d.Groups, &v1.TensorGroup{Id: "embedding", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EMBEDDING, Layer: -1, Bytes: 300 * mib})
+	for i := 0; i < totalLayers; i++ {
+		d.Groups = append(d.Groups, &v1.TensorGroup{Id: "layer." + strconv.Itoa(i), Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: int32(i), Bytes: layerBytes})
+		if moe[i] {
+			d.Groups = append(d.Groups, &v1.TensorGroup{Id: "experts." + strconv.Itoa(i), Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: int32(i), Bytes: expertBytes})
+		}
+	}
+	d.Groups = append(d.Groups, &v1.TensorGroup{Id: "output", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_OUTPUT, Layer: -1, Bytes: 300 * mib})
+	return d
+}
+
+func expertCounts(plan *v1.MemoryPlan) (dev, hosted uint32) {
+	for _, pl := range plan.GetPlacements() {
+		if pl.GetKind() != v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS {
+			continue
+		}
+		if pl.GetPoolId() == "device" {
+			dev = pl.GetCount()
+		} else {
+			hosted = pl.GetCount()
+		}
+	}
+	return dev, hosted
+}
+
+func TestSparseMoELayerIndexCutoff(t *testing.T) {
+	p, params := policy(t, "llamacpp")
+
+	t.Run("DeepSeek-V3 dense prefix", func(t *testing.T) {
+		// 61 layers total: 0..2 dense, 3..60 MoE (58 MoE blocks).
+		var moe []int
+		for i := 3; i < 61; i++ {
+			moe = append(moe, i)
+		}
+		d := sparseMoEDescriptor(61, moe, 50*mib, 500*mib)
+
+		// Explicit n_cpu_moe=10 keeps layers 3..9 (7 MoE blocks) on host and layers 10..60 (51 blocks) on device.
+		plan, err := p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": int64(10)})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, hosted := expertCounts(plan)
+		if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 51 || hosted != 7 || plan.GetParams()["n_cpu_moe"] != "10" {
+			t.Fatalf("explicit n_cpu_moe=10: verdict=%s dev=%d host=%d n_cpu_moe=%q", plan.GetVerdict(), dev, hosted, plan.GetParams()["n_cpu_moe"])
+		}
+
+		// n_cpu_moe <= 0 keeps every MoE block on device.
+		for _, v := range []int64{0, -1, 3} {
+			plan, err = p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": v})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dev, hosted = expertCounts(plan)
+			if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_FITS || dev != 58 || hosted != 0 || plan.GetParams()["n_cpu_moe"] != "0" {
+				t.Fatalf("explicit n_cpu_moe=%d: verdict=%s dev=%d host=%d n_cpu_moe=%q", v, plan.GetVerdict(), dev, hosted, plan.GetParams()["n_cpu_moe"])
+			}
+		}
+
+		// n_cpu_moe past max layer puts every MoE block on host and emits maxLayer+1 ("61").
+		for _, v := range []int64{61, 200} {
+			plan, err = p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": v})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dev, hosted = expertCounts(plan)
+			if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 0 || hosted != 58 || plan.GetParams()["n_cpu_moe"] != "61" {
+				t.Fatalf("explicit n_cpu_moe=%d: verdict=%s dev=%d host=%d n_cpu_moe=%q", v, plan.GetVerdict(), dev, hosted, plan.GetParams()["n_cpu_moe"])
+			}
+		}
+
+		// Auto-solve sized to hold all layers plus 51 MoE blocks (layers 10..60) must emit "10", not expert count "7".
+		base, err := p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": int64(10)})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		need51 := estimate.PlannedDevice(base)
+		// Device usable capacity (after 5% margin) sits between 51 and 52 MoE blocks.
+		tightDev := uint64(float64(need51+250*mib) / 0.95)
+		solved, err := p.Plan(input(d, host(tightDev, 256*gib), defaults(params, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, hosted = expertCounts(solved)
+		if solved.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 51 || hosted != 7 || solved.GetParams()["n_cpu_moe"] != "10" {
+			t.Fatalf("auto-solve DeepSeek-V3: verdict=%s dev=%d host=%d n_cpu_moe=%q (want 10)", solved.GetVerdict(), dev, hosted, solved.GetParams()["n_cpu_moe"])
+		}
+
+		// Placement contradiction reports the layer-index cutoff.
+		devOnly := input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": int64(10)}))
+		devOnly.Placement = v1.Placement_PLACEMENT_DEVICE
+		contra, err := p.Plan(devOnly)
+		if err != nil || contra.GetVerdict() != v1.FitVerdict_FIT_VERDICT_NO || !strings.Contains(contra.GetDetail(), "n_cpu_moe 10") {
+			t.Fatalf("device-only contradiction: %+v %v", contra, err)
+		}
+	})
+
+	t.Run("NemoChonk sparse interleaved MoE", func(t *testing.T) {
+		// 52 total blocks (0..51), 36 sparse MoE blocks:
+		// 30 MoE blocks in layers 0..39 (with layer 39 as highest MoE < 41 and layer 40 dense),
+		// plus 6 MoE blocks at layers 41, 43, 45, 47, 49, 51.
+		moe := make([]int, 0, 36)
+		for i := 0; i < 40; i++ {
+			if i%4 != 0 { // 30 MoE layers in 0..39, ending at 39
+				moe = append(moe, i)
+			}
+		}
+		moe = append(moe, 41, 43, 45, 47, 49, 51)
+		if len(moe) != 36 {
+			t.Fatalf("expected 36 sparse MoE layers, got %d", len(moe))
+		}
+		d := sparseMoEDescriptor(52, moe, 50*mib, 500*mib)
+
+		// Explicit n_cpu_moe=41 leaves the 6 MoE blocks with layer >= 41 on GPU rather than clamping 36 - 41 -> 0.
+		plan, err := p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": int64(41)})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, hosted := expertCounts(plan)
+		if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 6 || hosted != 30 {
+			t.Fatalf("explicit n_cpu_moe=41: verdict=%s dev=%d host=%d (want dev=6 host=30)", plan.GetVerdict(), dev, hosted)
+		}
+		// Smallest layer-index cutoff that places the same 30 host items (max host layer 39) on CPU is 40.
+		if plan.GetParams()["n_cpu_moe"] != "40" {
+			t.Fatalf("n_cpu_moe = %q, want %q", plan.GetParams()["n_cpu_moe"], "40")
+		}
+
+		// Auto-solve sized to hold all 52 layers + 6 MoE blocks emits layer cutoff "40", not expert count "30".
+		need6 := estimate.PlannedDevice(plan)
+		tightDev := uint64(float64(need6+250*mib) / 0.95)
+		solved, err := p.Plan(input(d, host(tightDev, 256*gib), defaults(params, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, hosted = expertCounts(solved)
+		if solved.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 6 || hosted != 30 || solved.GetParams()["n_cpu_moe"] != "40" {
+			t.Fatalf("auto-solve NemoChonk: verdict=%s dev=%d host=%d n_cpu_moe=%q (want 40)", solved.GetVerdict(), dev, hosted, solved.GetParams()["n_cpu_moe"])
+		}
+
+		// Partial n_gpu_layers limits GPU experts to those whose layer sits on GPU:
+		// n_gpu_layers=12 places output + layers 41..51 (11 layers), which hold only 6 MoE blocks.
+		partial, err := p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_gpu_layers": int64(12), "n_cpu_moe": int64(0)})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, hosted = expertCounts(partial)
+		if dev != 6 || hosted != 30 || partial.GetParams()["n_cpu_moe"] != "40" {
+			t.Fatalf("partial layers with sparse MoE: dev=%d host=%d n_cpu_moe=%q", dev, hosted, partial.GetParams()["n_cpu_moe"])
+		}
+	})
+}
+
+func TestLlamaMoECacheReservesVRAM(t *testing.T) {
+	p, params := policy(t, "llamacpp")
+	d := descriptor(24, 50*mib, 400*mib)
+	base, err := p.Plan(input(d, host(48*gib, 128*gib), defaults(params, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	withCache, err := p.Plan(input(d, host(48*gib, 128*gib), defaults(params, map[string]any{"moe_cache_mib": int64(4096)})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withCache.GetOverheadBytes()-base.GetOverheadBytes() != 4*gib {
+		t.Fatalf("overhead delta %d, want %d", withCache.GetOverheadBytes()-base.GetOverheadBytes(), uint64(4*gib))
+	}
+	if estimate.PlannedDevice(withCache)-estimate.PlannedDevice(base) != 4*gib {
+		t.Fatalf("device delta %d, want %d", estimate.PlannedDevice(withCache)-estimate.PlannedDevice(base), uint64(4*gib))
+	}
+	if withCache.GetComputeBytes() != base.GetComputeBytes() {
+		t.Fatalf("moe_cache_mib must not change compute_bytes: %d vs %d", withCache.GetComputeBytes(), base.GetComputeBytes())
+	}
+
+	// Negative moe_cache_mib clamps safely to zero.
+	neg, err := p.Plan(input(d, host(48*gib, 128*gib), defaults(params, map[string]any{"moe_cache_mib": int64(-512)})))
+	if err != nil || neg.GetOverheadBytes() != base.GetOverheadBytes() {
+		t.Fatalf("negative moe_cache_mib: overhead=%d want=%d err=%v", neg.GetOverheadBytes(), base.GetOverheadBytes(), err)
+	}
+
+	// On a tight device, reserving moe_cache_mib forces additional experts to host.
+	tightBase, err := p.Plan(input(d, host(12*gib, 128*gib), defaults(params, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tightCache, err := p.Plan(input(d, host(12*gib, 128*gib), defaults(params, map[string]any{"moe_cache_mib": int64(2048)})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	devBase, _ := expertCounts(tightBase)
+	devCache, _ := expertCounts(tightCache)
+	if devCache >= devBase {
+		t.Fatalf("moe_cache_mib should reduce GPU experts on tight VRAM: base=%d with_cache=%d", devBase, devCache)
+	}
+}
+
+func TestComputeBytesAndUBatchWarning(t *testing.T) {
+	p, params := policy(t, "llamacpp")
+	d := descriptor(24, 50*mib, 1*gib)
+	d.Params["n_ctx_train"] = 262144
+
+	// Formula ComputeBytes matches ctx*ubatch*10 + ubatch*n_embd*16 and is included in OverheadBytes, not double-counted.
+	in := input(d, host(96*gib, 256*gib), defaults(params, map[string]any{"n_ctx": int64(131072), "n_ubatch": int64(2048)}))
+	plan, err := p.Plan(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCompute := uint64(131072*2048*10 + 2048*4096*16)
+	if plan.GetComputeBytes() != wantCompute {
+		t.Fatalf("compute_bytes %d, want %d", plan.GetComputeBytes(), wantCompute)
+	}
+	if plan.GetOverheadBytes() != 384*mib+wantCompute {
+		t.Fatalf("overhead_bytes %d, want %d", plan.GetOverheadBytes(), 384*mib+wantCompute)
+	}
+	var used uint64
+	for _, pu := range plan.GetPools() {
+		used += pu.GetUsedBytes()
+	}
+	if used != plan.GetWeightsBytes()+plan.GetCacheBytes()+plan.GetOverheadBytes() {
+		t.Fatalf("compute_bytes must not be double-counted in pool usage: used=%d sum=%d", used, plan.GetWeightsBytes()+plan.GetCacheBytes()+plan.GetOverheadBytes())
+	}
+	// Explicit n_ubatch is untouched and no warning fires when the model fits completely on device.
+	if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_FITS || plan.GetParams()["n_ubatch"] != "2048" {
+		t.Fatalf("expected full fit with explicit n_ubatch=2048: verdict=%s params=%v", plan.GetVerdict(), plan.GetParams())
+	}
+	if w := p.PlanWarning(in, plan); w != "" {
+		t.Fatalf("full fit should not warn on n_ubatch: %q", w)
+	}
+
+	// Projected plan uses ProjectedCompute for plan.ComputeBytes and warns when experts spill to host.
+	projIn := input(d, host(24*gib, 256*gib), defaults(params, map[string]any{"n_ctx": int64(65536), "n_ubatch": int64(2048)}))
+	projIn.Projected = true
+	projIn.ProjectedCompute = 6 * gib
+	projIn.OverheadDelta = float64(6*gib) - float64(384*mib+uint64(65536*2048*10+2048*4096*16))
+	projPlan, err := p.Plan(projIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projPlan.GetComputeBytes() != 6*gib || projPlan.GetParams()["n_ubatch"] != "2048" || projPlan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL {
+		t.Fatalf("projected plan: compute=%d ubatch=%q verdict=%s", projPlan.GetComputeBytes(), projPlan.GetParams()["n_ubatch"], projPlan.GetVerdict())
+	}
+	warn := p.PlanWarning(projIn, projPlan)
+	for _, want := range []string{"6.0 GB", "n_ubatch=2048", "512", "4.5 GB", "~4 expert blocks"} {
+		if !strings.Contains(warn, want) {
+			t.Fatalf("warning %q missing %q", warn, want)
+		}
+	}
+
+	// Same setup at n_ubatch=512 emits no warning.
+	at512In := projIn
+	at512In.Params = defaults(params, map[string]any{"n_ctx": int64(65536), "n_ubatch": int64(512)})
+	at512Plan, err := p.Plan(at512In)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := p.PlanWarning(at512In, at512Plan); w != "" {
+		t.Fatalf("n_ubatch=512 should not warn: %q", w)
+	}
+
+	// Small GPU (12 GiB) triggers via the 15% capacity share even when compute_bytes < 4 GiB.
+	shareIn := input(d, host(12*gib, 256*gib), defaults(params, map[string]any{"n_ctx": int64(16384), "n_ubatch": int64(2048)}))
+	shareIn.Projected = true
+	shareIn.ProjectedCompute = 2 * gib // 16.7% of 12 GiB, below 4 GiB
+	sharePlan, err := p.Plan(shareIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := p.PlanWarning(shareIn, sharePlan); !strings.Contains(w, "2.0 GB") || !strings.Contains(w, "1.5 GB") || !strings.Contains(w, "~1 expert block") {
+		t.Fatalf("15%% share warning: %q", w)
+	}
+
+	// Small compute buffer (< 4 GiB and < 15% of device capacity) does not warn even when experts spill.
+	smallComputeIn := input(d, host(24*gib, 256*gib), defaults(params, map[string]any{"n_ctx": int64(8192), "n_ubatch": int64(2048)}))
+	smallComputePlan, err := p.Plan(smallComputeIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := p.PlanWarning(smallComputeIn, smallComputePlan); w != "" {
+		t.Fatalf("small compute buffer should not warn: %q", w)
+	}
+
+	// Dense model with a draft model that does not fit emits the warning without expert block phrasing.
+	dense := descriptor(12, 1*gib, 0)
+	draft := descriptor(2, 2*gib, 0)
+	draftIn := input(dense, host(16*gib, 64*gib), defaults(params, map[string]any{"n_ctx": int64(65536), "n_ubatch": int64(2048), "fit": "off", "spec_type": "draft-simple", "draft_model": "/drafts/small.gguf"}))
+	draftIn.Draft, draftIn.DraftFamily = draft, archs.Default{}
+	draftIn.Projected = true
+	draftIn.ProjectedCompute = 5 * gib
+	draftPlan, err := p.Plan(draftIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draftPlan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_NO {
+		t.Fatalf("expected draft overflow NO verdict, got %s", draftPlan.GetVerdict())
+	}
+	draftWarn := p.PlanWarning(draftIn, draftPlan)
+	if !strings.Contains(draftWarn, "5.0 GB") || !strings.Contains(draftWarn, "n_ubatch=2048") || strings.Contains(draftWarn, "expert block") {
+		t.Fatalf("draft overflow warning: %q", draftWarn)
+	}
+
+	// Data-parallel spread scales ComputeBytes by rank count.
+	dpPolicy := &estimate.Policy{
+		Groups: []estimate.GroupRule{
+			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EMBEDDING, Pool: v1.PoolKind_POOL_KIND_DEVICE},
+			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Pool: v1.PoolKind_POOL_KIND_DEVICE},
+			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_OUTPUT, Pool: v1.PoolKind_POOL_KIND_DEVICE},
+		},
+		DevicesParam:  "tp",
+		RanksParam:    "dp",
+		ComputeBytes:  func(*estimate.Scope) uint64 { return 512 * mib },
+		OverheadBytes: func(*estimate.Scope) uint64 { return 1 * gib },
+	}
+	twoGPUs := &v1.HostProfile{Pools: []*v1.MemoryPool{
+		{Id: "g0", Kind: v1.PoolKind_POOL_KIND_DEVICE, TotalBytes: 24 * gib},
+		{Id: "g1", Kind: v1.PoolKind_POOL_KIND_DEVICE, TotalBytes: 24 * gib},
+	}}
+	dpPlan, err := dpPolicy.Plan(input(descriptor(4, 100*mib, 0), twoGPUs, estimate.Params{"tp": int64(1), "dp": int64(2)}))
+	if err != nil || dpPlan.GetComputeBytes() != 2*512*mib {
+		t.Fatalf("spread compute_bytes %d, want %d, err %v", dpPlan.GetComputeBytes(), uint64(2*512*mib), err)
+	}
+}

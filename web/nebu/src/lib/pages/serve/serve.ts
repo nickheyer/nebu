@@ -139,6 +139,7 @@ export function slotUpdate(s: Slot, patch: { position?: number; placement?: Plac
 		policy: s.policy,
 		profile: s.profile,
 		placement: s.placement,
+		affinity: s.affinity,
 		aliases: s.aliases,
 		args: s.args,
 		position: s.position,

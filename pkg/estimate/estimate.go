@@ -94,6 +94,8 @@ type Scope struct {
 	Projected bool
 	// Learned or projected factor on the policy's cache, zero or one when unscaled
 	CacheRatio float64
+	// Plan being evaluated when computing warnings, nil before planning completes.
+	Plan *v1.MemoryPlan
 }
 
 // Placement rule for one tensor group kind
@@ -104,6 +106,8 @@ type GroupRule struct {
 	Param string
 	// Whether the parameter counts groups on host instead.
 	ParamCountsHost bool
+	// Whether a host-counting parameter specifies a layer-index cutoff instead of a group count.
+	ParamIndexesLayer bool
 	// Higher values offload first.
 	SpillPriority uint32
 	// Kind whose device count limits this kind, such as layers limiting experts.
@@ -157,6 +161,8 @@ type Policy struct {
 	CacheBytes func(s *Scope) uint64
 	// Memory overhead excluding weights and cache.
 	OverheadBytes func(s *Scope) uint64
+	// Compute buffer bytes included in OverheadBytes, such as runtime graph scratch buffers.
+	ComputeBytes func(s *Scope) uint64
 	// Memory requests take while they run, over what the launch holds once it is loaded: planned with the overhead,
 	// and no part of what a measurement taken at readiness teaches. Nil when a launch holds all it will at readiness
 	ServingBytes func(s *Scope) uint64
@@ -229,6 +235,8 @@ type Input struct {
 	// Cache bytes per token of context from the runtime's own tool, used when the policy's
 	// formula cannot size the model from its header alone
 	ProjectedCachePerToken float64
+	// Compute buffer bytes reported by the runtime's sizing tool when Projected is true.
+	ProjectedCompute uint64
 	// Allowed memory placement: shared, device only, or host only.
 	Placement v1.Placement
 	// Other stored models available as companions.
@@ -387,6 +395,7 @@ func (p *Policy) PlanWarning(in Input, plan *v1.MemoryPlan) string {
 	}
 	s := p.solvedScope(in, plan)
 	if plan != nil {
+		s.Plan = plan
 		s.Projected = plan.GetProjected()
 		s.CacheRatio = plan.GetCacheRatio()
 	}
@@ -707,6 +716,7 @@ func spread(plan *v1.MemoryPlan, groups [][]*v1.MemoryPool, host []*v1.MemoryPoo
 	plan.OverheadBytes *= n
 	plan.OverheadDelta *= float64(ranks)
 	plan.ServingBytes *= n
+	plan.ComputeBytes *= n
 	for _, pl := range plan.GetPlacements() {
 		pl.Bytes *= n
 	}
@@ -739,6 +749,13 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 	if p.ServingBytes != nil {
 		serving = p.ServingBytes(s)
 		overhead += serving
+	}
+	var compute uint64
+	switch {
+	case in.Projected && in.ProjectedCompute > 0:
+		compute = in.ProjectedCompute
+	case p.ComputeBytes != nil:
+		compute = p.ComputeBytes(s)
 	}
 	loads := func(g *v1.TensorGroup) bool {
 		rule, known := p.rule(g.GetKind())
@@ -850,6 +867,7 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 		OverheadBytes: overhead,
 		OverheadDelta: in.OverheadDelta,
 		ServingBytes:  serving,
+		ComputeBytes:  compute,
 		CacheRatio:    in.CacheRatio,
 		Projected:     in.Projected,
 		Params:        stringParams(s.Params),
@@ -961,9 +979,22 @@ func (b *bucket) prepare(params Params) {
 	}
 	if v, ok := params[b.rule.Param]; ok && v != Auto {
 		if n, err := text.Number(v); err == nil {
-			count := int(n)
-			if b.rule.ParamCountsHost {
-				count = len(b.items) - count
+			var count int
+			switch {
+			case b.rule.ParamIndexesLayer && b.rule.ParamCountsHost:
+				if n <= 0 {
+					count = len(b.items)
+				} else {
+					for _, it := range b.items {
+						if float64(it.layer) >= n {
+							count++
+						}
+					}
+				}
+			case b.rule.ParamCountsHost:
+				count = len(b.items) - int(n)
+			default:
+				count = int(n)
 			}
 			b.fixed = min(max(count, 0), len(b.items))
 		}
@@ -981,8 +1012,48 @@ func (b *bucket) kindCount(kind v1.TensorGroupKind, n int) int {
 	return c
 }
 
+// layerLimit returns the maximum items of b whose layer index sits on device in parent.
+func (b *bucket) layerLimit(parent *bucket, req v1.TensorGroupKind) int {
+	var count int
+	minLayer := int32(math.MaxInt32)
+	indexed := true
+	for _, idx := range parent.kinds[req] {
+		if idx >= parent.count {
+			continue
+		}
+		count++
+		layer := parent.items[idx].layer
+		if layer < 0 {
+			indexed = false
+		} else if layer < minLayer {
+			minLayer = layer
+		}
+	}
+	if count == 0 || !indexed {
+		return count
+	}
+	limit := 0
+	for _, it := range b.items {
+		if it.layer >= minLayer {
+			limit++
+		}
+	}
+	return limit
+}
+
 // Converts the device group count to the parameter value.
 func (b *bucket) solved(count int) string {
+	if b.rule.ParamIndexesLayer && b.rule.ParamCountsHost {
+		if count >= len(b.items) {
+			return "0"
+		}
+		if count < 0 {
+			count = 0
+		}
+		if b.items[count].layer >= 0 {
+			return strconv.Itoa(int(b.items[count].layer) + 1)
+		}
+	}
 	if b.rule.ParamCountsHost {
 		count = len(b.items) - count
 	}
@@ -1005,7 +1076,11 @@ func (s *solver) solve(bi int) bool {
 	upper := len(b.items)
 	if req := b.rule.Requires; req != v1.TensorGroupKind_TENSOR_GROUP_KIND_UNSPECIFIED {
 		if parent, ok := s.byKind[req]; ok && parent != b {
-			upper = min(upper, parent.kindCount(req, parent.count))
+			limit := parent.kindCount(req, parent.count)
+			if b.rule.ParamIndexesLayer {
+				limit = b.layerLimit(parent, req)
+			}
+			upper = min(upper, limit)
 		}
 	}
 	lower := 0

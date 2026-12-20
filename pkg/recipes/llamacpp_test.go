@@ -107,6 +107,22 @@ func TestLlamaCppLeavesTheWebPageOut(t *testing.T) {
 	}
 }
 
+func TestLlamaCppFactsAndOutputs(t *testing.T) {
+	r := LlamaCpp{}
+	facts := r.Facts()
+	for _, want := range []string{"device.vendor", "device.name", "device.flags", "device.compute_capability", "device.driver_version"} {
+		if !slices.Contains(facts, want) {
+			t.Fatalf("facts %v lack %s", facts, want)
+		}
+	}
+	outputs := r.Outputs()
+	for _, want := range []string{"build/bin/llama-server", "build/bin/*rpc-server*", "build/bin/llama-fit-param*", "build/bin/llama-bench*"} {
+		if !slices.Contains(outputs, want) {
+			t.Fatalf("outputs %v lack %s", outputs, want)
+		}
+	}
+}
+
 // audiocpp_server is built from the archive of a ref as the CPU build ran here on 0.9.7: a deployment build that
 // says its version, the server alone unless a build names other targets
 func TestAudioCppSteps(t *testing.T) {

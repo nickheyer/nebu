@@ -6,7 +6,7 @@
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { ListQuery } from '#lib/api/list.svelte.js';
 	import { isCancel, reason, rpc } from '#lib/api/transport.js';
-	import { clock, ms, num, pct, when } from '#lib/format.js';
+	import { clock, ms, num, pct, tokensPerSecond, when } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { launchEntry } from '#lib/pages/serve/serve.js';
 	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
@@ -39,7 +39,7 @@
 	import { gatewayHeaderTabs } from '#lib/pages/gateway/tabs.js';
 	import Timeline from '#lib/pages/traffic/Timeline.svelte';
 	import TracePanel from '#lib/pages/traffic/TracePanel.svelte';
-	import { finished, isShed, isWindow, kindWord, marks, rangeStartDefault, stamp, started, traceKinds, ttft, windowFacts, windowMs, type Window } from '#lib/pages/traffic/traffic.js';
+	import { decodeTps, draftAcceptancePct, finished, isShed, isWindow, kindWord, marks, promptTps, rangeStartDefault, stamp, started, traceKinds, ttft, windowFacts, windowMs, type Window } from '#lib/pages/traffic/traffic.js';
 	import ArrowBendUpRightIcon from 'phosphor-svelte/lib/ArrowBendUpRightIcon';
 	import ArrowsClockwiseIcon from 'phosphor-svelte/lib/ArrowsClockwiseIcon';
 	import ClockIcon from 'phosphor-svelte/lib/ClockIcon';
@@ -260,8 +260,31 @@
 
 	function durationTip(t: Trace): string {
 		const first = ttft(t);
-		const lines = [`time to first token ${first === undefined ? 'N/A' : ms(first)}`, `${num(t.promptTokens)} prompt, ${num(t.completionTokens)} completion`, `${num(t.cachedTokens)} cached`];
+		const pTps = promptTps(t);
+		const dTps = decodeTps(t);
+		const acc = draftAcceptancePct(t);
+		const lines = [
+			`time to first token ${first === undefined ? 'N/A' : ms(first)}`,
+			`${num(t.promptTokens)} prompt, ${num(t.completionTokens)} completion`,
+			`${num(t.cachedTokens)} cached`,
+			...(pTps ? [`prompt ${tokensPerSecond(pTps)}${t.promptEvalMs > 0 ? ` (${ms(t.promptEvalMs)})` : ''}`] : []),
+			...(dTps ? [`decode ${tokensPerSecond(dTps)}${t.predictMs > 0 ? ` (${ms(t.predictMs)})` : ''}`] : []),
+			...(acc !== undefined ? [`draft ${num(t.draftAccepted)}/${num(t.draftOffered)} (${pct(acc, 1)})`] : [])
+		];
 		return isShed(t) && t.error ? [t.error, ...lines].join('\n') : lines.join('\n');
+	}
+
+	function decodeFact(t: Trace): { value: string; tip?: string } {
+		const dTps = decodeTps(t);
+		if (!dTps) return { value: '' };
+		const pTps = promptTps(t);
+		const acc = draftAcceptancePct(t);
+		const lines = [
+			`decode ${tokensPerSecond(dTps)}${t.predictMs > 0 ? ` (${ms(t.predictMs)})` : ''}`,
+			...(pTps ? [`prompt ${tokensPerSecond(pTps)}${t.promptEvalMs > 0 ? ` (${ms(t.promptEvalMs)})` : ''}`] : []),
+			...(acc !== undefined ? [`draft acceptance ${pct(acc, 1)} (${num(t.draftAccepted)}/${num(t.draftOffered)})`] : [])
+		];
+		return { value: tokensPerSecond(dTps), tip: lines.join('\n') };
 	}
 
 	function hrefOf(id: string): string {
@@ -352,7 +375,7 @@
 		{:else if rows.length === 0}
 			{@render emptyList()}
 		{:else}
-			<List head={{ primary: 'Time', secondary: 'Kind', instrument: 'Route', facts: ['Status', 'Duration'] }}>
+			<List head={{ primary: 'Time', secondary: 'Kind', instrument: 'Route', facts: ['Status', 'Decode', 'Duration'] }}>
 				{#each rows as t (t.id)}
 					<ListRow
 						lamp={t.status ? statusClassLamp(t.status) : 'warning'}
@@ -365,6 +388,7 @@
 						secondaryWidth="8ch"
 						facts={[
 							{ value: t.status ? String(t.status) : 'running', tip: t.error || undefined },
+							decodeFact(t),
 							{ value: durationOf(t), tip: durationTip(t) }
 						]}
 						selected={t.id === traceId}

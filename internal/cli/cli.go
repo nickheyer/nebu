@@ -114,6 +114,7 @@ func commands() []command {
 			{name: "trace", summary: "show one request with its bodies", run: runGatewayTrace},
 		}},
 		{name: "chat", summary: "talk to a running model through the gateway", run: runChat},
+		benchCommands(),
 		{name: "speak", summary: "generate speech from text and play it or save it to a file", run: runSpeak},
 		{name: "transcribe", summary: "transcribe an audio recording", run: runTranscribe},
 		{name: "talk", summary: "start a voice conversation using the microphone", run: runTalk},

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/nickheyer/nebu/pkg/estimate"
+	"github.com/nickheyer/nebu/pkg/formats"
+	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
 // The cache and slot params render as llama-server spells them, switches as --flag or --no-flag, none passed while unset
@@ -87,5 +89,64 @@ func TestLlamaParallelResolvesAnyCount(t *testing.T) {
 		if _, err := Resolve(LlamaCpp{}, map[string]string{"n_parallel": raw}); err != nil {
 			t.Errorf("n_parallel %s: %v", raw, err)
 		}
+	}
+}
+
+func TestLlamaCppPolicyMoEAndCompute(t *testing.T) {
+	pol := (LlamaCpp{}).Policy()
+
+	// Experts rule uses layer-index cutoff semantics on host count.
+	var foundExperts bool
+	for _, g := range pol.Groups {
+		if g.Kind == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS {
+			foundExperts = true
+			if g.Param != "n_cpu_moe" || !g.ParamCountsHost || !g.ParamIndexesLayer {
+				t.Fatalf("experts rule %+v", g)
+			}
+		}
+	}
+	if !foundExperts {
+		t.Fatal("missing experts group rule")
+	}
+
+	// ComputeBytes returns scratch portion alone; OverheadBytes adds 384 MiB and moe_cache_mib.
+	s := &estimate.Scope{
+		Model:  formats.Params{Embedding: 4096},
+		Params: estimate.Params{"n_ctx": int64(32768), "n_ubatch": int64(1024), "moe_cache_mib": int64(2048)},
+	}
+	wantCompute := uint64(32768*1024*10 + 1024*4096*16)
+	if got := pol.ComputeBytes(s); got != wantCompute {
+		t.Fatalf("ComputeBytes = %d, want %d", got, wantCompute)
+	}
+	wantOverhead := uint64(384<<20) + wantCompute + uint64(2048<<20)
+	if got := pol.OverheadBytes(s); got != wantOverhead {
+		t.Fatalf("OverheadBytes = %d, want %d", got, wantOverhead)
+	}
+
+	// CPU-only host (no device pools) emits no n_ubatch device memory warning.
+	cpuOnly := &estimate.Scope{
+		Model:  formats.Params{Embedding: 4096},
+		Host:   &v1.HostProfile{Pools: []*v1.MemoryPool{{Id: "host", Kind: v1.PoolKind_POOL_KIND_HOST, TotalBytes: 256 << 30}}},
+		Params: estimate.Params{"n_ctx": int64(262144), "n_ubatch": int64(2048), "n_cpu_moe": int64(10)},
+	}
+	if w := llamaWarning(cpuOnly); w != "" {
+		t.Fatalf("CPU-only host should not warn about device compute buffers: %q", w)
+	}
+
+	// Unmarked sliding window and oversized n_ubatch combine cleanly into one warning string.
+	both := &estimate.Scope{
+		Descriptor: &v1.Descriptor{
+			Architecture: "custommoe",
+			Family:       "default",
+			Groups:       []*v1.TensorGroup{{Id: "experts.0", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: 0, Bytes: 1 << 30}},
+		},
+		Model:  formats.Params{Embedding: 4096, SlidingWindow: 1024},
+		Host:   &v1.HostProfile{Pools: []*v1.MemoryPool{{Id: "gpu0", Kind: v1.PoolKind_POOL_KIND_DEVICE, TotalBytes: 24 << 30}}},
+		Params: estimate.Params{"n_ctx": int64(262144), "n_ubatch": int64(2048), "n_cpu_moe": int64(5)},
+		Plan:   &v1.MemoryPlan{Verdict: v1.FitVerdict_FIT_VERDICT_PARTIAL, ComputeBytes: 5 << 30},
+	}
+	w := llamaWarning(both)
+	if !strings.Contains(w, "sliding window of 1024 tokens") || !strings.Contains(w, "n_ubatch=2048") {
+		t.Fatalf("expected combined warning, got %q", w)
 	}
 }

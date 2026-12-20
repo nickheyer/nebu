@@ -112,6 +112,8 @@ export class Live {
 	snapshotVersion = $state(0);
 	// Incremented whenever a voice record is created, updated, or deleted
 	voicesVersion = $state(0);
+	// Incremented whenever a benchmark run is created, updated, or deleted
+	benchmarksVersion = $state(0);
 	tasks = new SvelteMap<string, Task>();
 	instances = new SvelteMap<string, Instance>();
 	slots = new SvelteMap<string, Slot>();
@@ -308,6 +310,9 @@ export class Live {
 	#apply(ev: Event): void {
 		if (ev.kind === EventKind.VOICE) {
 			this.voicesVersion++;
+		}
+		if (ev.kind === EventKind.BENCHMARK) {
+			this.benchmarksVersion++;
 		}
 		const gone = ev.action === EventAction.DELETED;
 		const p = ev.payload;

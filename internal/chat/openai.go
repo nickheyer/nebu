@@ -396,6 +396,15 @@ func (a *oaiAnswer) usage() Usage {
 	}
 	if t := a.Timings; t != nil {
 		u.DraftOffered, u.DraftAccepted = t.DraftN, t.DraftNAccepted
+		u.PromptEvalTokens, u.PredictTokens = t.PromptN, t.PredictedN
+		u.PromptEvalMs, u.PredictMs = t.PromptMs, t.PredictedMs
+		u.PromptTokensPerSecond, u.PredictTokensPerSecond = t.PromptPerSecond, t.PredictedPerSecond
+		if u.PromptTokensPerSecond == 0 && u.PromptEvalTokens > 0 && u.PromptEvalMs > 0 {
+			u.PromptTokensPerSecond = float64(u.PromptEvalTokens) * 1000 / u.PromptEvalMs
+		}
+		if u.PredictTokensPerSecond == 0 && u.PredictTokens > 0 && u.PredictMs > 0 {
+			u.PredictTokensPerSecond = float64(u.PredictTokens) * 1000 / u.PredictMs
+		}
 		if u.Cached == 0 {
 			u.Cached = t.CacheN
 		}
@@ -413,6 +422,9 @@ func (u *Usage) update(from Usage, usage, timings bool) {
 	}
 	if timings {
 		u.DraftOffered, u.DraftAccepted = from.DraftOffered, from.DraftAccepted
+		u.PromptEvalTokens, u.PredictTokens = from.PromptEvalTokens, from.PredictTokens
+		u.PromptEvalMs, u.PredictMs = from.PromptEvalMs, from.PredictMs
+		u.PromptTokensPerSecond, u.PredictTokensPerSecond = from.PromptTokensPerSecond, from.PredictTokensPerSecond
 		if from.Cached > 0 {
 			u.Cached = from.Cached
 		}

@@ -1,6 +1,7 @@
 import { Code, ConnectError, createClient, type Interceptor } from '@connectrpc/connect';
 import { createConnectTransport } from '@connectrpc/connect-web';
 import { AuthService } from '#lib/proto/nebu/v1/auth_pb.js';
+import { BenchmarkService } from '#lib/proto/nebu/v1/benchmark_pb.js';
 import { BotService } from '#lib/proto/nebu/v1/bot_pb.js';
 import { ChatService } from '#lib/proto/nebu/v1/chat_pb.js';
 import { EstimateService } from '#lib/proto/nebu/v1/estimate_pb.js';
@@ -41,6 +42,7 @@ const transport = createConnectTransport({ baseUrl: '/', useBinaryFormat: true, 
 
 export const rpc = {
 	auth: createClient(AuthService, transport),
+	benchmarks: createClient(BenchmarkService, transport),
 	bots: createClient(BotService, transport),
 	build: createClient(BuildService, transport),
 	chat: createClient(ChatService, transport),

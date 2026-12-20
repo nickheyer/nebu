@@ -1,9 +1,13 @@
 <script lang="ts">
 	import { NeoButton } from '#lib/neo/buttons/index.js';
+	import { isCancel, reason, rpc } from '#lib/api/transport.js';
 	import { ago, bytes, enumLabel, when } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
+	import type { Part } from '#lib/proto/nebu/v1/estimate_pb.js';
+	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
 	import { TensorGroupKind, TensorGroupKindSchema } from '#lib/proto/nebu/v1/model_pb.js';
 	import type { StoredModel } from '#lib/proto/nebu/v1/store_pb.js';
+	import { toast } from '#lib/shell/notify.svelte.js';
 	import Collapse from '#lib/ui/Collapse.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
 	import CopyButton from '#lib/ui/CopyButton.svelte';
@@ -12,7 +16,9 @@
 	import List from '#lib/ui/List.svelte';
 	import ListRow from '#lib/ui/ListRow.svelte';
 	import PageTabs from '#lib/ui/PageTabs.svelte';
+	import RowAction from '#lib/ui/RowAction.svelte';
 	import SplitBar from '#lib/ui/SplitBar.svelte';
+	import StateWord from '#lib/ui/StateWord.svelte';
 	import Tip from '#lib/ui/Tip.svelte';
 	import Switch from '#lib/ui/fields/Switch.svelte';
 	import PanelHeader from '#lib/ui/layout/PanelHeader.svelte';
@@ -71,6 +77,49 @@
 	const planned = $derived(contexts.get(ref));
 	const warnings = $derived(planned?.error ? [planned.error] : (planned?.warnings ?? []));
 
+	let resolvedParts = $state<Part[]>([]);
+	let pullingPart = $state('');
+
+	$effect(() => {
+		const r = ref;
+		resolvedParts = [];
+		const abort = new AbortController();
+		const load = () =>
+			rpc.estimate
+				.parts({ sourceId: r.sourceId, repo: r.repo, revision: r.revision, group: r.group }, { signal: abort.signal })
+				.then((res) => {
+					if (!abort.signal.aborted) {
+						resolvedParts = res.parts.filter((p) => !p.bundled && (p.slot === 'draft' || !p.stored));
+					}
+				})
+				.catch((err) => {
+					if (!isCancel(err) && !abort.signal.aborted) resolvedParts = [];
+				});
+		void load();
+		const off = live.on(EventKind.MODEL, () => void load());
+		return () => {
+			off();
+			abort.abort();
+		};
+	});
+
+	async function pullPart(p: Part) {
+		const key = `${p.slot}:${p.group}:${p.paths.join(',')}`;
+		pullingPart = key;
+		try {
+			if (p.paths.length > 0) {
+				await rpc.store.pull({ sourceId: p.sourceId, repo: p.repo, revision: p.revision, group: p.group, alone: true, paths: p.paths, slot: p.slot || 'draft' });
+			} else {
+				await rpc.store.pull({ sourceId: p.sourceId, repo: p.repo, revision: p.revision, group: p.group, alone: true });
+			}
+			toast.success(`Pulling ${p.name || p.label || p.slot}`);
+		} catch (err) {
+			toast.error('Pull failed', reason(err));
+		} finally {
+			pullingPart = '';
+		}
+	}
+
 	let collect = $state(true);
 
 	async function remove() {
@@ -111,6 +160,35 @@
 						<ListRow lamp={planned?.error ? 'error' : 'warning'} primary={w} primaryKind="message" />
 					{/each}
 				</List>
+			{/if}
+			{#if resolvedParts.length}
+				<Section title="Companions & parts" level={3}>
+					<List>
+						{#each resolvedParts as p (`${p.slot}:${p.group}:${p.paths.join(',')}`)}
+							{@const key = `${p.slot}:${p.group}:${p.paths.join(',')}`}
+							{@const optionalDraft = p.slot === 'draft' && !p.required}
+							<ListRow
+								lamp={p.error ? 'error' : p.stored ? 'success' : p.required ? 'error' : 'muted'}
+								shape={p.stored || p.required || p.error ? 'filled' : 'hollow'}
+								primary={p.name || p.label || p.slot}
+								secondary={p.error || (p.paths.length ? p.paths.join(', ') : [p.repo, p.group].filter(Boolean).join(' '))}
+								secondaryKind={p.error ? 'message' : p.paths.length ? 'path' : 'repo'}
+								secondaryColor={p.error ? 'error' : 'muted'}
+								facts={[{ value: p.sizeBytes ? bytes(p.sizeBytes) : '' }]}
+							>
+								{#snippet badges()}
+									{#if optionalDraft}<StateWord label="optional MTP / draft" lamp="muted" />{/if}
+									{#if p.stored}<StateWord label="stored" lamp="success" />{/if}
+								{/snippet}
+								{#snippet action()}
+									{#if !p.stored && !p.error}
+										<RowAction label="Pull" loading={pullingPart === key} onclick={() => pullPart(p)} />
+									{/if}
+								{/snippet}
+							</ListRow>
+						{/each}
+					</List>
+				</Section>
 			{/if}
 			{#if shares.length > 1}
 				<Section title="Weights" level={3}>

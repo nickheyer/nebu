@@ -12,6 +12,7 @@
 		{ kind: 'used', label: 'Used' },
 		{ kind: 'reservation', label: 'Reserved' },
 		{ kind: 'planned', label: 'Planned' },
+		{ kind: 'compute', label: 'Compute' },
 		{ kind: 'other', label: 'Other' },
 		{ kind: 'warning', label: 'Over' },
 		{ kind: 'free', label: 'Free' }

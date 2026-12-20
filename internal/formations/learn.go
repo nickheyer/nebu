@@ -193,10 +193,30 @@ func predicted(plan *v1.FormationPlan, prompt uint32) (ttft, tpt float64) {
 func (m *Manager) learnSolo(ctx context.Context, device string, plan *v1.MemoryPlan, ctxParam string, d *v1.Descriptor, t *v1.Trace, ttft, tpt float64) {
 	sample, err := soloSample(device, plan, ctxParam, d, t, ttft, tpt)
 	if err != nil {
-		m.Log.Warn("throughput sample skipped", "route", t.GetRoute(), "err", err)
+		if m.Log != nil {
+			m.Log.Warn("throughput sample skipped", "route", t.GetRoute(), "err", err)
+		}
 		return
 	}
 	m.Perf.Record(sample)
+	hostBytes := hostActiveBytes(plan, expertShare(d))
+	if hostBytes <= 0 {
+		return
+	}
+	cpuDev, gpuDev := m.hostDevices(ctx, device)
+	if cpuDev == nil {
+		return
+	}
+	var gpuStream float64
+	if gpuDev == nil && device != "" && device != cpuDev.GetId() {
+		gpuDev = &v1.Device{Id: device}
+	}
+	if gpuDev != nil && gpuDev.GetKind() != v1.DeviceKind_DEVICE_KIND_CPU {
+		gpuStream = m.Perf.Numbers(gpuDev).Stream
+	}
+	if cpu, ok := cpuDecodeSample(cpuDev.GetId(), hostBytes, sample.BytesPerToken, gpuStream, t, tpt); ok {
+		m.Perf.Record(cpu)
+	}
 }
 
 // The sample a request teaches, bytes read per token over time per token, parameters touched over time to first
@@ -227,6 +247,7 @@ func soloSample(device string, plan *v1.MemoryPlan, ctxParam string, d *v1.Descr
 		perToken = float64(plan.GetCacheBytes()) / ctx
 	}
 	context := float64(t.GetPromptTokens() + t.GetCompletionTokens())
+	hostWeights := hostActiveBytes(plan, share)
 	return perf.Sample{
 		DeviceID:      device,
 		BytesPerToken: deviceWeights + perToken*context,
@@ -234,9 +255,68 @@ func soloSample(device string, plan *v1.MemoryPlan, ctxParam string, d *v1.Descr
 		Parameters:    activeParams(d, share),
 		PromptTokens:  float64(prefilled(t)),
 		TimeToFirst:   ttft,
-		Decode:        t.GetCompletionTokens() >= learnCompletion && tpt > 0,
+		Decode:        hostWeights == 0 && t.GetCompletionTokens() >= learnCompletion && tpt > 0,
 		Prefill:       prefilled(t) >= learnPrompt && ttft > 0,
 	}, nil
+}
+
+// hostActiveBytes sums active decode bytes placed in host memory.
+// Embeddings are excluded because decode looks up one token row instead of streaming the table.
+func hostActiveBytes(plan *v1.MemoryPlan, share float64) float64 {
+	hostKind := text.Enum(v1.PoolKind_POOL_KIND_HOST)
+	var total float64
+	for _, p := range plan.GetPlacements() {
+		if p.GetPoolId() != hostKind || p.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_EMBEDDING {
+			continue
+		}
+		b := float64(p.GetBytes())
+		if p.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS {
+			b *= share
+		}
+		total += b
+	}
+	return total
+}
+
+// cpuDecodeSample constructs a CPU decode sample for a hybrid run with host-offloaded weights.
+// When gpuStream is known and its estimated share of token latency is under tpt, that time is
+// subtracted so the CPU sample reflects host streaming latency.
+func cpuDecodeSample(cpuDevice string, hostBytes, deviceBytes, gpuStream float64, t *v1.Trace, tpt float64) (perf.Sample, bool) {
+	if cpuDevice == "" || hostBytes <= 0 || t.GetCompletionTokens() < learnCompletion || tpt <= 0 {
+		return perf.Sample{}, false
+	}
+	cpuTime := tpt
+	if gpuStream > 0 && deviceBytes > 0 {
+		if gpuTime := deviceBytes / gpuStream; gpuTime < tpt {
+			cpuTime = tpt - gpuTime
+		}
+	}
+	return perf.Sample{
+		DeviceID:      cpuDevice,
+		BytesPerToken: hostBytes,
+		TimePerToken:  cpuTime,
+		Decode:        true,
+	}, true
+}
+
+// hostDevices returns the host profile's CPU device and the device matching deviceID.
+func (m *Manager) hostDevices(ctx context.Context, deviceID string) (cpu, gpu *v1.Device) {
+	if m.Instances == nil || m.Instances.Host == nil {
+		return nil, nil
+	}
+	profile, err := m.Instances.Host.Profile(ctx, false)
+	if err != nil || profile == nil {
+		return nil, nil
+	}
+	for _, dev := range profile.GetDevices() {
+		if cpu == nil && dev.GetKind() == v1.DeviceKind_DEVICE_KIND_CPU && dev.GetId() != "" {
+			cpu = dev
+		}
+		if gpu == nil && dev.GetId() == deviceID {
+			gpu = dev
+		}
+	}
+	return cpu, gpu
 }
 
 // Share of expert parameters a token reads, one for a dense model

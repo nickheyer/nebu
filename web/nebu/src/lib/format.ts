@@ -153,7 +153,7 @@ export function capitalize(s: string): string {
 	return s ? s[0]!.toUpperCase() + s.slice(1) : s;
 }
 
-const acronyms = new Set(['id', 'pci', 'os', 'cpu', 'gpu', 'ram', 'api', 'url', 'uuid', 'pnp', 'vram', 'oci', 'tls', 'numa']);
+const acronyms = new Set(['id', 'pci', 'os', 'cpu', 'gpu', 'ram', 'api', 'url', 'uuid', 'pnp', 'vram', 'oci', 'tls', 'numa', 'ccd', 'l3', 'mtp', 'ipc', 'llc']);
 
 // A fact key as a label, pci_bus_id reading PCI bus ID
 export function factLabel(key: string): string {

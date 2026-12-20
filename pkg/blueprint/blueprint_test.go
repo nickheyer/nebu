@@ -26,7 +26,7 @@ func TestTableIsClosed(t *testing.T) {
 				t.Errorf("%s references unknown slot %q", f.ID, fill.Slot)
 			}
 			switch fill.Kind {
-			case "weights", "config", "projector", "tokenizer", "diffusion":
+			case "weights", "config", "projector", "tokenizer", "diffusion", "draft":
 			default:
 				if !diffusion.Component(fill.Kind) {
 					t.Errorf("%s %s uses unknown component kind %q", f.ID, fill.Slot, fill.Kind)
@@ -110,7 +110,7 @@ func TestNeeds(t *testing.T) {
 	if got := Needs(diffusion.Profile{Family: "nope"}, "x"); got != nil {
 		t.Fatalf("unknown family must return no needs: %v", got)
 	}
-	if got := slots(Get(Language).Fills); got != "weights,config,tokenizer?,projector?" {
+	if got := slots(Get(Language).Fills); got != "weights,config,tokenizer?,projector?,draft?" {
 		t.Fatalf("language %s", got)
 	}
 }

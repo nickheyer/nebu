@@ -17,6 +17,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nickheyer/nebu/internal/auth"
+	"github.com/nickheyer/nebu/internal/bench"
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/internal/doctor"
 	"github.com/nickheyer/nebu/internal/formations"
@@ -58,6 +59,7 @@ type Deps struct {
 	Installs   *installs.Manager
 	Instances  *instances.Manager
 	Slots      *slots.Manager
+	Benchmarks *bench.Manager
 	Pools      *pools.Manager
 	Gateway    *gateway.Gateway
 	Mesh       *mesh.Manager
@@ -76,21 +78,22 @@ type Deps struct {
 
 // The services the tools wrap, called in process
 type nebu struct {
-	d        Deps
-	host     *services.HostService
-	sources  *services.SourceService
-	runtimes *services.RuntimeService
-	builds   *services.BuildService
-	store    *services.StoreService
-	instance *services.InstanceService
-	estimate *services.EstimateService
-	slots    *services.SlotService
-	gateway  *services.GatewayService
-	imports  *services.PoolImportService
-	tasks    *services.TaskService
-	mesh     *services.MeshService
-	tools    *services.ToolService
-	voices   *services.VoiceService
+	d          Deps
+	host       *services.HostService
+	sources    *services.SourceService
+	runtimes   *services.RuntimeService
+	builds     *services.BuildService
+	store      *services.StoreService
+	instance   *services.InstanceService
+	estimate   *services.EstimateService
+	slots      *services.SlotService
+	benchmarks *services.BenchmarkService
+	gateway    *services.GatewayService
+	imports    *services.PoolImportService
+	tasks      *services.TaskService
+	mesh       *services.MeshService
+	tools      *services.ToolService
+	voices     *services.VoiceService
 	// Each runtime's param defaults by name, kept from the first plan trimmed for it
 	defaults sync.Map
 }
@@ -111,21 +114,22 @@ func streamable(server *mcp.Server, credentialed bool, log *slog.Logger) http.Ha
 // Builds the server with every tool and resource
 func New(d Deps) *mcp.Server {
 	n := &nebu{
-		d:        d,
-		host:     services.NewHostService(d.Host, d.Doctor, nil, d.Store),
-		sources:  services.NewSourceService(d.Sources, d.Inspector, d.Formats, d.Runtimes),
-		runtimes: services.NewRuntimeService(d.Runtimes, d.Host, d.Installs, d.Formats),
-		builds:   services.NewBuildService(d.Installs),
-		store:    services.NewStoreService(d.Store, d.Puller, d.Events, d.Formations.PullTo, d.Runtimes),
-		instance: services.NewInstanceService(d.Instances),
-		estimate: services.NewEstimateService(d.Inspector),
-		slots:    services.NewSlotService(d.Slots),
-		gateway:  services.NewGatewayService(d.Gateway, d.Pools, d.Guard),
-		imports:  services.NewPoolImportService(d.Mesh, d.Events),
-		tasks:    services.NewTaskService(d.Tasks),
-		mesh:     services.NewMeshService(d.Mesh, d.Formations, d.Puller, d.Tasks, d.Store, d.Perf, d.Instances, d.Guard),
-		tools:    services.NewToolService(d.Tools, d.Mesh),
-		voices:   services.NewVoiceService(d.Voices, d.Gateway, d.Guard),
+		d:          d,
+		host:       services.NewHostService(d.Host, d.Doctor, nil, d.Store),
+		sources:    services.NewSourceService(d.Sources, d.Inspector, d.Formats, d.Runtimes),
+		runtimes:   services.NewRuntimeService(d.Runtimes, d.Host, d.Installs, d.Formats),
+		builds:     services.NewBuildService(d.Installs),
+		store:      services.NewStoreService(d.Store, d.Puller, d.Events, d.Formations.PullTo, d.Runtimes),
+		instance:   services.NewInstanceService(d.Instances),
+		estimate:   services.NewEstimateService(d.Inspector),
+		slots:      services.NewSlotService(d.Slots),
+		benchmarks: services.NewBenchmarkService(d.Benchmarks),
+		gateway:    services.NewGatewayService(d.Gateway, d.Pools, d.Guard),
+		imports:    services.NewPoolImportService(d.Mesh, d.Events),
+		tasks:      services.NewTaskService(d.Tasks),
+		mesh:       services.NewMeshService(d.Mesh, d.Formations, d.Puller, d.Tasks, d.Store, d.Perf, d.Instances, d.Guard),
+		tools:      services.NewToolService(d.Tools, d.Mesh),
+		voices:     services.NewVoiceService(d.Voices, d.Gateway, d.Guard),
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "nebu", Title: "Nebu", Version: d.Version, Description: "Model weights, inference runtimes, routes, and the mesh they run on"}, &mcp.ServerOptions{
 		Instructions: instructions,
@@ -484,6 +488,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 		return n.as(false)(msgOf(r, err))
 	})
 	n.addSlotTools(s)
+	n.addBenchmarkTools(s, ro)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_routes", Description: "Lists served model names, route targets and tool settings", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.gateway.ListRoutes(ctx, connect.NewRequest(&v1.ListRoutesRequest{}))
 		return n.as(false)(msgOf(r, err))

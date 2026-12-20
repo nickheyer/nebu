@@ -47,6 +47,41 @@ export function deviceLabel(profile: HostProfile | undefined, d: Device): string
 	return `${kind}${index}`;
 }
 
+export type PlanBreakdown = {
+	weights: bigint;
+	cache: bigint;
+	compute: bigint;
+	overhead: bigint;
+	reserve: bigint;
+};
+
+// Splits compute scratch buffers out of total overhead so views report Compute and remaining Overhead separately
+export function planBreakdown(plan: MemoryPlan): PlanBreakdown {
+	const compute = plan.computeBytes > 0n ? plan.computeBytes : 0n;
+	const overhead = plan.overheadBytes > compute ? plan.overheadBytes - compute : 0n;
+	return {
+		weights: plan.weightsBytes,
+		cache: plan.cacheBytes,
+		compute,
+		overhead,
+		reserve: plan.reserveBytes
+	};
+}
+
+// Share of plan.computeBytes attributed to one pool, prioritizing device/unified pools before host memory
+function poolCompute(plan: MemoryPlan, poolId: string): number {
+	const totalCompute = Number(plan.computeBytes);
+	if (totalCompute <= 0) return 0;
+	const target = plan.pools.find((p) => p.poolId === poolId);
+	if (!target || target.usedBytes <= 0n) return 0;
+	const accel = plan.pools.filter((p) => p.usedBytes > 0n && p.kind !== PoolKind.HOST);
+	const group = accel.length > 0 ? accel : plan.pools.filter((p) => p.usedBytes > 0n);
+	if (!group.some((p) => p.poolId === poolId)) return 0;
+	const sum = group.reduce((n, p) => n + Number(p.usedBytes), 0);
+	if (sum <= 0) return 0;
+	return Math.min(Number(target.usedBytes), Math.round((totalCompute * Number(target.usedBytes)) / sum));
+}
+
 // One bar per memory pool with its instance, reservation, other and free segments
 export function poolBars(profile: HostProfile | undefined, instances: Iterable<Instance>, slots: Iterable<Slot>, plan?: MemoryPlan): PoolBar[] {
 	if (!profile) return [];
@@ -88,15 +123,20 @@ export function poolBars(profile: HostProfile | undefined, instances: Iterable<I
 			reserved += n;
 			segments.push({ kind: 'reservation', label: `reserved ${slot.name}`, bytes: n });
 		}
-		// A plan past the room left shows the part that fits hatched and the excess as over
+		// A plan past the room left shows the part that fits hatched and the excess as over, splitting out compute buffers when present
 		let want = 0;
 		if (plan) {
 			const planned = plan.pools.find((p) => p.poolId === pool.id);
 			if (planned && planned.usedBytes > 0n) {
 				want = Number(planned.usedBytes);
 				const room = Math.max(0, total - used - reserved);
+				const fit = Math.min(want, room);
 				const over = Math.max(0, want - room);
-				if (want - over > 0) segments.push({ kind: 'planned', label: 'planned', bytes: want - over });
+				const comp = Math.min(poolCompute(plan, pool.id), want);
+				const baseFit = Math.max(0, Math.min(want - comp, fit));
+				const compFit = Math.max(0, fit - baseFit);
+				if (baseFit > 0) segments.push({ kind: 'planned', label: 'planned', bytes: baseFit });
+				if (compFit > 0) segments.push({ kind: 'compute', label: 'compute buffers', bytes: compFit });
 				if (over > 0) segments.push({ kind: 'warning', label: 'over', bytes: over });
 			}
 		}

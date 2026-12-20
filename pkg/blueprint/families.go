@@ -241,6 +241,7 @@ var families = []Family{
 			req(SlotConfig, Part{Kind: "config", Name: "architecture config"}),
 			opt(SlotTokenizer, Part{Kind: "tokenizer", Name: "tokenizer and chat template"}),
 			opt(SlotProjector, Part{Kind: "projector", Name: "vision or audio projector"}),
+			opt(SlotDraft, Part{Kind: "draft", Name: "MTP or draft prediction heads"}),
 		}},
 	{ID: Speech, Name: "Speech model", Pipeline: "speech", Makes: "speech from text, in a voice cloned from a clip, described in words, or the model's own",
 		Fills: []Fill{

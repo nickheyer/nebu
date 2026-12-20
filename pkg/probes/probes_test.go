@@ -68,6 +68,83 @@ func TestNvidiaSMIRowsBecomeDevicesAndPools(t *testing.T) {
 	}
 }
 
+func TestNvidiaSMIPCIeLinkFacts(t *testing.T) {
+	out := "0, NVIDIA H100, GPU-aaaa, 81920, 0, 81920, 9.0, 580.65.06, 00000000:01:00.0, 5, 16, 5, 16\n" +
+		"1, NVIDIA RTX 4090, GPU-bbbb, 24576, 1024, 23552, 8.9, 580.65.06, 00000000:81:00.0, 3, [N/A], 4, N/A\n" +
+		"2, NVIDIA vGPU, GPU-cccc, 16384, 0, 16384, 8.6, 580.65.06, 00000000:c1:00.0, [Not Supported], , 0, [Unknown Error]\n" +
+		"3, NVIDIA Partial, GPU-dddd, 12288, 0, 12288, 8.6, 580.65.06, 00000000:d1:00.0, 4, 8\n"
+
+	res := parseNvidiaSMI([]byte(out))
+	if res.Status != v1.ProbeStatus_PROBE_STATUS_OK || len(res.Devices) != 4 {
+		t.Fatalf("result %+v", res)
+	}
+
+	f0 := res.Devices[0].GetFacts()
+	if f0["pcie_gen"] != "5" || f0["pcie_width"] != "16" || f0["pcie_max_gen"] != "5" || f0["pcie_max_width"] != "16" {
+		t.Fatalf("gpu0 pcie facts = %v", f0)
+	}
+
+	f1 := res.Devices[1].GetFacts()
+	if f1["pcie_gen"] != "3" || f1["pcie_max_gen"] != "4" {
+		t.Fatalf("gpu1 valid pcie facts = %v", f1)
+	}
+	if _, ok := f1["pcie_width"]; ok {
+		t.Fatalf("gpu1 [N/A] pcie_width should be omitted: %v", f1)
+	}
+	if _, ok := f1["pcie_max_width"]; ok {
+		t.Fatalf("gpu1 N/A pcie_max_width should be omitted: %v", f1)
+	}
+
+	f2 := res.Devices[2].GetFacts()
+	for _, key := range []string{"pcie_gen", "pcie_width", "pcie_max_gen", "pcie_max_width"} {
+		if _, ok := f2[key]; ok {
+			t.Fatalf("gpu2 invalid %s should be omitted: %v", key, f2)
+		}
+	}
+
+	f3 := res.Devices[3].GetFacts()
+	if f3["pcie_gen"] != "4" || f3["pcie_width"] != "8" {
+		t.Fatalf("gpu3 partial pcie facts = %v", f3)
+	}
+	if _, ok := f3["pcie_max_gen"]; ok {
+		t.Fatalf("gpu3 absent pcie_max_gen should be omitted: %v", f3)
+	}
+}
+
+func TestFormatNumaDetailIncludesCacheDomains(t *testing.T) {
+	withCCDs := &v1.NumaTopology{
+		Nodes: []*v1.NumaNode{
+			{
+				Id:           0,
+				Cpus:         make([]uint32, 128),
+				PhysicalCpus: make([]uint32, 64),
+				CacheDomains: make([]*v1.CacheDomain, 8),
+			},
+			{
+				Id:           1,
+				Cpus:         make([]uint32, 128),
+				PhysicalCpus: make([]uint32, 64),
+				CacheDomains: make([]*v1.CacheDomain, 8),
+			},
+		},
+		MemoryPolicyPermitted: true,
+	}
+	if got := formatNumaDetail(withCCDs); got != "2 nodes, 16 CCDs, 256 CPUs (128 physical), mempolicy permitted" {
+		t.Fatalf("formatNumaDetail(withCCDs) = %q", got)
+	}
+
+	withoutCCDs := &v1.NumaTopology{
+		Nodes: []*v1.NumaNode{
+			{Id: 0, Cpus: []uint32{0, 1, 2, 3}, PhysicalCpus: []uint32{0, 1}},
+		},
+		MemoryPolicyPermitted: false,
+		MemoryPolicyError:     "EPERM",
+	}
+	if got := formatNumaDetail(withoutCCDs); got != "1 nodes, 4 CPUs (2 physical), mempolicy blocked: EPERM" {
+		t.Fatalf("formatNumaDetail(withoutCCDs) = %q", got)
+	}
+}
+
 // Process rows name a probed device by uuid, executable and memory in MiB, withheld or unknown rows dropped
 func TestNvidiaSMIProcessRowsBecomeProcessUse(t *testing.T) {
 	devices := []*v1.Device{{Id: "GPU-aaaa"}, {Id: "GPU-bbbb"}}

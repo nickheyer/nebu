@@ -28,6 +28,7 @@
 	import RowAction from '#lib/ui/RowAction.svelte';
 	import Screen from '#lib/ui/Screen.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
+	import StateWord from '#lib/ui/StateWord.svelte';
 	import Tip from '#lib/ui/Tip.svelte';
 	import Checklist from '#lib/ui/fields/Checklist.svelte';
 	import Duration from '#lib/ui/fields/Duration.svelte';
@@ -41,7 +42,7 @@
 	import Text from '#lib/ui/fields/Text.svelte';
 	import type { Option } from '#lib/ui/fields/types.js';
 	import Stack from '#lib/ui/layout/Stack.svelte';
-	import { deviceLabel } from '#lib/ui/memory.js';
+	import { deviceLabel, planBreakdown } from '#lib/ui/memory.js';
 	import { contextLabel, verdictLabel, verdictLamp } from '#lib/pages/models/models.js';
 	import ParamsForm from '#lib/pages/serve/ParamsForm.svelte';
 	import PolicyFields from '#lib/pages/serve/PolicyFields.svelte';
@@ -49,6 +50,7 @@
 	import { isEnvParam, keySplits, modelPhrase, paramsEnv, withEnv } from '#lib/pages/serve/serve.js';
 	import CubeIcon from 'phosphor-svelte/lib/CubeIcon';
 	import EngineIcon from 'phosphor-svelte/lib/EngineIcon';
+	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 
 	export type LaunchStart = {
 		slotId?: string;
@@ -88,9 +90,10 @@
 	const model = $derived(modelPick ? (seen.get(modelPick) ?? live.models.get(modelPick)) : undefined);
 	const modelId = $derived(model ? modelKey(model) : '');
 	const diffusion = $derived(model?.descriptor?.kind === ModelKind.DIFFUSION);
-	// The kinds whose checkpoints run on parts kept apart from them: a diffusion model's encoders, a speech model's codec
-	const parted = $derived(diffusion || model?.descriptor?.kind === ModelKind.SPEECH);
+	// The kinds whose checkpoints run on parts kept apart from them, plus language models that may carry optional draft/MTP sidecars
+	const parted = $derived(diffusion || model?.descriptor?.kind === ModelKind.SPEECH || model?.descriptor?.kind === ModelKind.LANGUAGE || model?.formatId === 'gguf');
 	let parts = $state<Part[]>([]);
+	let optionalDrafts = $state<Part[]>([]);
 	let runtimes = $state<RuntimeStatus[] | undefined>(undefined);
 	let runtimeId = $state('');
 	// The install the launch runs, the runtime's newest when empty
@@ -372,18 +375,22 @@
 		});
 	}
 
-	// The files the model needs that this host lacks, read again whenever the store changes
+	// The files the model needs that this host lacks, plus optional MTP/draft companions, read again whenever the store changes
 	$effect(() => {
 		const key = modelId;
 		parts = [];
-		if (!key || !parted) return;
+		optionalDrafts = [];
+		if (!key || !parted || remote) return;
 		const m = untrack(() => model);
 		if (!m) return;
 		const abort = new AbortController();
 		const load = () =>
 			rpc.estimate
 				.parts({ sourceId: m.sourceId, repo: m.repo, group: m.group }, { signal: abort.signal })
-				.then((r) => (parts = r.parts.filter((p) => p.required && !p.stored && !p.bundled)))
+				.then((r) => {
+					parts = r.parts.filter((p) => p.required && !p.stored && !p.bundled);
+					optionalDrafts = r.parts.filter((p) => p.slot === 'draft' && !p.required && !p.stored && !p.bundled && !p.error);
+				})
 				.catch((err) => {
 					if (!isCancel(err)) toast.error('Needed files failed to resolve', reason(err));
 				});
@@ -397,7 +404,11 @@
 
 	async function pullPart(p: Part) {
 		try {
-			await rpc.store.pull({ sourceId: p.sourceId, repo: p.repo, revision: p.revision, group: p.group, alone: true, paths: p.paths, slot: p.paths.length ? p.slot : '' });
+			if (p.paths.length > 0) {
+				await rpc.store.pull({ sourceId: p.sourceId, repo: p.repo, revision: p.revision, group: p.group, alone: true, paths: p.paths, slot: p.slot || 'draft' });
+			} else {
+				await rpc.store.pull({ sourceId: p.sourceId, repo: p.repo, revision: p.revision, group: p.group, alone: true });
+			}
 			toast.success(`Pulling ${p.name || p.label || p.slot}`);
 		} catch (err) {
 			toast.error('Pull failed', reason(err));
@@ -549,15 +560,35 @@
 		{:else if !plan}
 			<Skeleton rows={2} kind="bars" />
 		{:else}
-			<MemoryBars profile={live.host} instances={live.instances.values()} slots={live.slots.values()} {plan} only={chosenDevices} legend={false} />
+			{@const bd = planBreakdown(plan)}
+			<MemoryBars profile={live.host} instances={live.instances.values()} slots={live.slots.values()} {plan} only={chosenDevices} legend={bd.compute > 0n} />
 			<div class="verdict">
-				<Tip facts={[{ label: 'weights', value: bytes(plan.weightsBytes) }, { label: 'cache', value: bytes(plan.cacheBytes) }, { label: 'overhead', value: bytes(plan.overheadBytes) }, { label: 'host reserve', value: bytes(plan.reserveBytes) }, { label: 'cache and overhead by', value: plan.projected ? `${runtime?.runtime?.name ?? 'the runtime'}'s own sizing` : "the planner's formulas" }]} tag="span">
-					<span class="reading"><Dot lamp={verdictLamp(verdict)} label={verdictLabel(verdict)} />{#if context > 0}<span class="muted">{contextLabel(context)} context</span>{/if}</span>
+				<Tip
+					facts={[
+						{ label: 'weights', value: bytes(bd.weights) },
+						{ label: 'cache', value: bytes(bd.cache) },
+						...(bd.compute > 0n ? [{ label: 'compute', value: bytes(bd.compute) }] : []),
+						{ label: 'overhead', value: bytes(bd.overhead) },
+						...(bd.reserve > 0n ? [{ label: 'host reserve', value: bytes(bd.reserve) }] : []),
+						{ label: 'cache and overhead by', value: plan.projected ? `${runtime?.runtime?.name ?? 'the runtime'}'s own sizing` : "the planner's formulas" }
+					]}
+					tag="span"
+				>
+					<span class="reading">
+						<Dot lamp={verdictLamp(verdict)} label={verdictLabel(verdict)} />
+						{#if context > 0}<span class="muted">{contextLabel(context)} context</span>{/if}
+						{#if bd.compute > 0n}<span class="muted">{bytes(bd.compute)} compute</span>{/if}
+					</span>
 				</Tip>
 				<span class="fill"></span>
 				<Switch bind:checked={free} label="Count only free memory" compact />
 			</div>
-			{#if planWarning}<p class="warning-text secondary">{planWarning}</p>{/if}
+			{#if planWarning}
+				<div class="plan-warning secondary" role="status">
+					<span class="warn-icon" aria-hidden="true"><WarningIcon size={16} /></span>
+					<span>{planWarning}</span>
+				</div>
+			{/if}
 		{/if}
 	</div>
 {/snippet}
@@ -605,12 +636,20 @@
 		<Empty icon={CubeIcon} text="No models stored" hint="Download a model from Discover before launching it." />
 	{:else}
 		<Picker bind:value={modelPick} fetch={fetchModels} label="Model" current={model ? modelPhrase(model) : undefined} required />
-		{#if parts.length}
+		{#if parts.length || optionalDrafts.length}
 			<div class="rows">
 				{#each parts as p (p.slot)}
 					<ListRow lamp="error" primary={p.name || p.label || p.slot} secondary={p.error || [p.repo, p.group].filter(Boolean).join(' ')} secondaryKind={p.error ? 'message' : 'repo'} secondaryColor={p.error ? 'error' : 'muted'} facts={[{ value: p.sizeBytes ? bytes(p.sizeBytes) : '' }]}>
 						{#snippet action()}
 							{#if !p.error}<RowAction label="Pull" onclick={() => pullPart(p)} />{/if}
+						{/snippet}
+					</ListRow>
+				{/each}
+				{#each optionalDrafts as p (`${p.slot}:${p.group}:${p.paths.join(',')}`)}
+					<ListRow lamp="muted" shape="hollow" primary={p.name || p.label || 'MTP / draft companion'} secondary={p.paths.length ? p.paths.join(', ') : [p.repo, p.group].filter(Boolean).join(' ')} secondaryKind={p.paths.length ? 'path' : 'repo'} facts={[{ value: p.sizeBytes ? bytes(p.sizeBytes) : '' }]}>
+						{#snippet badges()}<StateWord label="optional" lamp="muted" />{/snippet}
+						{#snippet action()}
+							<RowAction label="Pull" onclick={() => pullPart(p)} />
 						{/snippet}
 					</ListRow>
 				{/each}
@@ -719,8 +758,24 @@
 	}
 	.reading {
 		display: inline-flex;
+		flex-wrap: wrap;
 		gap: var(--nebu-space-2);
 		align-items: center;
+	}
+	.plan-warning {
+		display: flex;
+		gap: var(--nebu-space-2);
+		align-items: flex-start;
+		padding: var(--nebu-space-2) var(--nebu-space-3);
+		color: var(--neo-color-warning);
+		background: color-mix(in srgb, var(--neo-color-warning) 10%, transparent);
+		border: 1px solid color-mix(in srgb, var(--neo-color-warning) 30%, transparent);
+		border-radius: var(--neo-border-radius);
+	}
+	.warn-icon {
+		display: inline-flex;
+		flex: 0 0 auto;
+		margin-top: 2px;
 	}
 	/* Each folding section sits under a rule, so what it opens reads as its own down to the next rule */
 	.more {

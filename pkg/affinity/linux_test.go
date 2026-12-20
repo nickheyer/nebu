@@ -6,11 +6,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"golang.org/x/sys/unix"
+
+	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
 func writeFile(t *testing.T, path, content string) {
@@ -75,6 +77,160 @@ func TestSysReaderMultiNumaTopology(t *testing.T) {
 	}
 	if node, ok := r.pciNumaNode("00000000:81:00.0"); !ok || node != 1 {
 		t.Fatalf("pciNumaNode = (%d, %v), want (1, true)", node, ok)
+	}
+}
+
+func TestParseCacheSize(t *testing.T) {
+	cases := []struct {
+		in   string
+		want uint64
+	}{
+		{"32768K\n", 32 << 20},
+		{"32M", 32 << 20},
+		{"32MiB", 32 << 20},
+		{"1G", 1 << 30},
+		{"1048576", 1048576},
+		{"1048576B", 1048576},
+		{"512 KB", 512 << 10},
+		{"", 0},
+		{"N/A", 0},
+		{"-32K", 0},
+	}
+	for _, tc := range cases {
+		if got := parseCacheSize(tc.in); got != tc.want {
+			t.Errorf("parseCacheSize(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+}
+
+func writeFakeEPYCSysfs(t *testing.T, sys string) {
+	t.Helper()
+	// Simulate 2 NUMA nodes, 2 Zen 3 CCDs per node, 8 physical cores + 8 SMT siblings per CCD
+	// (32 physical cores total: 0-31; SMT siblings: 32-63).
+	writeFile(t, filepath.Join(sys, "devices/system/cpu/online"), "0-63\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/online"), "0-1\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/node0/cpulist"), "0-15,32-47\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/node1/cpulist"), "16-31,48-63\n")
+
+	type ccdSpec struct {
+		physStart int
+		sizeStr   string
+	}
+	ccds := []ccdSpec{
+		{physStart: 0, sizeStr: "32768K"},
+		{physStart: 8, sizeStr: "32768K"},
+		{physStart: 16, sizeStr: "32M"},
+		{physStart: 24, sizeStr: "33554432"},
+	}
+	for _, ccd := range ccds {
+		physEnd := ccd.physStart + 7
+		smtStart := ccd.physStart + 32
+		smtEnd := physEnd + 32
+		l3Shared := FormatList([]uint32{
+			uint32(ccd.physStart), uint32(ccd.physStart + 1), uint32(ccd.physStart + 2), uint32(ccd.physStart + 3),
+			uint32(ccd.physStart + 4), uint32(ccd.physStart + 5), uint32(ccd.physStart + 6), uint32(ccd.physStart + 7),
+			uint32(smtStart), uint32(smtStart + 1), uint32(smtStart + 2), uint32(smtStart + 3),
+			uint32(smtStart + 4), uint32(smtStart + 5), uint32(smtStart + 6), uint32(smtEnd),
+		})
+		for off := range 8 {
+			p := ccd.physStart + off
+			s := smtStart + off
+			pair := FormatList([]uint32{uint32(p), uint32(s)})
+			for _, cpu := range []int{p, s} {
+				cpuDir := filepath.Join(sys, "devices/system/cpu", "cpu"+strconv.Itoa(cpu))
+				writeFile(t, filepath.Join(cpuDir, "topology/thread_siblings_list"), pair+"\n")
+				// L1d, L1i, L2 Unified, L3 Unified
+				writeFile(t, filepath.Join(cpuDir, "cache/index0/level"), "1\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index0/type"), "Data\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index0/size"), "32K\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index0/shared_cpu_list"), pair+"\n")
+
+				writeFile(t, filepath.Join(cpuDir, "cache/index1/level"), "1\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index1/type"), "Instruction\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index1/size"), "32K\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index1/shared_cpu_list"), pair+"\n")
+
+				writeFile(t, filepath.Join(cpuDir, "cache/index2/level"), "2\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index2/type"), "Unified\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index2/size"), "512K\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index2/shared_cpu_list"), pair+"\n")
+
+				writeFile(t, filepath.Join(cpuDir, "cache/index3/level"), "3\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index3/type"), "Unified\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index3/size"), ccd.sizeStr+"\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index3/shared_cpu_list"), l3Shared+"\n")
+
+				// Instruction cache at a higher level must be ignored.
+				writeFile(t, filepath.Join(cpuDir, "cache/index4/level"), "4\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index4/type"), "Instruction\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index4/size"), "64M\n")
+				writeFile(t, filepath.Join(cpuDir, "cache/index4/shared_cpu_list"), "0-63\n")
+			}
+		}
+	}
+}
+
+func TestSysReaderEPYCMultiCCDTopology(t *testing.T) {
+	root := t.TempDir()
+	sys := filepath.Join(root, "sys")
+	procDir := filepath.Join(root, "proc")
+	writeFakeEPYCSysfs(t, sys)
+	writeFile(t, filepath.Join(procDir, "self/status"), "Cpus_allowed_list:\t0-63\nMems_allowed_list:\t0-1\n")
+
+	r := sysReader{
+		sysRoot:       sys,
+		procRoot:      procDir,
+		probeSyscalls: func([]uint32) (bool, string, bool, string) { return true, "", true, "" },
+	}
+	topo := r.probeTopology()
+	if len(topo.GetNodes()) != 2 {
+		t.Fatalf("got %d nodes, want 2", len(topo.GetNodes()))
+	}
+
+	n0 := topo.GetNodes()[0]
+	if len(n0.GetCacheDomains()) != 2 {
+		t.Fatalf("node0 got %d cache domains, want 2", len(n0.GetCacheDomains()))
+	}
+	if d := n0.GetCacheDomains()[0]; d.GetId() != 0 || d.GetSizeBytes() != 32<<20 || FormatList(d.GetCpus()) != "0-7,32-39" || FormatList(d.GetPhysicalCpus()) != "0-7" {
+		t.Fatalf("node0 ccd0 = %+v", d)
+	}
+	if d := n0.GetCacheDomains()[1]; d.GetId() != 1 || d.GetSizeBytes() != 32<<20 || FormatList(d.GetCpus()) != "8-15,40-47" || FormatList(d.GetPhysicalCpus()) != "8-15" {
+		t.Fatalf("node0 ccd1 = %+v", d)
+	}
+
+	n1 := topo.GetNodes()[1]
+	if len(n1.GetCacheDomains()) != 2 {
+		t.Fatalf("node1 got %d cache domains, want 2", len(n1.GetCacheDomains()))
+	}
+	if d := n1.GetCacheDomains()[0]; d.GetId() != 0 || d.GetSizeBytes() != 32<<20 || FormatList(d.GetCpus()) != "16-23,48-55" || FormatList(d.GetPhysicalCpus()) != "16-23" {
+		t.Fatalf("node1 ccd0 = %+v", d)
+	}
+	if d := n1.GetCacheDomains()[1]; d.GetId() != 1 || d.GetSizeBytes() != 32<<20 || FormatList(d.GetCpus()) != "24-31,56-63" || FormatList(d.GetPhysicalCpus()) != "24-31" {
+		t.Fatalf("node1 ccd1 = %+v", d)
+	}
+
+	// Container cpuset removes node0's first CCD completely, drops CPU 8 (keeping its SMT sibling 40),
+	// and partially restricts both CCDs on node1.
+	writeFile(t, filepath.Join(procDir, "self/status"), "Cpus_allowed_list:\t9-11,40-43,16-19,48-51,24-25\nMems_allowed_list:\t0-1\n")
+	restricted := r.probeTopology()
+
+	rn0 := restricted.GetNodes()[0]
+	if len(rn0.GetCacheDomains()) != 1 {
+		t.Fatalf("restricted node0 got %d cache domains, want 1", len(rn0.GetCacheDomains()))
+	}
+	if d := rn0.GetCacheDomains()[0]; d.GetId() != 0 || FormatList(d.GetCpus()) != "9-11,40-43" || FormatList(d.GetPhysicalCpus()) != "9-11,40" {
+		t.Fatalf("restricted node0 ccd0 = %+v", d)
+	}
+
+	rn1 := restricted.GetNodes()[1]
+	if len(rn1.GetCacheDomains()) != 2 {
+		t.Fatalf("restricted node1 got %d cache domains, want 2", len(rn1.GetCacheDomains()))
+	}
+	if d := rn1.GetCacheDomains()[0]; d.GetId() != 0 || FormatList(d.GetCpus()) != "16-19,48-51" || FormatList(d.GetPhysicalCpus()) != "16-19" {
+		t.Fatalf("restricted node1 ccd0 = %+v", d)
+	}
+	if d := rn1.GetCacheDomains()[1]; d.GetId() != 1 || FormatList(d.GetCpus()) != "24-25" || FormatList(d.GetPhysicalCpus()) != "24-25" {
+		t.Fatalf("restricted node1 ccd1 = %+v", d)
 	}
 }
 

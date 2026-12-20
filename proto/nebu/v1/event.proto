@@ -4,6 +4,7 @@ package nebu.v1;
 
 import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
+import "nebu/v1/benchmark.proto";
 import "nebu/v1/bot.proto";
 import "nebu/v1/gateway.proto";
 import "nebu/v1/host.proto";
@@ -59,6 +60,8 @@ enum EventKind {
   EVENT_KIND_SCHEDULER_CONFIG = 25;
   // A saved voice created, updated, or deleted
   EVENT_KIND_VOICE = 26;
+  // A benchmark run created, updated, or deleted
+  EVENT_KIND_BENCHMARK = 27;
 }
 
 // How it changed
@@ -103,6 +106,7 @@ message Event {
     Objective objective = 33;
     SchedulerConfig scheduler_config = 34;
     Voice voice = 35;
+    BenchmarkRun benchmark = 36;
   }
 }
 

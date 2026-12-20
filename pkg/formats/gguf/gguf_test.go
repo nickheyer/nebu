@@ -108,3 +108,61 @@ func TestProjectorTensorsJoinTheWeights(t *testing.T) {
 		t.Fatalf("metadata %v", raw.GetMetadata())
 	}
 }
+
+func TestMTPTensorAndParams(t *testing.T) {
+	f := Format{}
+	cases := []struct {
+		name  string
+		kind  v1.TensorGroupKind
+		layer int32
+	}{
+		{"blk.61.nextn.eh_proj.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, 61},
+		{"blk.0.mtp.attn_q.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, 0},
+		{"blk.3.mtp.ffn_gate_exps.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, 3},
+		{"mtp.0.attn_q.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, 0},
+		{"mtp.blk.2.proj.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, 2},
+		{"mtp.layers.1.fc.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, 1},
+		{"mtp.fc.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, -1},
+		{"mtp.norm.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, -1},
+		{"blk.0.attn_q.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, 0},
+		{"blk.0.ffn_gate_exps.weight", v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, 0},
+	}
+	for _, tc := range cases {
+		kind, layer := f.Tensor(tc.name)
+		if kind != tc.kind || layer != tc.layer {
+			t.Errorf("Tensor(%q) = (%v, %d), want (%v, %d)", tc.name, kind, layer, tc.kind, tc.layer)
+		}
+	}
+
+	paramCases := []struct {
+		name string
+		meta map[string]string
+		want float64
+	}{
+		{"arch nextn_predict_layers", map[string]string{"general.architecture": "deepseek2", "deepseek2.nextn_predict_layers": "2"}, 2},
+		{"arch mtp.layer_count", map[string]string{"general.architecture": "nemotron_h_moe", "nemotron_h_moe.mtp.layer_count": "1"}, 1},
+		{"arch mtp_layers", map[string]string{"general.architecture": "nemotron_h_moe", "nemotron_h_moe.mtp_layers": "3"}, 3},
+		{"arch num_nextn_predict_layers", map[string]string{"general.architecture": "qwen35", "qwen35.num_nextn_predict_layers": "1"}, 1},
+		{"unprefixed mtp.layer_count", map[string]string{"general.architecture": "nemotron_h_moe", "mtp.layer_count": "2"}, 2},
+		{"unprefixed mtp_layers", map[string]string{"general.architecture": "nemotron_h_moe", "mtp_layers": "4"}, 4},
+		{"unprefixed num_nextn_predict_layers", map[string]string{"general.architecture": "nemotron_h_moe", "num_nextn_predict_layers": "1"}, 1},
+	}
+	for _, tc := range paramCases {
+		raw := &v1.RawModel{FormatId: "gguf", Metadata: tc.meta}
+		if got := f.Params(raw).DraftLayers; got != tc.want {
+			t.Errorf("%s: DraftLayers = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+
+	meta := f.Metadata(&v1.RawModel{
+		FormatId: "gguf",
+		Metadata: map[string]string{
+			"general.architecture": "nemotron_h_moe",
+			"general.type":         "mtp",
+			"general.basename":     "NemoChonk-MTP",
+		},
+	})
+	if meta["general.type"] != "mtp" || meta["general.basename"] != "NemoChonk-MTP" {
+		t.Fatalf("metadata dropped general keys: %v", meta)
+	}
+}

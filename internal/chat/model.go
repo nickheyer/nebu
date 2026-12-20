@@ -46,14 +46,14 @@ type Request struct {
 	Kind  Kind
 	Model string
 	// The turns of a chat, or for Generate any system turns then one user turn per prompt
-	Messages    []Message
-	MaxTokens   int
+	Messages  []Message
+	MaxTokens int
 	// Preserves OpenAI max_completion_tokens spelling when the client used it.
 	MaxCompletionTokens bool
 	Temperature         *float64
-	TopP        *float64
-	TopK        *int
-	Stop        []string
+	TopP                *float64
+	TopK                *int
+	Stop                []string
 	// Choices the client asked for, zero or one meaning a single answer
 	N int
 	// Whether the prompt reaches the model as written, with no chat template around it
@@ -188,6 +188,10 @@ type Usage struct {
 	Rounds []Round
 	// Speculative decoding counters when the runtime reports them
 	DraftOffered, DraftAccepted int
+	// Runtime-reported prompt evaluation and decode timings when present.
+	PromptEvalTokens, PredictTokens               int
+	PromptEvalMs, PredictMs                       float64
+	PromptTokensPerSecond, PredictTokensPerSecond float64
 }
 
 // The prompt and completion tokens of one model round

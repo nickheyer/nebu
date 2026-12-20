@@ -21,12 +21,12 @@
 	import PoolMemory from '#lib/ui/fields/PoolMemory.svelte';
 	import SaveBar from '#lib/ui/fields/SaveBar.svelte';
 	import Select from '#lib/ui/fields/Select.svelte';
-	import Switch from '#lib/ui/fields/Switch.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 	import PanelHeader from '#lib/ui/layout/PanelHeader.svelte';
 	import Row from '#lib/ui/layout/Row.svelte';
 	import Stack from '#lib/ui/layout/Stack.svelte';
 	import { slotLamp, slotShape } from '#lib/ui/status.js';
+	import AffinityFields from '#lib/pages/serve/AffinityFields.svelte';
 	import ParamsForm from '#lib/pages/serve/ParamsForm.svelte';
 	import PolicyFields from '#lib/pages/serve/PolicyFields.svelte';
 	import RuntimeFields from '#lib/pages/serve/RuntimeFields.svelte';
@@ -57,22 +57,10 @@
 	let deleteOpen = $state(false);
 	let runtimes = $state<RuntimeStatus[] | undefined>(undefined);
 
-	const cpuPolicyOptions = [
-		{ value: CpuPolicy.UNSPECIFIED, label: 'None', description: 'Leave OS scheduler affinity unchanged' },
-		{ value: CpuPolicy.GPU_LOCAL, label: 'GPU local', description: 'Bind to CPUs on the GPU PCIe NUMA node' },
-		{ value: CpuPolicy.ALL, label: 'All CPUs', description: 'Allow all container CPUs (optionally physical cores only)' }
-	];
-	const memoryPolicyOptions = [
-		{ value: MemoryPolicy.UNSPECIFIED, label: 'None', description: 'Leave OS default memory policy unchanged' },
-		{ value: MemoryPolicy.BIND, label: 'Bind', description: 'Restrict allocations strictly to target NUMA node(s)' },
-		{ value: MemoryPolicy.PREFERRED, label: 'Preferred', description: 'Prefer target NUMA node(s), spilling remotely if full' },
-		{ value: MemoryPolicy.INTERLEAVE, label: 'Interleave', description: 'Round-robin pages across target NUMA node(s)' }
-	];
-	const memPolicyBlocked = $derived(
-		affinity.memoryPolicy !== MemoryPolicy.UNSPECIFIED &&
-			live.host?.numa !== undefined &&
-			!live.host.numa.memoryPolicyPermitted
-	);
+	const activeDeviceIds = $derived.by((): string[] => {
+		if (!live.host || !limits) return draft?.deviceIds ?? [];
+		return resources(live.host, limits).deviceIds;
+	});
 
 	function snapshot(): string {
 		return JSON.stringify([name, description, runtimeId, installId, params, toJsonString(PolicySchema, policy), toJsonString(ProfileSchema, profile), toJsonString(AffinitySchema, affinity), aliases.map((a) => toJsonString(SlotAliasSchema, a)), args]);
@@ -180,11 +168,25 @@
 
 	function affinityPayload() {
 		const node = affinity.numaNode.trim();
+		const domains = affinity.cacheDomains.trim();
 		const explicitNode = node !== '' && node.toLowerCase() !== 'auto';
-		if (affinity.cpuPolicy === CpuPolicy.UNSPECIFIED && affinity.memoryPolicy === MemoryPolicy.UNSPECIFIED && !affinity.physicalCoresOnly && !explicitNode) {
+		if (
+			affinity.cpuPolicy === CpuPolicy.UNSPECIFIED &&
+			affinity.memoryPolicy === MemoryPolicy.UNSPECIFIED &&
+			!affinity.physicalCoresOnly &&
+			!explicitNode &&
+			domains === ''
+		) {
 			return undefined;
 		}
-		return affinity;
+		return create(AffinitySchema, {
+			cpuPolicy: affinity.cpuPolicy,
+			memoryPolicy: affinity.memoryPolicy,
+			physicalCoresOnly: affinity.physicalCoresOnly,
+			numaNode: node,
+			strict: affinity.strict,
+			cacheDomains: domains
+		});
 	}
 
 	async function save() {
@@ -252,19 +254,8 @@
 			{#if closed}<p class="error-text secondary">A slot needs memory on at least one device</p>{/if}
 		</FormSection>
 	{/if}
-	<FormSection title="Process affinity" info="Runtime-independent CPU affinity and NUMA memory placement applied before launching the server process.">
-		<FieldRow>
-			<Select bind:value={affinity.cpuPolicy} options={cpuPolicyOptions} label="CPU policy" />
-			<Select bind:value={affinity.memoryPolicy} options={memoryPolicyOptions} label="Memory policy" />
-		</FieldRow>
-		<FieldRow>
-			<Text bind:value={affinity.numaNode} label="NUMA node" placeholder="auto" max={64} mono info="Leave empty or auto to resolve from GPU PCIe locality, or enter node IDs such as 0 or 0,1" />
-			<Switch bind:checked={affinity.physicalCoresOnly} label="Physical cores only" info="Pin to one logical CPU per physical core, excluding SMT siblings" />
-		</FieldRow>
-		<Switch bind:checked={affinity.strict} label="Strict enforcement" info="Fail launch instead of degrading when the host or container cannot apply the requested policy" />
-		{#if memPolicyBlocked}
-			<p class="error-text secondary">NUMA memory policy is blocked in this container ({live.host?.numa?.memoryPolicyError}). Grant CAP_SYS_NICE or permit set_mempolicy in seccomp.</p>
-		{/if}
+	<FormSection title="Process affinity" info="Runtime-independent CPU affinity, L3/CCD cache domain targeting, and NUMA memory placement applied before launching the server process.">
+		<AffinityFields bind:affinity deviceIds={activeDeviceIds} />
 	</FormSection>
 	<PolicyFields bind:policy bind:profile />
 	<FormSection title="Aliases">

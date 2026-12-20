@@ -2,6 +2,7 @@
 	import { clone, create } from '@bufbuild/protobuf';
 	import { untrack } from 'svelte';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
+	import { NeoPill } from '#lib/neo/pill/index.js';
 	import { ListQuery } from '#lib/api/list.svelte.js';
 	import { reason, rpc } from '#lib/api/transport.js';
 	import { capitalize, duration, elapsed, enumLabel, factLabel, shortId, when } from '#lib/format.js';
@@ -23,6 +24,7 @@
 	import PageTabs from '#lib/ui/PageTabs.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
 	import Str from '#lib/ui/Str.svelte';
+	import Tip from '#lib/ui/Tip.svelte';
 	import Chips from '#lib/ui/fields/Chips.svelte';
 	import Duration from '#lib/ui/fields/Duration.svelte';
 	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
@@ -366,12 +368,29 @@
 		return [...by].map(([n, c]) => (c > 1 ? `${n} \u00d7${c}` : n));
 	}
 
+	// Splits a comma-separated probed install fact into trimmed non-empty tokens
+	function csvFact(i: Install, key: string): string[] {
+		return (i.facts[key] ?? '')
+			.split(',')
+			.map((s) => s.trim())
+			.filter(Boolean);
+	}
+
+	function hasMtp(specs: string[]): boolean {
+		return specs.some((s) => s.toLowerCase() === 'draft-mtp');
+	}
+
+	function featuresSummary(feats: string[]): string {
+		if (feats.length <= 3) return feats.join(', ');
+		return `${feats.slice(0, 2).join(', ')} +${feats.length - 2}`;
+	}
+
 	// What an install is, what made it, what it sits beside and what it was probed for, each under its own title
 	function installGroups(i: Install): Group[] {
 		const facts = Object.entries(i.facts);
 		const flag = ([, v]: [string, string]) => v.startsWith('--');
 		const file = ([k, v]: [string, string]) => v.startsWith('/') && !madeBy.includes(k);
-		const rest = facts.filter((f) => !flag(f) && !file(f) && !madeBy.includes(f[0]) && f[0] !== 'version' && f[0] !== 'devices');
+		const rest = facts.filter((f) => !flag(f) && !file(f) && !madeBy.includes(f[0]) && f[0] !== 'version' && f[0] !== 'devices' && f[0] !== 'features' && f[0] !== 'spec_types');
 		const build = live.builds.get(i.buildId);
 		return [
 			{
@@ -638,13 +657,42 @@
 				{#each installs as i (i.id)}
 					{@const using = users(i.id)}
 					{@const used = using.slots.length + using.instances.length > 0}
+					{@const specs = csvFact(i, 'spec_types')}
+					{@const mtp = hasMtp(specs)}
+					{@const feats = csvFact(i, 'features')}
 					<ListRow lamp={used ? 'success' : 'muted'} shape={used ? 'filled' : 'hollow'} primary={installLabel(i)} primaryKind="version" primaryWidth="12ch" secondary={installWord(i)} secondaryWidth="12ch">
+						{#snippet badges()}
+							{#if i.facts.bench}
+								<Tip text={i.facts.bench} tag="span"><NeoPill size="small" tinted color="primary" label="llama-bench" /></Tip>
+							{/if}
+							{#if specs.length}
+								<Tip text={specs.join(', ')} tag="span"><NeoPill size="small" tinted color={mtp ? 'success' : undefined} label={mtp ? 'MTP' : 'speculative'} /></Tip>
+							{/if}
+							{#if i.facts.moe_cache}
+								<Tip text={i.facts.moe_cache} tag="span"><NeoPill size="small" tinted color="primary" label="MoE cache" /></Tip>
+							{/if}
+							{#if feats.length}
+								<Tip text={feats.join(', ')} tag="span"><NeoPill size="small" tinted label={featuresSummary(feats)} /></Tip>
+							{/if}
+						{/snippet}
 						{#snippet action()}
 							<Confirm label="Remove" question="Remove {installLabel(i)}?" danger onconfirm={() => removeInstall(i)} />
 						{/snippet}
 						{#snippet expand()}
 							{@const flags = installFlags(i)}
 							{@render groups(installGroups(i))}
+							{#if feats.length}
+								<section class="group" aria-label="Compiled features">
+									<h3 class="label">Compiled features</h3>
+									<div class="flags">{#each feats as f (f)}<span class="flag">{f}</span>{/each}</div>
+								</section>
+							{/if}
+							{#if specs.length}
+								<section class="group" aria-label="Speculative decoding">
+									<h3 class="label">Speculative decoding</h3>
+									<div class="flags">{#each specs as s (s)}<span class="flag" class:highlight={s.toLowerCase() === 'draft-mtp'}>{s}</span>{/each}</div>
+								</section>
+							{/if}
 							{#if flags.length}
 								<section class="group" aria-label="Supported flags">
 									<h3 class="label">Supported flags</h3>
@@ -728,6 +776,10 @@
 		background: var(--nebu-surface-sunken);
 		border-radius: 4px;
 		box-shadow: var(--neo-box-shadow-inset-1);
+	}
+	.flag.highlight {
+		color: var(--neo-color-success);
+		background: color-mix(in srgb, var(--neo-color-success) 12%, var(--nebu-surface-sunken));
 	}
 	.tabrow {
 		display: flex;

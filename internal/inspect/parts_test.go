@@ -1,6 +1,7 @@
 package inspect
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -378,5 +380,179 @@ func TestPartsOfADeclaredPipeline(t *testing.T) {
 				t.Fatalf("%s holds %s", group, a.GetPath())
 			}
 		}
+	}
+}
+
+// Builds a minimal valid GGUF v3 file with the given architecture and F32 tensors.
+func ggufPartFixture(arch string, tensors ...string) []byte {
+	var b bytes.Buffer
+	b.WriteString("GGUF")
+	binary.Write(&b, binary.LittleEndian, uint32(3))
+	binary.Write(&b, binary.LittleEndian, uint64(len(tensors)))
+	binary.Write(&b, binary.LittleEndian, uint64(1))
+	str := func(s string) {
+		binary.Write(&b, binary.LittleEndian, uint64(len(s)))
+		b.WriteString(s)
+	}
+	str("general.architecture")
+	binary.Write(&b, binary.LittleEndian, uint32(8))
+	str(arch)
+	for idx, name := range tensors {
+		str(name)
+		binary.Write(&b, binary.LittleEndian, uint32(1))
+		binary.Write(&b, binary.LittleEndian, uint64(4))
+		binary.Write(&b, binary.LittleEndian, uint32(0))
+		binary.Write(&b, binary.LittleEndian, uint64(idx*16))
+	}
+	out := b.Bytes()
+	for len(out)%32 != 0 {
+		out = append(out, 0)
+	}
+	return append(out, make([]byte, 16*len(tensors))...)
+}
+
+func TestPartsDiscoverOptionalMTPSidecarGroups(t *testing.T) {
+	mainMXFP4 := ggufPartFixture("nemotron_h_moe", "blk.0.attn_q.weight")
+	mainQ8 := ggufPartFixture("nemotron_h_moe", "blk.0.attn_q.weight")
+	mtpMXFP4 := ggufPartFixture("nemotron_h_moe", "mtp.fc.weight")
+	mtpQ8 := ggufPartFixture("nemotron_h_moe", "mtp.fc.weight", "mtp.norm.weight")
+	srv := hub(t, map[string]map[string][]byte{
+		"someone/NemoChonk-GGUF": {
+			"NemoChonk-MXFP4.gguf":     mainMXFP4,
+			"NemoChonk-Q8_0.gguf":      mainQ8,
+			"NemoChonk-MTP-MXFP4.gguf": mtpMXFP4,
+			"NemoChonk-MTP-Q8_0.gguf":  mtpQ8,
+		},
+		"someone/Plain-GGUF": {
+			"Model-Q4_K_M.gguf":     mainMXFP4,
+			"handcrafted-Q8_0.gguf": mainQ8,
+		},
+	})
+
+	i := hubInspector(t, srv, nil)
+	plan, err := i.PartsOf(context.Background(), "hf", "someone/NemoChonk-GGUF", "", "MXFP4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Pulls()) != 0 || plan.Bytes() != 0 || plan.Unfilled() != nil {
+		t.Fatalf("optional draft sidecar must never auto-pull: pulls=%d bytes=%d unfilled=%v", len(plan.Pulls()), plan.Bytes(), plan.Unfilled())
+	}
+	draft, ok := byslot(plan)[blueprint.SlotDraft]
+	if !ok {
+		t.Fatalf("expected optional draft slot in picks: %+v", plan.Picks)
+	}
+	if draft.Fill.Required || draft.Bundled || draft.Pulls() || draft.Group == nil || draft.Group.Name != "MTP-MXFP4" {
+		t.Fatalf("unexpected draft pick: %+v", draft)
+	}
+	resp := plan.Proto()
+	if resp.GetPullBytes() != 0 {
+		t.Fatalf("PullBytes = %d, want 0", resp.GetPullBytes())
+	}
+	var draftPart *v1.Part
+	for _, p := range resp.GetParts() {
+		if p.GetSlot() == blueprint.SlotDraft {
+			draftPart = p
+		}
+	}
+	if draftPart == nil || draftPart.GetRequired() || draftPart.GetStored() || draftPart.GetBundled() || draftPart.GetRepo() != "someone/NemoChonk-GGUF" || draftPart.GetGroup() != "MTP-MXFP4" || draftPart.GetSizeBytes() != uint64(len(mtpMXFP4)) || len(draftPart.GetPaths()) != 0 {
+		t.Fatalf("unexpected draft part proto: %+v", draftPart)
+	}
+
+	// Q8_0 prefers the matching MTP-Q8_0 sibling over MTP-MXFP4.
+	planQ8, err := i.PartsOf(context.Background(), "hf", "someone/NemoChonk-GGUF", "", "Q8_0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := byslot(planQ8)[blueprint.SlotDraft].Group.Name; got != "MTP-Q8_0" {
+		t.Fatalf("Q8_0 draft pick group = %q, want MTP-Q8_0", got)
+	}
+
+	// Inspecting the MTP sidecar group itself does not suggest another companion draft.
+	planSelf, err := i.PartsOf(context.Background(), "hf", "someone/NemoChonk-GGUF", "", "MTP-MXFP4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := byslot(planSelf)[blueprint.SlotDraft]; ok {
+		t.Fatalf("MTP sidecar group must not attach another draft slot: %+v", planSelf.Picks)
+	}
+
+	// Stored sibling MTP group surfaces as Stored without pulling.
+	storedMTP := &v1.StoredModel{SourceId: "hf", Repo: "someone/NemoChonk-GGUF", Group: "MTP-MXFP4", Bytes: uint64(len(mtpMXFP4))}
+	iStored := hubInspector(t, srv, func() ([]*v1.StoredModel, error) { return []*v1.StoredModel{storedMTP}, nil })
+	planStored, err := iStored.PartsOf(context.Background(), "hf", "someone/NemoChonk-GGUF", "", "MXFP4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := byslot(planStored)[blueprint.SlotDraft].Proto(); !p.GetStored() || p.GetGroup() != "MTP-MXFP4" || p.GetSizeBytes() != uint64(len(mtpMXFP4)) {
+		t.Fatalf("stored draft part: %+v", p)
+	}
+
+	// Repository without MTP or draft tokens surfaces no draft slot.
+	planPlain, err := i.PartsOf(context.Background(), "hf", "someone/Plain-GGUF", "", "Q4_K_M")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := byslot(planPlain)[blueprint.SlotDraft]; ok {
+		t.Fatalf("unexpected draft slot for plain repository: %+v", planPlain.Picks)
+	}
+}
+
+func TestPartsDiscoverOptionalDraftRoleArtifacts(t *testing.T) {
+	weights := ggufPartFixture("qwen35", "blk.0.attn_q.weight")
+	draftRoot := ggufPartFixture("qwen35", "blk.0.nextn.eh_proj.weight")
+	draftSub := ggufPartFixture("qwen35", "blk.0.nextn.eh_proj.weight", "blk.0.nextn.hnorm.weight")
+	srv := hub(t, map[string]map[string][]byte{
+		"someone/root-draft": {
+			"model-Q4_K_M.gguf":     weights,
+			"mtp-model-Q4_K_M.gguf": draftRoot,
+		},
+		"someone/subdir-draft": {
+			"Q8_0/model-Q8_0.gguf":    weights,
+			"MTP/mtp-model-Q8_0.gguf": draftSub,
+		},
+	})
+
+	i := hubInspector(t, srv, nil)
+	plan, err := i.PartsOf(context.Background(), "hf", "someone/root-draft", "", "Q4_K_M")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Pulls()) != 0 || plan.Bytes() != 0 {
+		t.Fatalf("attached draft artifact must not auto-pull: pulls=%d bytes=%d", len(plan.Pulls()), plan.Bytes())
+	}
+	part := byslot(plan)[blueprint.SlotDraft].Proto()
+	if part.GetRequired() || part.GetStored() || part.GetBundled() || part.GetGroup() != "Q4_K_M" || !slices.Equal(part.GetPaths(), []string{"mtp-model-Q4_K_M.gguf"}) || part.GetSizeBytes() != uint64(len(draftRoot)) {
+		t.Fatalf("root draft part: %+v", part)
+	}
+
+	// Stored draft artifact inside the model manifest marks SlotDraft as stored with its file size.
+	storedModel := &v1.StoredModel{
+		SourceId: "hf", Repo: "someone/root-draft", Group: "Q4_K_M", Bytes: uint64(len(weights) + len(draftRoot)),
+		Artifacts: []*v1.StoredArtifact{
+			{Artifact: &v1.Artifact{Path: "model-Q4_K_M.gguf", Role: v1.ArtifactRole_ARTIFACT_ROLE_WEIGHTS, SizeBytes: uint64(len(weights))}},
+			{Artifact: &v1.Artifact{Path: "mtp-model-Q4_K_M.gguf", Role: v1.ArtifactRole_ARTIFACT_ROLE_DRAFT, SizeBytes: uint64(len(draftRoot))}},
+		},
+	}
+	iStored := hubInspector(t, srv, func() ([]*v1.StoredModel, error) { return []*v1.StoredModel{storedModel}, nil })
+	planStored, err := iStored.PartsOf(context.Background(), "hf", "someone/root-draft", "", "Q4_K_M")
+	if err != nil {
+		t.Fatal(err)
+	}
+	partStored := byslot(planStored)[blueprint.SlotDraft].Proto()
+	if !partStored.GetStored() || !slices.Equal(partStored.GetPaths(), []string{"mtp-model-Q4_K_M.gguf"}) || partStored.GetSizeBytes() != uint64(len(draftRoot)) {
+		t.Fatalf("stored draft artifact part: %+v", partStored)
+	}
+
+	// Draft artifact in a separate MTP/ subdirectory is still surfaced for Q8_0 without auto-pulling.
+	planSub, err := i.PartsOf(context.Background(), "hf", "someone/subdir-draft", "", "Q8_0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(planSub.Pulls()) != 0 {
+		t.Fatalf("subdir draft must not auto-pull: %+v", planSub.Pulls())
+	}
+	partSub := byslot(planSub)[blueprint.SlotDraft].Proto()
+	if !slices.Equal(partSub.GetPaths(), []string{"MTP/mtp-model-Q8_0.gguf"}) || partSub.GetSizeBytes() != uint64(len(draftSub)) {
+		t.Fatalf("subdir draft part: %+v", partSub)
 	}
 }
