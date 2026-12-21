@@ -13,6 +13,7 @@
 	import FormSection from '#lib/ui/fields/FormSection.svelte';
 	import NumberField from '#lib/ui/fields/Number.svelte';
 	import Switch from '#lib/ui/fields/Switch.svelte';
+	import { fieldTip } from '#lib/ui/fields/tip.js';
 	import type { Option } from '#lib/ui/fields/types.js';
 	import { burstFallback } from '#lib/pages/serve/serve.js';
 
@@ -61,20 +62,20 @@
 
 <FormSection title="Limits">
 	<FieldRow>
-		<NumberField bind:value={policy.maxInFlight} min={0} max={1_000_000} label="Concurrent requests" emptyZero fallback={d?.maxInFlight || undefined} {disabled} />
-		<NumberField bind:value={policy.requestsPerSecond} min={0} step={0.5} label="Requests per second" emptyZero fallback={d?.requestsPerSecond || undefined} {disabled} />
-		<NumberField bind:value={policy.burst} min={0} max={1_000_000} label="Burst" info="Extra requests allowed in a burst above the rate limit" emptyZero fallback={burstFallback(policy, d)} {disabled} />
+		<NumberField bind:value={policy.maxInFlight} min={0} max={1_000_000} label="Concurrent requests" info={fieldTip('policy.max_in_flight', 'Maximum simultaneous requests handled by route')} emptyZero fallback={d?.maxInFlight || undefined} {disabled} />
+		<NumberField bind:value={policy.requestsPerSecond} min={0} step={0.5} label="Requests per second" info={fieldTip('policy.requests_per_second', 'Sustained request rate limit for route')} emptyZero fallback={d?.requestsPerSecond || undefined} {disabled} />
+		<NumberField bind:value={policy.burst} min={0} max={1_000_000} label="Burst" info={fieldTip('policy.burst', 'Extra requests allowed above the rate limit')} emptyZero fallback={burstFallback(policy, d)} {disabled} />
 	</FieldRow>
 	<FieldRow wide>
-		<Duration bind:value={policy.requestTimeoutMs} base="ms" max={86_400_000} label="Request timeout" emptyZero fallback={d?.requestTimeoutMs || undefined} {disabled} />
-		<Duration bind:value={policy.upstreamTimeoutMs} base="ms" max={86_400_000} label="Runtime timeout" info="Maximum wait for a runtime response" emptyZero fallback={d?.upstreamTimeoutMs || undefined} {disabled} />
+		<Duration bind:value={policy.requestTimeoutMs} base="ms" max={86_400_000} label="Request timeout" info={fieldTip('policy.request_timeout_ms', 'Maximum total duration for a client request')} emptyZero fallback={d?.requestTimeoutMs || undefined} {disabled} />
+		<Duration bind:value={policy.upstreamTimeoutMs} base="ms" max={86_400_000} label="Runtime timeout" info={fieldTip('policy.upstream_timeout_ms', 'Maximum wait for a runtime response')} emptyZero fallback={d?.upstreamTimeoutMs || undefined} {disabled} />
 	</FieldRow>
 </FormSection>
 {#if servers.length}
-	<FormSection title="Tools">
+	<FormSection title="Tools" info={fieldTip('profile.tool_servers', 'Tool servers exposed to requests on this route')}>
 		<Checklist bind:value={profile.toolServers} options={servers} />
 		{#if profile.toolServers.length}
-			<Switch bind:checked={profile.mutatingTools} label="Let tools make changes" {disabled} />
+			<Switch bind:checked={profile.mutatingTools} label="Let tools make changes" info={fieldTip('profile.mutating_tools', 'Allow tool calls that modify external state')} {disabled} />
 		{/if}
 	</FormSection>
 {/if}

@@ -1,19 +1,28 @@
 <script lang="ts">
 	import { NeoButton } from '#lib/neo/buttons/index.js';
+	import { NeoPill } from '#lib/neo/pill/index.js';
 	import { isCancel, reason, rpc } from '#lib/api/transport.js';
 	import { ms, pct, shortId, when } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
-	import type { BenchmarkComparison, BenchmarkRun } from '#lib/proto/nebu/v1/benchmark_pb.js';
+	import { BenchmarkExportFormat, type BenchmarkComparison, type BenchmarkRun } from '#lib/proto/nebu/v1/benchmark_pb.js';
+	import { toast } from '#lib/shell/notify.svelte.js';
+	import Collapse from '#lib/ui/Collapse.svelte';
 	import Empty from '#lib/ui/Empty.svelte';
 	import Facts, { type FactItem } from '#lib/ui/Facts.svelte';
+	import List from '#lib/ui/List.svelte';
+	import ListRow from '#lib/ui/ListRow.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
 	import StateWord from '#lib/ui/StateWord.svelte';
+	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
+	import Text from '#lib/ui/fields/Text.svelte';
+	import { fieldTip } from '#lib/ui/fields/tip.js';
 	import PanelHeader from '#lib/ui/layout/PanelHeader.svelte';
 	import Section from '#lib/ui/layout/Section.svelte';
 	import Stack from '#lib/ui/layout/Stack.svelte';
 	import type { Lamp } from '#lib/ui/status.js';
 	import { installLabel } from '#lib/pages/serve/serve.js';
 	import {
+		downloadBenchmarkExport,
 		formatMsPerTok,
 		formatSignedBytes,
 		formatSignedMsPerTok,
@@ -21,9 +30,12 @@
 		formatSpeedupPct,
 		formatTps,
 		kindLabel,
+		parseKeyValueMap,
 		summarizeAffinity
 	} from '#lib/pages/benchmarks/benchmarks.js';
 	import ArrowsLeftRightIcon from 'phosphor-svelte/lib/ArrowsLeftRightIcon';
+	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
+	import FileTextIcon from 'phosphor-svelte/lib/FileTextIcon';
 
 	let {
 		baselineId,
@@ -42,16 +54,73 @@
 	let comparison = $state<BenchmarkComparison | undefined>(undefined);
 	let loading = $state(true);
 	let error = $state('');
+	let exporting = $state(false);
+	let matchDimsCsv = $state('');
+	let ignoreParamsCsv = $state('');
+	let baseFilterText = $state('');
+	let candFilterText = $state('');
+	let debouncedMatchDimsCsv = $state('');
+	let debouncedIgnoreParamsCsv = $state('');
+	let debouncedBaseFilterText = $state('');
+	let debouncedCandFilterText = $state('');
+
+	$effect(() => {
+		const md = matchDimsCsv;
+		const ig = ignoreParamsCsv;
+		const bf = baseFilterText;
+		const cf = candFilterText;
+		const timer = setTimeout(() => {
+			debouncedMatchDimsCsv = md;
+			debouncedIgnoreParamsCsv = ig;
+			debouncedBaseFilterText = bf;
+			debouncedCandFilterText = cf;
+		}, 250);
+		return () => clearTimeout(timer);
+	});
+
+	function parseCsvList(raw: string): string[] {
+		return raw
+			.split(/[\s,]+/)
+			.map((s) => s.trim())
+			.filter(Boolean);
+	}
+
+	async function exportComparison(format: BenchmarkExportFormat) {
+		if (exporting) return;
+		exporting = true;
+		try {
+			const filename = await downloadBenchmarkExport(baselineId, format, candidateId);
+			toast.success(`Exported ${filename}`);
+		} catch (err) {
+			toast.error('Export failed', reason(err));
+		} finally {
+			exporting = false;
+		}
+	}
 
 	$effect(() => {
 		const a = baselineId;
 		const b = candidateId;
+		const matchDimensions = parseCsvList(debouncedMatchDimsCsv);
+		const ignoreParams = parseCsvList(debouncedIgnoreParamsCsv);
+		const baselineFilter = parseKeyValueMap(debouncedBaseFilterText);
+		const candidateFilter = parseKeyValueMap(debouncedCandFilterText);
 		void live.benchmarksVersion;
 		const abort = new AbortController();
 		loading = true;
 		error = '';
 		rpc.benchmarks
-			.compareBenchmarks({ baselineId: a, candidateId: b }, { signal: abort.signal })
+			.compareBenchmarks(
+				{
+					baselineId: a,
+					candidateId: b,
+					matchDimensions,
+					ignoreParams,
+					baselineFilter,
+					candidateFilter
+				},
+				{ signal: abort.signal }
+			)
 			.then((res) => {
 				if (abort.signal.aborted) return;
 				comparison = res.comparison;
@@ -89,14 +158,17 @@
 	const headline = $derived.by((): FactItem[] => {
 		const cmp = comparison;
 		if (!cmp) return [];
+		const conclusive = cmp.comparable && !cmp.inconclusive;
+		const caveat = !cmp.comparable ? 'not comparable' : cmp.inconclusive ? 'inconclusive' : '';
+		const withCaveat = (baseNote: string) => (caveat ? `${baseNote} · ${caveat}` : baseNote);
 		const out: FactItem[] = [];
 		if (cmp.decodeSpeedup > 0) {
 			out.push({
 				id: 'decode-speedup',
 				label: 'Decode speedup',
 				value: formatSpeedup(cmp.decodeSpeedup),
-				note: formatSpeedupPct(cmp.decodeSpeedup),
-				lamp: speedupLamp(cmp.decodeSpeedup)
+				note: withCaveat(formatSpeedupPct(cmp.decodeSpeedup)),
+				lamp: conclusive ? speedupLamp(cmp.decodeSpeedup) : 'muted'
 			});
 		}
 		if (cmp.msPerTokenDelta !== 0) {
@@ -104,8 +176,8 @@
 				id: 'ms-delta',
 				label: 'ms/token delta',
 				value: formatSignedMsPerTok(cmp.msPerTokenDelta),
-				note: cmp.msPerTokenDelta < 0 ? 'lower latency' : 'higher latency',
-				lamp: latencyDeltaLamp(cmp.msPerTokenDelta)
+				note: withCaveat(cmp.msPerTokenDelta < 0 ? 'lower latency' : 'higher latency'),
+				lamp: conclusive ? latencyDeltaLamp(cmp.msPerTokenDelta) : 'muted'
 			});
 		}
 		if (cmp.promptSpeedup > 0) {
@@ -113,8 +185,8 @@
 				id: 'prompt-speedup',
 				label: 'Prompt speedup',
 				value: formatSpeedup(cmp.promptSpeedup),
-				note: formatSpeedupPct(cmp.promptSpeedup),
-				lamp: speedupLamp(cmp.promptSpeedup)
+				note: withCaveat(formatSpeedupPct(cmp.promptSpeedup)),
+				lamp: conclusive ? speedupLamp(cmp.promptSpeedup) : 'muted'
 			});
 		}
 		if (cmp.deviceVramDeltaBytes !== 0n) {
@@ -122,8 +194,8 @@
 				id: 'vram-delta',
 				label: 'VRAM delta',
 				value: formatSignedBytes(cmp.deviceVramDeltaBytes),
-				note: cmp.deviceVramDeltaBytes < 0n ? 'less VRAM' : 'more VRAM',
-				lamp: cmp.deviceVramDeltaBytes < 0n ? 'success' : 'warning'
+				note: withCaveat(cmp.deviceVramDeltaBytes < 0n ? 'less VRAM' : 'more VRAM'),
+				lamp: conclusive ? (cmp.deviceVramDeltaBytes < 0n ? 'success' : 'warning') : 'muted'
 			});
 		}
 		return out;
@@ -164,10 +236,19 @@
 
 	const hasTtft = $derived((comparison?.trials ?? []).some((t) => t.baselineTtftMs > 0 || t.candidateTtftMs > 0));
 	const hasAcceptance = $derived((comparison?.trials ?? []).some((t) => t.baselineAcceptance > 0 || t.candidateAcceptance > 0));
+	const hasTrialVram = $derived((comparison?.trials ?? []).some((t) => t.baselineVramBytes > 0n || t.candidateVramBytes > 0n));
 </script>
 
 <PanelHeader title="Compare benchmarks" subtitle="Baseline (A) vs candidate (B)" {onclose}>
 	{#snippet tools()}
+		<NeoButton text disabled={exporting} onclick={() => exportComparison(BenchmarkExportFormat.JSON)}>
+			{#snippet icon()}<FileTextIcon size={16} />{/snippet}
+			JSON
+		</NeoButton>
+		<NeoButton text disabled={exporting} onclick={() => exportComparison(BenchmarkExportFormat.ZIP)}>
+			{#snippet icon()}<DownloadSimpleIcon size={16} />{/snippet}
+			ZIP
+		</NeoButton>
 		<NeoButton elevation={2} onclick={onswap}>
 			{#snippet icon()}<ArrowsLeftRightIcon size={16} />{/snippet}
 			Swap A/B
@@ -211,6 +292,50 @@
 				<Facts items={headline} size="section" />
 			{/if}
 
+			{#if !comparison.comparable || comparison.inconclusive || comparison.compatibilityWarnings.length || comparison.reliabilityWarnings.length}
+				<Section title="Comparability & statistical reliability" level={3}>
+					<Stack gap={8}>
+						<div class="status-pills">
+							<NeoPill size="small" tinted={comparison.comparable} label={comparison.comparable ? `${comparison.matchedTrialCount} matched trial(s)` : 'not comparable'} />
+							{#if comparison.matchedDimensions.length}
+								<NeoPill size="small" label={`dims: ${comparison.matchedDimensions.join(', ')}`} />
+							{/if}
+							{#if comparison.inconclusive}
+								<NeoPill size="small" label="inconclusive" />
+							{/if}
+						</div>
+						{#if comparison.compatibilityWarnings.length || comparison.reliabilityWarnings.length}
+							<List>
+								{#each comparison.compatibilityWarnings as w, i (`cw:${i}:${w}`)}
+									<ListRow lamp="warning" primary={w} secondary="compatibility" primaryKind="message" />
+								{/each}
+								{#each comparison.reliabilityWarnings as rw, i (`rw:${i}:${rw.code}`)}
+									<ListRow
+										lamp={rw.severity === 'critical' ? 'error' : 'warning'}
+										primary={rw.message}
+										secondary={`${rw.code}${rw.metric ? ` · ${rw.metric}` : ''}`}
+										primaryKind="message"
+									/>
+								{/each}
+							</List>
+						{/if}
+					</Stack>
+				</Section>
+			{/if}
+
+			<Collapse label="Match dimensions & trial filters" quiet indent={false}>
+				<div class="filter-fields">
+					<FieldRow>
+						<Text bind:value={matchDimsCsv} label="Match dimensions" info={fieldTip('match_dimensions', 'Comma-separated parameters used to pair trials')} placeholder="ubatch, load_mode" mono />
+						<Text bind:value={ignoreParamsCsv} label="Ignore params" info={fieldTip('ignore_params', 'Comma-separated parameters ignored when pairing trials')} placeholder="threads" mono />
+					</FieldRow>
+					<FieldRow>
+						<Text bind:value={baseFilterText} label="Baseline filter" info={fieldTip('baseline_filter', 'Filter baseline trials by key=value pairs')} placeholder="ubatch=512" mono />
+						<Text bind:value={candFilterText} label="Candidate filter" info={fieldTip('candidate_filter', 'Filter candidate trials by key=value pairs')} placeholder="ubatch=512" mono />
+					</FieldRow>
+				</div>
+			</Collapse>
+
 			<Section title="Setting differences" level={3}>
 				{#if settingDiffs.length}
 					<div class="table-wrap">
@@ -250,13 +375,16 @@
 									<th class="numcol">ms/tok Δ</th>
 									<th class="numcol">Prompt A → B</th>
 									{#if hasTtft}<th class="numcol">TTFT A → B</th>{/if}
+									{#if hasTrialVram}<th class="numcol">VRAM Δ</th>{/if}
 									{#if hasAcceptance}<th class="numcol">Accept A → B</th>{/if}
+									<th class="numcol">Sig</th>
 								</tr>
 							</thead>
 							<tbody>
 								{#each comparison.trials as tr, idx (`${tr.name}:${idx}`)}
-									{@const decLamp = speedupLamp(tr.decodeSpeedup)}
-									{@const latLamp = latencyDeltaLamp(tr.msPerTokenDelta)}
+									{@const rowConclusive = tr.statisticallySignificant && !tr.overlappingDistributions}
+									{@const decLamp = rowConclusive ? speedupLamp(tr.decodeSpeedup) : undefined}
+									{@const latLamp = rowConclusive ? latencyDeltaLamp(tr.msPerTokenDelta) : undefined}
 									<tr>
 										<td class="trial-name">{tr.name}</td>
 										<td class="numcol">
@@ -305,6 +433,15 @@
 												{/if}
 											</td>
 										{/if}
+										{#if hasTrialVram}
+											<td class="numcol">
+												{#if tr.baselineVramBytes > 0n && tr.candidateVramBytes > 0n}
+													{formatSignedBytes(tr.vramDeltaBytes)}
+												{:else}
+													—
+												{/if}
+											</td>
+										{/if}
 										{#if hasAcceptance}
 											<td class="numcol">
 												{#if tr.baselineAcceptance > 0 || tr.candidateAcceptance > 0}
@@ -314,13 +451,24 @@
 												{/if}
 											</td>
 										{/if}
+										<td class="numcol" title={tr.reliabilityWarnings.map((w) => w.message).join(' | ') || undefined}>
+											{#if tr.statisticallySignificant}
+												<span class="success-text mono">p={tr.pValue.toFixed(3)}</span>
+											{:else if tr.overlappingDistributions}
+												<span class="warning-text mono">overlap</span>
+											{:else if tr.reliabilityWarnings.length}
+												<span class="muted">low N</span>
+											{:else}
+												—
+											{/if}
+										</td>
 									</tr>
 								{/each}
 							</tbody>
 						</table>
 					</div>
 				{:else}
-					<Empty text="No matching trials" hint="The baseline and candidate runs do not share identically named trials." />
+					<Empty text="No matching trials" hint="The baseline and candidate runs do not share comparable trials under the current match dimensions and filters." />
 				{/if}
 			</Section>
 		</Stack>
@@ -406,5 +554,21 @@
 	.trial-name {
 		font-weight: 500;
 		min-width: 10rem;
+	}
+	.status-pills {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px;
+		align-items: center;
+	}
+	.filter-fields {
+		display: flex;
+		flex-direction: column;
+		gap: var(--nebu-space-3);
+		padding-top: var(--nebu-space-2);
+	}
+	.filter-fields > :global(* + *) {
+		padding-top: var(--nebu-space-3);
+		border-top: 1px solid color-mix(in srgb, var(--nebu-border) 42%, transparent);
 	}
 </style>

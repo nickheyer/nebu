@@ -12,6 +12,7 @@ import (
 
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -114,23 +115,23 @@ func (m *Manager) rebuildLocked() error {
 	return m.Registry.Reload(cfgs)
 }
 
-// Lists every source in fallback order
+// Lists every source in fallback order, with secret fields omitted.
 func (m *Manager) List() []*v1.Source {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]*v1.Source, 0, len(m.rows))
 	for _, r := range m.rows {
-		out = append(out, clone(r))
+		out = append(out, SanitizeSource(r, nil))
 	}
 	return out
 }
 
-// Returns one source by id
+// Returns one source by id, with secret fields omitted.
 func (m *Manager) Get(id string) (*v1.Source, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if i := m.indexLocked(id); i >= 0 {
-		return clone(m.rows[i]), nil
+		return SanitizeSource(m.rows[i], nil), nil
 	}
 	return nil, unknownSource(id)
 }
@@ -163,10 +164,10 @@ func (m *Manager) Create(ctx context.Context, in *v1.Source) (*v1.Source, error)
 		return nil, err
 	}
 	m.publish(v1.EventAction_EVENT_ACTION_CREATED, row)
-	return clone(row), nil
+	return SanitizeSource(row, nil), nil
 }
 
-// Updates source name and settings, preserving ID, kind, and origin
+// Updates source name and settings, preserving ID, kind, origin, and untouched stored secrets.
 func (m *Manager) Update(ctx context.Context, in *v1.Source) (*v1.Source, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -181,6 +182,8 @@ func (m *Manager) Update(ctx context.Context, in *v1.Source) (*v1.Source, error)
 	next := clone(row)
 	next.Name = strings.TrimSpace(in.GetName())
 	next.Config = trimConfig(in.GetConfig())
+	next.SecretFieldsSet = nil
+	preserveSourceSecrets(next, row, in.GetSecretFieldsSet())
 	seedSecrets(next)
 	next.UpdatedAt = timestamppb.Now()
 	if err := m.Registry.Check(next); err != nil {
@@ -194,7 +197,50 @@ func (m *Manager) Update(ctx context.Context, in *v1.Source) (*v1.Source, error)
 		return nil, err
 	}
 	m.publish(v1.EventAction_EVENT_ACTION_UPDATED, next)
-	return clone(next), nil
+	return SanitizeSource(next, nil), nil
+}
+
+func preserveSourceSecrets(next, existing *v1.Source, keptSecrets []string) {
+	secretFields := map[string]bool{}
+	urlFields := map[string]bool{}
+	if cat, ok := catalogs[existing.GetKind()]; ok {
+		for _, f := range cat.Fields() {
+			switch f.GetType() {
+			case v1.ConfigType_CONFIG_TYPE_SECRET:
+				secretFields[f.GetName()] = true
+			case v1.ConfigType_CONFIG_TYPE_URL:
+				urlFields[f.GetName()] = true
+			}
+		}
+	}
+	for _, k := range keptSecrets {
+		if k == "" || next.Config[k] != "" {
+			continue
+		}
+		if !secretFields[k] && !redact.IsSecretKey(k) {
+			continue
+		}
+		if old := existing.GetConfig()[k]; old != "" {
+			next.Config[k] = old
+		}
+	}
+	for k, v := range next.Config {
+		old := existing.GetConfig()[k]
+		if old == "" {
+			continue
+		}
+		if v == redact.Placeholder {
+			next.Config[k] = old
+			continue
+		}
+		if (urlFields[k] || strings.HasSuffix(k, "endpoint") || strings.HasSuffix(k, "url")) && v == redact.URL(old) {
+			next.Config[k] = old
+			continue
+		}
+		if v == redact.String(old) {
+			next.Config[k] = old
+		}
+	}
 }
 
 // Removes a source unless it is a seeded default.
@@ -217,13 +263,13 @@ func (m *Manager) Delete(ctx context.Context, id string) (*v1.Source, error) {
 		return nil, err
 	}
 	m.publish(v1.EventAction_EVENT_ACTION_DELETED, row)
-	return clone(row), nil
+	return SanitizeSource(row, nil), nil
 }
 
-// Publishes a source change
+// Publishes a sanitized source change
 func (m *Manager) publish(action v1.EventAction, s *v1.Source) {
 	if m.Events != nil {
-		m.Events.Publish(v1.EventKind_EVENT_KIND_SOURCE, action, s.GetId(), clone(s))
+		m.Events.Publish(v1.EventKind_EVENT_KIND_SOURCE, action, s.GetId(), SanitizeSource(s, nil))
 	}
 }
 
@@ -237,6 +283,7 @@ func (m *Manager) prepare(in *v1.Source, build bool) (*v1.Source, error) {
 	row.Id = id
 	row.Name = strings.TrimSpace(in.GetName())
 	row.Config = trimConfig(in.GetConfig())
+	row.SecretFieldsSet = nil
 	seedSecrets(row)
 	row.Seeded = false
 	now := timestamppb.Now()

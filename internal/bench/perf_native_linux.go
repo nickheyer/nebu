@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 
 	"golang.org/x/sys/unix"
 
@@ -38,7 +39,9 @@ type nativePerfFD struct {
 }
 
 type nativePerfHandle struct {
-	fds []nativePerfFD
+	mu   sync.Mutex
+	fds  []nativePerfFD
+	prev map[string]float64
 }
 
 func listProcessTIDs(pid int) []int {
@@ -116,11 +119,54 @@ func startNativePerf(pid int) (*nativePerfHandle, string) {
 			return nil, "perf_event_open returned no readable hardware counters"
 		}
 	}
-	return &nativePerfHandle{fds: fds}, ""
+	return &nativePerfHandle{fds: fds, prev: map[string]float64{}}, ""
+}
+
+// readDelta reads incremental counter values since the previous read without closing fds.
+func (n *nativePerfHandle) readDelta() map[string]float64 {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.fds) == 0 {
+		return nil
+	}
+	cur := map[string]float64{}
+	var buf [8]byte
+	for _, item := range n.fds {
+		nr, err := unix.Read(item.fd, buf[:])
+		if err == nil && nr == len(buf) {
+			cur[item.name] += float64(binary.LittleEndian.Uint64(buf[:]))
+		}
+	}
+	if len(cur) == 0 {
+		return nil
+	}
+	deltas := map[string]float64{}
+	for name, val := range cur {
+		d := val - n.prev[name]
+		if d > 0 {
+			deltas[name] = d
+		}
+		n.prev[name] = val
+	}
+	if len(deltas) == 0 {
+		return nil
+	}
+	if cycles := deltas["cycles"]; cycles > 0 && deltas["instructions"] > 0 {
+		deltas["ipc"] = deltas["instructions"] / cycles
+	}
+	return deltas
 }
 
 func (n *nativePerfHandle) stop(summary *v1.BenchmarkHardwareSummary) {
-	if n == nil || len(n.fds) == 0 {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.fds) == 0 {
 		return
 	}
 	counters := map[string]float64{}

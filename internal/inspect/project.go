@@ -8,6 +8,8 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -121,11 +123,15 @@ func (i *Inspector) projected(ctx context.Context, rt runtimes.Runtime, in estim
 		if got.Cache == 0 {
 			return in, plan
 		}
-		cache, overhead, serr := policy.Sized(in, plan, projectBaseline(sized))
+		cache, overhead, serr := policy.Sized(in, plan, sized)
+		baseOverhead := overhead
+		if policy.ComputeBytes != nil {
+			baseOverhead = policy.SizedCompute(in, plan, sized)
+		}
 		next := in
 		next.Projected = true
 		next.ProjectedCompute = got.Compute
-		next.OverheadDelta = float64(got.Compute) - float64(overhead)
+		next.OverheadDelta = float64(got.Compute) - float64(baseOverhead)
 		if serr == nil && cache > 0 {
 			next.CacheRatio = float64(got.Cache) / float64(cache)
 			next.ProjectedCachePerToken = 0
@@ -205,21 +211,24 @@ func (i *Inspector) projectFallback(ctx context.Context, rt runtimes.Runtime, in
 	if got.Cache == 0 {
 		return in, nil, false
 	}
-	var overhead uint64
-	if policy.OverheadBytes != nil {
-		osScope := *s
-		osScope.Params = s.Params.Clone()
-		for k, v := range projectBaseline(sized) {
-			osScope.Params[k] = v
-		}
-		overhead = policy.OverheadBytes(&osScope)
+	var baseOverhead uint64
+	osScope := *s
+	osScope.Params = s.Params.Clone()
+	for k, v := range sized {
+		osScope.Params[k] = v
+	}
+	switch {
+	case policy.ComputeBytes != nil:
+		baseOverhead = policy.ComputeBytes(&osScope)
+	case policy.OverheadBytes != nil:
+		baseOverhead = policy.OverheadBytes(&osScope)
 	}
 	next := in
 	next.Projected = true
 	next.ProjectedCompute = got.Compute
 	next.CacheRatio = 0
 	next.ProjectedCachePerToken = float64(got.Cache) / float64(ctxTokens)
-	next.OverheadDelta = float64(got.Compute) - float64(overhead)
+	next.OverheadDelta = float64(got.Compute) - float64(baseOverhead)
 	plan, err := policy.Plan(next)
 	if err != nil {
 		return in, nil, false
@@ -228,16 +237,6 @@ func (i *Inspector) projectFallback(ctx context.Context, rt runtimes.Runtime, in
 		next, plan = i.projected(ctx, rt, next, plan, self, installID)
 	}
 	return next, plan, true
-}
-
-// projectBaseline zeroes parameters that the runtime's sizing tool does not account for
-// so their VRAM reservation survives the projected OverheadDelta correction.
-func projectBaseline(sized estimate.Params) estimate.Params {
-	out := sized.Clone()
-	if _, set := out["moe_cache_mib"]; !set {
-		out["moe_cache_mib"] = int64(0)
-	}
-	return out
 }
 
 // What a tool sizes for a command, asked once for the same command over the same files, a failure
@@ -315,10 +314,7 @@ func (i *Inspector) run(ctx context.Context, cmd *runtimes.Command) (string, err
 	}
 	c := exec.CommandContext(ctx, cmd.Command, cmd.Args...)
 	// The environment every child of the daemon starts with, its own settings and hidden credentials left out
-	c.Env = proc.Environ()
-	for k, v := range cmd.Env {
-		c.Env = append(c.Env, k+"="+v)
-	}
+	c.Env = toolEnv(proc.Environ(), cmd.Env, cmd.Command)
 	var out, errs bytes.Buffer
 	c.Stdout, c.Stderr = &out, &errs
 	if err := c.Run(); err != nil {
@@ -346,4 +342,32 @@ func (i *Inspector) warn(msg string, args ...any) {
 	if i.Log != nil {
 		i.Log.Warn(msg, args...)
 	}
+}
+
+func toolEnv(base []string, overrides map[string]string, command string) []string {
+	out := make([]string, 0, len(base)+len(overrides)+1)
+	for _, kv := range base {
+		if len(overrides) > 0 {
+			if name, _, ok := strings.Cut(kv, "="); ok {
+				if _, replaced := overrides[name]; replaced {
+					continue
+				}
+			}
+		}
+		out = append(out, kv)
+	}
+	if len(overrides) > 0 {
+		keys := make([]string, 0, len(overrides))
+		for k := range overrides {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			out = append(out, k+"="+overrides[k])
+		}
+	}
+	if dir := filepath.Dir(strings.TrimSpace(command)); dir != "" && dir != "." {
+		out = proc.WithLibraryDir(out, dir)
+	}
+	return out
 }

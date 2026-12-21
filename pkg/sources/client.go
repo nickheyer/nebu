@@ -14,6 +14,7 @@ import (
 
 	"github.com/nickheyer/nebu/pkg/proc"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -307,7 +308,8 @@ func newClient(cat *Catalog, spec *v1.Source, cacheDir string) (*Client, error) 
 	return c, nil
 }
 
-func (c *Client) Spec() *v1.Source { return c.spec }
+// Spec returns a sanitized copy of the source configuration with secret fields omitted.
+func (c *Client) Spec() *v1.Source { return SanitizeSource(c.spec, c.cat.Fields()) }
 
 // The source id
 func (c *Client) ID() string { return c.spec.GetId() }
@@ -506,13 +508,13 @@ func (c *Client) Capabilities(ctx context.Context) *v1.SourceCapabilities {
 		AuthRequired:  c.cat.AuthRequired,
 		TokenPresent:  present,
 		TokenEnv:      c.tokenField().GetEnv(),
-		Endpoint:      c.cfg["endpoint"],
+		Endpoint:      redact.URL(c.cfg["endpoint"]),
 		Sorts:         c.sorts(),
 		DefaultSort:   c.cat.Sorts[0],
 		Facets:        facets,
 		RepoExample:   c.cat.RepoExample,
 		RepoPattern:   c.cat.RepoPattern,
-		WebUrl:        c.WebURL(),
+		WebUrl:        redact.URL(c.WebURL()),
 		Description:   c.cat.Description,
 		RevisionLabel: c.cat.RevisionLabel,
 		Name:          c.cat.Name,

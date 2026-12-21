@@ -93,4 +93,16 @@ message AffinityReport {
   double min_local_ratio_after_warmup = 18;
   // Number of non-empty /proc/<pid>/numa_maps residency samples collected.
   uint32 residency_samples = 19;
+  // Compact range list of resolved target NUMA nodes.
+  string target_nodes_range = 20;
+  // Compact range list of resolved target logical CPUs.
+  string target_cpus_range = 21;
+  // Compact range list of resolved target cache domains.
+  string target_cache_domains_range = 22;
+  // Median resident memory observed across NUMA nodes during steady-state execution (>=50% of peak RSS).
+  uint64 steady_state_rss_bytes = 23;
+  // Local NUMA memory ratio (0..1) captured at the steady-state observation.
+  double steady_state_local_ratio = 24;
+  // Per-NUMA-node memory breakdown captured at the steady-state observation.
+  repeated NumaMemory steady_state_memory_nodes = 25;
 }

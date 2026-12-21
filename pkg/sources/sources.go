@@ -8,16 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"google.golang.org/protobuf/proto"
 	"io"
 	"net/url"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/protobuf/proto"
+
+	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 )
 
 // Returned when a source id is not configured
@@ -380,10 +383,64 @@ func (r *Registry) Status(ctx context.Context, id string) (*v1.SourceStatus, err
 	return status(ctx, src), nil
 }
 
+// SanitizeSource returns a copy of src with CONFIG_TYPE_SECRET and secret-like
+// config fields omitted and listed in SecretFieldsSet, and with URLs redacted.
+func SanitizeSource(src *v1.Source, fields []*v1.ConfigField) *v1.Source {
+	if src == nil {
+		return nil
+	}
+	if len(fields) == 0 {
+		if cat, ok := catalogs[src.GetKind()]; ok {
+			fields = cat.Fields()
+		}
+	}
+	fieldType := make(map[string]v1.ConfigType, len(fields))
+	for _, f := range fields {
+		fieldType[f.GetName()] = f.GetType()
+	}
+	out := proto.Clone(src).(*v1.Source)
+	secretSet := map[string]bool{}
+	for _, k := range out.GetSecretFieldsSet() {
+		if k != "" {
+			secretSet[k] = true
+		}
+	}
+	for k, v := range out.GetConfig() {
+		ft := fieldType[k]
+		if ft == v1.ConfigType_CONFIG_TYPE_SECRET || redact.IsSecretKey(k) {
+			if v != "" {
+				secretSet[k] = true
+			}
+			delete(out.Config, k)
+			continue
+		}
+		if ft == v1.ConfigType_CONFIG_TYPE_URL || strings.HasSuffix(k, "endpoint") || strings.HasSuffix(k, "url") {
+			out.Config[k] = redact.URL(v)
+			continue
+		}
+		out.Config[k] = redact.String(v)
+	}
+	if len(out.Config) == 0 {
+		out.Config = nil
+	}
+	if len(secretSet) > 0 {
+		keys := make([]string, 0, len(secretSet))
+		for k := range secretSet {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out.SecretFieldsSet = keys
+	} else {
+		out.SecretFieldsSet = nil
+	}
+	return out
+}
+
 func status(ctx context.Context, s Source) *v1.SourceStatus {
-	st := &v1.SourceStatus{Source: s.Spec(), Capabilities: s.Capabilities(ctx)}
+	caps := s.Capabilities(ctx)
+	st := &v1.SourceStatus{Source: SanitizeSource(s.Spec(), caps.GetFields()), Capabilities: caps}
 	if b, ok := s.(*broken); ok {
-		st.Error = b.err.Error()
+		st.Error = redact.String(b.err.Error())
 	}
 	return st
 }
@@ -394,7 +451,7 @@ type broken struct {
 	err  error
 }
 
-func (b *broken) Spec() *v1.Source { return b.spec }
+func (b *broken) Spec() *v1.Source { return SanitizeSource(b.spec, nil) }
 
 func (b *broken) Capabilities(context.Context) *v1.SourceCapabilities {
 	caps := &v1.SourceCapabilities{}

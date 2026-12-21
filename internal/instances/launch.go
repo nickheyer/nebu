@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/launch"
 	"github.com/nickheyer/nebu/pkg/proc"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/store"
 	"google.golang.org/protobuf/proto"
@@ -73,6 +75,7 @@ func (m *Manager) launchOnce(ctx context.Context, h *tasks.Handle, in *instance,
 	}
 	in.update(func(r *v1.Instance) {
 		r.State = v1.InstanceState_INSTANCE_STATE_STARTING
+		r.Measurements, r.Allocation = nil, nil
 		r.Conditions = SetCondition(r.Conditions, CondLaunched, false, ReasonLaunching, "", gen)
 		r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonStarting, "", gen)
 		r.Conditions = SetCondition(r.Conditions, CondDraining, false, ReasonStarting, "", gen)
@@ -100,14 +103,15 @@ func stringParams(p estimate.Params) map[string]string {
 	return out
 }
 
-// Renders the command a run would launch with as a launch renders it, the port zero until a launch takes one
-func (m *Manager) Preview(ctx context.Context, req *v1.RunRequest) ([]string, map[string]string, error) {
+// Renders the command a run would launch with as a launch renders it, the port zero until a launch takes one,
+// together with the resolved launch parameters and memory plan.
+func (m *Manager) Preview(ctx context.Context, req *v1.RunRequest) ([]string, map[string]string, *v1.MemoryPlan, error) {
 	p, err := m.prepare(ctx, req, "")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if p.seat != nil {
-		return nil, nil, fmt.Errorf("%w: a seat's command is rendered by its conductor at launch", runtimes.ErrParam)
+		return nil, nil, nil, fmt.Errorf("%w: a seat's command is rendered by its conductor at launch", runtimes.ErrParam)
 	}
 	input := p.input()
 	input.Artifacts, input.Host = m.artifacts(p.stored, p.rt), bindHost
@@ -120,10 +124,10 @@ func (m *Manager) Preview(ctx context.Context, req *v1.RunRequest) ([]string, ma
 		return runtimes.Extend(in, cmd, p.args())
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	rendered := cmds[0]
-	return append([]string{rendered.Command}, rendered.Args...), rendered.Params, nil
+	return append([]string{rendered.Command}, rendered.Args...), rendered.Params, p.plan, nil
 }
 
 // Renders a solo run, launches it on an ephemeral or reserved port, waits for health, and relaunches on fresh ports when one was taken
@@ -324,19 +328,30 @@ func (m *Manager) becomeReady(ctx context.Context, h *tasks.Handle, in *instance
 		m.replan(ctx, h.Logf, in, p, picked)
 	}
 	if after, perr := m.Host.Profile(ctx, true); perr == nil {
+		byPool := host.InstancePoolBytes(after, rec.GetId())
+		for _, poolID := range slices.Sorted(maps.Keys(byPool)) {
+			measurements = append(measurements, &v1.Measurement{
+				Key:   estimate.DeviceUsedKey + "." + poolID,
+				Bytes: byPool[poolID],
+			})
+		}
 		used := host.InstanceBytes(after, rec.GetId())
 		if used == 0 {
 			used = uint64(max(deviceFree(p.profile)-deviceFree(after), 0))
 		}
 		if used > 0 {
 			measurements = append(measurements, &v1.Measurement{Key: estimate.DeviceUsedKey, Bytes: used})
-			// Record device overhead only when the plan's cache is close to what was allocated, so cache error does not skew overhead
-			if plan := in.snapshot().GetPlan(); plan != nil && m.Calibration != nil && !cacheMissized(plan, measurements) {
+			// Record device overhead only when both cache and weight placement match the plan,
+			// so cache or MoE placement discrepancies never corrupt overhead calibration.
+			if plan := in.snapshot().GetPlan(); plan != nil && m.Calibration != nil && !cacheMissized(plan, measurements) && !estimate.WeightsMissized(plan, measurements) {
 				if cerr := m.Calibration.Record(ctx, in.rt.ID(), p.descriptor.GetArchitecture(), used, estimate.IdleDevice(plan)); cerr != nil {
 					m.Log.Warn("calibration write failed", "err", cerr)
 				}
 			}
 		}
+	}
+	if hostUsed := m.hostRSS(rec, handle); hostUsed > 0 {
+		measurements = append(measurements, &v1.Measurement{Key: estimate.HostUsedKey, Bytes: hostUsed})
 	}
 	tpl, err := m.readTemplate(ctx, h.Logf, in)
 	if err != nil {
@@ -389,6 +404,7 @@ func (m *Manager) ready(h *tasks.Handle, in *instance, gen uint64, measurements 
 		r.Affinity = instAff
 		r.Error, r.Triage, r.StoppedAt = "", nil, nil
 		r.Measurements = mergeMeasurements(r.Measurements, measurements)
+		r.Allocation = estimate.CompareAllocation(r.Plan, r.Measurements)
 		r.Template = tpl
 		r.Conditions = SetCondition(r.Conditions, CondLaunched, true, ReasonRunning, pidsText(r), gen)
 		r.Conditions = SetCondition(r.Conditions, CondReady, true, ReasonPublished, endpointsText(r), gen)
@@ -406,8 +422,35 @@ func (m *Manager) ready(h *tasks.Handle, in *instance, gen uint64, measurements 
 	for _, ms := range measurements {
 		h.Logf("%s %s", ms.GetKey(), estimate.Human(ms.GetBytes()))
 	}
+	if summary := rec.GetAllocation().GetSummary(); summary != "" {
+		h.Logf("allocation: %s", summary)
+	}
 	h.Progress(1, 1, "ready at "+endpointsText(rec))
 	h.Logf("ready %s at %s", rec.GetName(), endpointsText(rec))
+}
+
+func (m *Manager) hostRSS(rec *v1.Instance, handle launch.Handle) uint64 {
+	measure := m.MeasureHostRSS
+	if measure == nil {
+		measure = proc.TreeRSS
+	}
+	seen := map[int]bool{}
+	var pids []int
+	for _, ref := range rankRefs(rec) {
+		pid := int(ref.pid)
+		if pid > 0 && !seen[pid] {
+			seen[pid] = true
+			pids = append(pids, pid)
+		}
+	}
+	if len(pids) == 0 && handle != nil && handle.Pid() > 0 {
+		pids = append(pids, handle.Pid())
+	}
+	var total uint64
+	for _, pid := range pids {
+		total += measure(pid)
+	}
+	return total
 }
 
 // Runs the runtime's preparation command, its output becoming the instance log until the runtime starts
@@ -427,7 +470,7 @@ func (m *Manager) runPrepare(ctx context.Context, h *tasks.Handle, in *instance,
 		timeout = defaultPrepareTimeout
 	}
 	h.Progress(0, 0, "preparing")
-	h.Logf("prepare: %s %s", prep.Command, strings.Join(prep.Args, " "))
+	h.Logf("prepare: %s %s", prep.Command, strings.Join(redact.Args(prep.Args), " "))
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(pctx, prep.Command, prep.Args...)
@@ -439,10 +482,12 @@ func (m *Manager) runPrepare(ctx context.Context, h *tasks.Handle, in *instance,
 	if err := os.MkdirAll(filepath.Dir(m.logPath(in.id())), 0o755); err != nil {
 		return err
 	}
-	logFile, err := os.OpenFile(m.logPath(in.id()), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logPath := m.logPath(in.id())
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
 	}
+	_ = os.Chmod(logPath, 0o600)
 	defer logFile.Close()
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
@@ -614,6 +659,14 @@ func (m *Manager) replan(ctx context.Context, logf func(string, ...any), in *ins
 	}
 	if warning != "" {
 		logf("plan: %s", warning)
+	}
+	// Keep the original user-requested overrides distinct from runtime-picked values.
+	if len(picked) > 0 {
+		if req := p.plan.GetRequestedParams(); len(req) > 0 {
+			plan.RequestedParams = maps.Clone(req)
+		} else {
+			plan.RequestedParams = nil
+		}
 	}
 	in.update(func(r *v1.Instance) { r.Plan = plan })
 }
@@ -898,10 +951,10 @@ func (in *instance) revive() {
 	in.update(func(r *v1.Instance) { reopen(r, db.RestartNote) })
 }
 
-// Marks a reopened record starting with its last run's error, what triage read of it, times and health cleared, the note saying why it starts again
+// Marks a reopened record starting with its last run's error, what triage read of it, times, measurements, allocation and health cleared, the note saying why it starts again
 func reopen(r *v1.Instance, note string) {
 	gen := r.GetGeneration()
-	r.State, r.Error, r.Triage, r.StoppedAt, r.ReadyAt, r.Affinity = v1.InstanceState_INSTANCE_STATE_STARTING, "", nil, nil, nil, nil
+	r.State, r.Error, r.Triage, r.StoppedAt, r.ReadyAt, r.Affinity, r.Measurements, r.Allocation = v1.InstanceState_INSTANCE_STATE_STARTING, "", nil, nil, nil, nil, nil, nil
 	unhealthy(r)
 	r.Conditions = SetCondition(r.Conditions, CondLaunched, false, ReasonLaunching, note, gen)
 	r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonStarting, note, gen)

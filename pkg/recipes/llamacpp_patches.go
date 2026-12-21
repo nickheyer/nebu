@@ -1,5 +1,8 @@
 package recipes
 
+// embed bundles the optional Chonk and PR #10 unified diffs into the binary.
+import _ "embed"
+
 // The changes nebu makes to llama-server's slot scheduling. Both only change which slot a request takes and when an
 // idle slot gives up its cells, so both are optional: a source no form of them fits builds without them.
 //
@@ -384,6 +387,32 @@ const llamaResidentIdleSlotsBefore32154 = `--- a/tools/server/server-context.cpp
                      }
 `
 
+// Optional opt-in patches targeting llama.cpp base commit 80ca635e13fe0baadbb82861e5937b0400ce7ba2.
+
+//go:embed patches/llama-mmap-prefetch.patch
+var llamaMmapPrefetchPatch []byte
+
+//go:embed patches/chonk-argmax-parity.patch
+var chonkArgmaxParityPatch []byte
+
+//go:embed patches/chonk-lightning-indexer-f32.patch
+var chonkLightningIndexerF32Patch []byte
+
+//go:embed patches/chonk-cache-fill.patch
+var chonkCacheFillPatch []byte
+
+//go:embed patches/chonk-v1.1.patch
+var chonkV1CorePatch []byte
+
+//go:embed patches/chonk-v2-broadening.patch
+var chonkV2BroadeningPatch []byte
+
+//go:embed patches/chonk-v2-sniper-strikes.patch
+var chonkV2SniperStrikesPatch []byte
+
+//go:embed patches/chonk-low-ram.patch
+var chonkLowRamPatch []byte
+
 func (LlamaCpp) Patches() []Patch {
 	return []Patch{
 		{
@@ -393,6 +422,38 @@ func (LlamaCpp) Patches() []Patch {
 		{
 			ID: "server-resident-idle-slots", Description: "Idle slots of a unified cache keep their cells until a running slot needs the room", Optional: true,
 			Content: []byte(llamaResidentIdleSlots), Older: [][]byte{[]byte(llamaResidentIdleSlotsBefore30997), []byte(llamaResidentIdleSlotsBefore32154)},
+		},
+		{
+			ID: "llama-mmap-prefetch", Description: "Prefetch mmap weight ranges with llama_prefetch before tensor upload (targets base 80ca635e)", OptIn: true,
+			Content: llamaMmapPrefetchPatch,
+		},
+		{
+			ID: "chonk-argmax-parity", Description: "Match CPU greedy argmax tie-breaking and leading-NaN handling on CUDA (targets base 80ca635e)", OptIn: true,
+			Content: chonkArgmaxParityPatch,
+		},
+		{
+			ID: "chonk-lightning-indexer-f32", Description: "Stage non-F16/E4M3 lightning indexer keys in float32 to avoid half overflow (targets base 80ca635e)", OptIn: true,
+			Content: chonkLightningIndexerF32Patch,
+		},
+		{
+			ID: "chonk-cache-fill", Description: "Use warp ballot skip, streaming __ldcs loads, and tunable CTAs in CUDA cache_fill (targets base 80ca635e)", OptIn: true,
+			Content: chonkCacheFillPatch,
+		},
+		{
+			ID: "chonk-v1-core", Description: "Apply chonk.cpp v1.1 core NemoChonk and MoE cache patch bundle (targets base 80ca635e)", OptIn: true,
+			Content: chonkV1CorePatch,
+		},
+		{
+			ID: "chonk-v2-broadening", Description: "Apply chonk.cpp v2 broadening patch on top of chonk-v1-core (targets base 80ca635e)", OptIn: true,
+			Content: chonkV2BroadeningPatch,
+		},
+		{
+			ID: "chonk-v2-sniper-strikes", Description: "Apply chonk.cpp v2 sniper-strikes patch on top of chonk-v1-core and chonk-v2-broadening (targets base 80ca635e)", OptIn: true,
+			Content: chonkV2SniperStrikesPatch,
+		},
+		{
+			ID: "chonk-low-ram", Description: "Apply PR #10 low-RAM page-cache prefetch and pinned-expert override patch on top of chonk v2 (targets base 80ca635e)", OptIn: true,
+			Content: chonkLowRamPatch,
 		},
 	}
 }

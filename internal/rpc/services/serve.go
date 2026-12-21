@@ -12,6 +12,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/nickheyer/nebu/pkg/redact"
 )
 
 var (
@@ -32,16 +33,20 @@ func NewInstanceService(m *instances.Manager) *InstanceService {
 
 func (s *InstanceService) Run(ctx context.Context, req *connect.Request[v1.RunRequest]) (*connect.Response[v1.RunResponse], error) {
 	in, task, err := s.instances.Run(ctx, req.Msg)
-	return reply(&v1.RunResponse{Instance: in, Task: task}, err)
+	return reply(&v1.RunResponse{Instance: instances.Sanitize(in), Task: task}, err)
 }
 
 func (s *InstanceService) PreviewRun(ctx context.Context, req *connect.Request[v1.PreviewRunRequest]) (*connect.Response[v1.PreviewRunResponse], error) {
-	command, params, err := s.instances.Preview(ctx, req.Msg.GetRun())
-	return reply(&v1.PreviewRunResponse{Command: command, Params: params}, err)
+	command, params, plan, err := s.instances.Preview(ctx, req.Msg.GetRun())
+	return reply(&v1.PreviewRunResponse{Command: redact.Args(command), Params: redact.Params(params), Plan: instances.SanitizePlan(plan)}, err)
 }
 
 func (s *InstanceService) ListInstances(ctx context.Context, req *connect.Request[v1.ListInstancesRequest]) (*connect.Response[v1.ListInstancesResponse], error) {
-	list := s.instances.List(req.Msg.GetRunningOnly())
+	raw := s.instances.List(req.Msg.GetRunningOnly())
+	list := make([]*v1.Instance, len(raw))
+	for i, in := range raw {
+		list[i] = instances.Sanitize(in)
+	}
 	if state := req.Msg.GetState(); state != v1.InstanceState_INSTANCE_STATE_UNSPECIFIED {
 		list = keep(list, func(in *v1.Instance) bool { return in.GetState() == state })
 	}
@@ -54,23 +59,34 @@ func (s *InstanceService) ListInstances(ctx context.Context, req *connect.Reques
 
 func (s *InstanceService) GetInstance(ctx context.Context, req *connect.Request[v1.GetInstanceRequest]) (*connect.Response[v1.GetInstanceResponse], error) {
 	in, err := s.instances.Get(req.Msg.GetId())
-	return reply(&v1.GetInstanceResponse{Instance: in}, err)
+	return reply(&v1.GetInstanceResponse{Instance: instances.Sanitize(in)}, err)
 }
 
 func (s *InstanceService) StopInstance(ctx context.Context, req *connect.Request[v1.StopInstanceRequest]) (*connect.Response[v1.StopInstanceResponse], error) {
 	in, err := s.instances.Stop(ctx, req.Msg.GetId())
-	return reply(&v1.StopInstanceResponse{Instance: in}, err)
+	return reply(&v1.StopInstanceResponse{Instance: instances.Sanitize(in)}, err)
 }
 
 func (s *InstanceService) StartInstance(ctx context.Context, req *connect.Request[v1.StartInstanceRequest]) (*connect.Response[v1.StartInstanceResponse], error) {
 	in, task, err := s.instances.Start(ctx, req.Msg.GetId())
-	return reply(&v1.StartInstanceResponse{Instance: in, Task: task}, err)
+	return reply(&v1.StartInstanceResponse{Instance: instances.Sanitize(in), Task: task}, err)
 }
 
 func (s *InstanceService) Logs(ctx context.Context, req *connect.Request[v1.LogsRequest], stream *connect.ServerStream[v1.LogsResponse]) error {
 	return wrap(s.instances.Logs(ctx, req.Msg.GetId(), req.Msg.GetFollow(), int(req.Msg.GetTail()), func(lines []string) error {
-		return stream.Send(&v1.LogsResponse{Lines: lines})
+		return stream.Send(&v1.LogsResponse{Lines: redactLines(lines)})
 	}))
+}
+
+func redactLines(lines []string) []string {
+	if len(lines) == 0 {
+		return lines
+	}
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = redact.String(line)
+	}
+	return out
 }
 
 func (s *InstanceService) LoadAdapter(ctx context.Context, req *connect.Request[v1.LoadAdapterRequest]) (*connect.Response[v1.LoadAdapterResponse], error) {
@@ -78,7 +94,7 @@ func (s *InstanceService) LoadAdapter(ctx context.Context, req *connect.Request[
 		return nil, wrap(err)
 	}
 	in, err := s.instances.Get(req.Msg.GetId())
-	return reply(&v1.LoadAdapterResponse{Instance: in}, err)
+	return reply(&v1.LoadAdapterResponse{Instance: instances.Sanitize(in)}, err)
 }
 
 func (s *InstanceService) UnloadAdapter(ctx context.Context, req *connect.Request[v1.UnloadAdapterRequest]) (*connect.Response[v1.UnloadAdapterResponse], error) {
@@ -86,7 +102,7 @@ func (s *InstanceService) UnloadAdapter(ctx context.Context, req *connect.Reques
 		return nil, wrap(err)
 	}
 	in, err := s.instances.Get(req.Msg.GetId())
-	return reply(&v1.UnloadAdapterResponse{Instance: in}, err)
+	return reply(&v1.UnloadAdapterResponse{Instance: instances.Sanitize(in)}, err)
 }
 
 func (s *InstanceService) ListAdapters(ctx context.Context, req *connect.Request[v1.ListAdaptersRequest]) (*connect.Response[v1.ListAdaptersResponse], error) {
@@ -111,7 +127,11 @@ func NewSlotService(m *slots.Manager) *SlotService {
 }
 
 func (s *SlotService) ListSlots(ctx context.Context, req *connect.Request[v1.ListSlotsRequest]) (*connect.Response[v1.ListSlotsResponse], error) {
-	list := s.slots.List()
+	raw := s.slots.List()
+	list := make([]*v1.Slot, len(raw))
+	for i, sl := range raw {
+		list[i] = slots.Sanitize(sl)
+	}
 	if state := req.Msg.GetState(); state != v1.SlotState_SLOT_STATE_UNSPECIFIED {
 		list = keep(list, func(sl *v1.Slot) bool { return sl.GetState() == state })
 	}
@@ -124,47 +144,47 @@ func (s *SlotService) ListSlots(ctx context.Context, req *connect.Request[v1.Lis
 
 func (s *SlotService) GetSlot(ctx context.Context, req *connect.Request[v1.GetSlotRequest]) (*connect.Response[v1.GetSlotResponse], error) {
 	slot, in, err := s.slots.Get(req.Msg.GetId())
-	return reply(&v1.GetSlotResponse{Slot: slot, Instance: in}, err)
+	return reply(&v1.GetSlotResponse{Slot: slots.Sanitize(slot), Instance: instances.Sanitize(in)}, err)
 }
 
 func (s *SlotService) CreateSlot(ctx context.Context, req *connect.Request[v1.CreateSlotRequest]) (*connect.Response[v1.CreateSlotResponse], error) {
 	slot, err := s.slots.Create(ctx, req.Msg)
-	return reply(&v1.CreateSlotResponse{Slot: slot}, err)
+	return reply(&v1.CreateSlotResponse{Slot: slots.Sanitize(slot)}, err)
 }
 
 func (s *SlotService) UpdateSlot(ctx context.Context, req *connect.Request[v1.UpdateSlotRequest]) (*connect.Response[v1.UpdateSlotResponse], error) {
 	slot, err := s.slots.Update(ctx, req.Msg)
-	return reply(&v1.UpdateSlotResponse{Slot: slot}, err)
+	return reply(&v1.UpdateSlotResponse{Slot: slots.Sanitize(slot)}, err)
 }
 
 func (s *SlotService) DeleteSlot(ctx context.Context, req *connect.Request[v1.DeleteSlotRequest]) (*connect.Response[v1.DeleteSlotResponse], error) {
 	slot, err := s.slots.Delete(ctx, req.Msg.GetId(), req.Msg.GetForce())
-	return reply(&v1.DeleteSlotResponse{Slot: slot}, err)
+	return reply(&v1.DeleteSlotResponse{Slot: slots.Sanitize(slot)}, err)
 }
 
 func (s *SlotService) Swap(ctx context.Context, req *connect.Request[v1.SwapRequest]) (*connect.Response[v1.SwapResponse], error) {
 	slot, in, task, err := s.slots.Swap(ctx, req.Msg)
-	return reply(&v1.SwapResponse{Slot: slot, Instance: in, Task: task}, err)
+	return reply(&v1.SwapResponse{Slot: slots.Sanitize(slot), Instance: instances.Sanitize(in), Task: task}, err)
 }
 
 func (s *SlotService) EvictSlot(ctx context.Context, req *connect.Request[v1.EvictSlotRequest]) (*connect.Response[v1.EvictSlotResponse], error) {
 	slot, err := s.slots.Evict(ctx, req.Msg.GetId())
-	return reply(&v1.EvictSlotResponse{Slot: slot}, err)
+	return reply(&v1.EvictSlotResponse{Slot: slots.Sanitize(slot)}, err)
 }
 
 func (s *SlotService) RelaunchSlot(ctx context.Context, req *connect.Request[v1.RelaunchSlotRequest]) (*connect.Response[v1.RelaunchSlotResponse], error) {
 	slot, in, task, err := s.slots.Relaunch(ctx, req.Msg.GetId())
-	return reply(&v1.RelaunchSlotResponse{Slot: slot, Instance: in, Task: task}, err)
+	return reply(&v1.RelaunchSlotResponse{Slot: slots.Sanitize(slot), Instance: instances.Sanitize(in), Task: task}, err)
 }
 
 func (s *SlotService) StopSlot(ctx context.Context, req *connect.Request[v1.StopSlotRequest]) (*connect.Response[v1.StopSlotResponse], error) {
 	slot, err := s.slots.Stop(ctx, req.Msg.GetId())
-	return reply(&v1.StopSlotResponse{Slot: slot}, err)
+	return reply(&v1.StopSlotResponse{Slot: slots.Sanitize(slot)}, err)
 }
 
 func (s *SlotService) RestartSlot(ctx context.Context, req *connect.Request[v1.RestartSlotRequest]) (*connect.Response[v1.RestartSlotResponse], error) {
 	slot, task, err := s.slots.Restart(ctx, req.Msg.GetId(), req.Msg.GetDrainFirst())
-	return reply(&v1.RestartSlotResponse{Slot: slot, Task: task}, err)
+	return reply(&v1.RestartSlotResponse{Slot: slots.Sanitize(slot), Task: task}, err)
 }
 
 // Serves task listing and watching

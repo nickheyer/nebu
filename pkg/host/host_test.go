@@ -233,3 +233,218 @@ func TestOwnMemoryAndDevice(t *testing.T) {
 		t.Fatal("device lookup by id")
 	}
 }
+
+func TestInstancePoolBytes(t *testing.T) {
+	p := &v1.HostProfile{
+		Devices: []*v1.Device{
+			{Id: "gpu0", PoolId: "pool-a"},
+			{Id: "gpu1", PoolId: "pool-b"},
+		},
+		Processes: []*v1.ProcessUse{
+			{DeviceId: "gpu0", InstanceId: "i1", Bytes: 100},
+			{DeviceId: "gpu0", InstanceId: "i1", Bytes: 50},
+			{DeviceId: "gpu1", InstanceId: "i1", Bytes: 200},
+			{DeviceId: "gpu1", InstanceId: "i2", Bytes: 999},
+		},
+	}
+	got := InstancePoolBytes(p, "i1")
+	if len(got) != 2 || got["pool-a"] != 150 || got["pool-b"] != 200 {
+		t.Fatalf("InstancePoolBytes = %v", got)
+	}
+	if InstancePoolBytes(p, "") != nil || InstancePoolBytes(p, "missing") != nil {
+		t.Fatal("empty or unknown instance should return nil")
+	}
+}
+
+func TestRecordPCIePeakCompactAndSelectFields(t *testing.T) {
+	probe := fakeProbe{
+		id: "nvidia",
+		res: Result{
+			Status: v1.ProbeStatus_PROBE_STATUS_OK,
+			Devices: []*v1.Device{
+				{
+					Id: "gpu0", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "nvidia", Name: "RTX 5090",
+					MemoryTotalBytes: 32 << 30, MemoryFreeBytes: 30 << 30,
+					Facts: map[string]string{
+						"pcie_gen": "1", "pcie_width": "16",
+						"pcie_max_gen": "5", "pcie_max_width": "16",
+						"pstate": "P8", "gpu_util_pct": "0", "flags": "huge-flag-list",
+					},
+				},
+			},
+			Pools: []*v1.MemoryPool{{Id: "gpu0", Kind: v1.PoolKind_POOL_KIND_DEVICE, DeviceId: "gpu0", TotalBytes: 32 << 30, FreeBytes: 30 << 30}},
+			Numa: &v1.NumaTopology{
+				AllowedNodes: []uint32{0},
+				AllowedCpus:  []uint32{0, 1, 2, 3},
+				Nodes: []*v1.NumaNode{{
+					Id:           0,
+					Cpus:         []uint32{0, 1, 2, 3},
+					PhysicalCpus: []uint32{0, 1},
+					CacheDomains: []*v1.CacheDomain{{Id: 0, SizeBytes: 32 << 20, Cpus: []uint32{0, 1, 2, 3}, PhysicalCpus: []uint32{0, 1}}},
+				}},
+			},
+			Memory: &v1.MemorySubsystem{
+				PopulatedDimms: 2, TotalSlots: 4, MemoryType: "DDR5", ConfiguredSpeedMts: 4800,
+				Dimms: []*v1.DimmInfo{{Locator: "DIMM_A1", SizeBytes: 32 << 30}},
+			},
+			GPUTopology: []*v1.GpuTopology{
+				{DeviceId: "gpu0", PciBusId: "0000:81:00.0", NumaNode: 0, PcieRootComplex: "pci0000:80"},
+				{DeviceId: "gpu1", PciBusId: "0000:82:00.0", NumaNode: 0, PcieRootComplex: "pci0000:80"},
+			},
+			Telemetry: &v1.TelemetryCapabilities{PerfAvailable: true, PerfBackend: "perf_event_open"},
+		},
+	}
+
+	p := New([]Probe{probe}, nil, time.Minute)
+	prof1, err := p.Profile(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := prof1.GetDevices()[0].GetFacts(); f["pcie_peak_gen"] != "1" || f["pcie_peak_width"] != "16" {
+		t.Fatalf("initial peak facts = %v, want Gen1 x16", f)
+	}
+
+	// Simulate observing Gen5 x16 under load during a benchmark, then re-probing while idle at Gen1.
+	p.RecordPCIePeak("gpu0", 5, 16)
+	prof2, err := p.Profile(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := prof2.GetDevices()[0].GetFacts(); f["pcie_gen"] != "1" || f["pcie_peak_gen"] != "5" || f["pcie_peak_width"] != "16" {
+		t.Fatalf("peak not retained across idle re-probe: %v", f)
+	}
+	if rel := prof2.GetGpuTopology()[0].GetPeerLinks()["gpu1"]; rel != "PHB" {
+		t.Fatalf("peer link = %q, want PHB", rel)
+	}
+
+	compact := CompactProfile(prof2)
+	if len(compact.GetProbes()) != 0 {
+		t.Fatalf("expected probes stripped in compact profile")
+	}
+	if _, hasFlags := compact.GetDevices()[0].GetFacts()["flags"]; hasFlags {
+		t.Fatalf("expected flags stripped in compact profile")
+	}
+	if len(compact.GetMemory().GetDimms()) != 0 || compact.GetMemory().GetPopulatedDimms() != 2 {
+		t.Fatalf("expected dimms stripped but summary kept: %+v", compact.GetMemory())
+	}
+	if len(compact.GetNuma().GetAllowedCpus()) != 0 || compact.GetNuma().GetAllowedCpusRange() != "0-3" {
+		t.Fatalf("expected compact numa ranges, got %+v", compact.GetNuma())
+	}
+	if len(compact.GetNuma().GetNodes()[0].GetCpus()) != 0 || compact.GetNuma().GetNodes()[0].GetCpusRange() != "0-3" {
+		t.Fatalf("expected compact node cpus, got %+v", compact.GetNuma().GetNodes()[0])
+	}
+
+	sel, err := SelectProfileFields(prof2, []string{"memory", "telemetry"})
+	if err != nil {
+		t.Fatalf("SelectProfileFields: %v", err)
+	}
+	if sel.GetMemory() == nil || sel.GetTelemetry() == nil || len(sel.GetDevices()) != 0 || sel.GetNuma() != nil {
+		t.Fatalf("SelectProfileFields returned unexpected sections: %+v", sel)
+	}
+	if _, err := SelectProfileFields(prof2, []string{"bogus"}); !errors.Is(err, ErrInvalidField) {
+		t.Fatalf("expected ErrInvalidField, got %v", err)
+	}
+}
+
+func TestProberConcurrentProfileAndRecordPCIePeakRace(t *testing.T) {
+	probe := fakeProbe{
+		id: "nvidia",
+		res: Result{
+			Status: v1.ProbeStatus_PROBE_STATUS_OK,
+			Devices: []*v1.Device{{
+				Id: "gpu0", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "nvidia", Name: "RTX 5090",
+				MemoryTotalBytes: 32 << 30, MemoryFreeBytes: 30 << 30,
+				Facts: map[string]string{"pcie_gen": "1", "pcie_width": "16"},
+			}},
+			Pools: []*v1.MemoryPool{{Id: "gpu0", Kind: v1.PoolKind_POOL_KIND_DEVICE, DeviceId: "gpu0", TotalBytes: 32 << 30, FreeBytes: 30 << 30}},
+		},
+	}
+	p := New([]Probe{probe}, nil, time.Millisecond)
+	p.OnProbe = func(prof *v1.HostProfile) {
+		for _, d := range prof.GetDevices() {
+			_ = d.GetFacts()["pcie_peak_gen"]
+		}
+	}
+
+	ctx := context.Background()
+	if _, err := p.Profile(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for g := range 6 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 40 {
+				prof, err := p.Profile(ctx, (i+id)%3 == 0)
+				if err != nil {
+					t.Errorf("Profile failed: %v", err)
+					return
+				}
+				if d := Device(prof, "gpu0"); d != nil {
+					_ = d.GetFacts()["pcie_peak_gen"]
+					_ = d.GetFacts()["pcie_peak_width"]
+					// Mutate caller copy to confirm isolation from cached profile.
+					d.Facts["caller_mutation"] = "ok"
+				}
+			}
+		}(g)
+	}
+	for w := range 4 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 60 {
+				p.RecordPCIePeak("gpu0", uint32(1+(i+id)%5), uint32(8+((i+id)%2)*8))
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	final, err := p.Profile(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := Device(final, "gpu0").GetFacts()
+	if f["pcie_peak_gen"] != "5" || f["pcie_peak_width"] != "16" {
+		t.Fatalf("final peak facts = %v, want Gen5 x16", f)
+	}
+	if _, leaked := f["caller_mutation"]; leaked {
+		t.Fatal("caller map mutation leaked into cached profile")
+	}
+}
+
+func TestLinkPoolsPrunesDroppedGPUFromTopologyAndPeerLinks(t *testing.T) {
+	probe := fakeProbe{
+		id: "gpus",
+		res: Result{
+			Status: v1.ProbeStatus_PROBE_STATUS_OK,
+			Devices: []*v1.Device{
+				{Id: "gpu0", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "nvidia", Name: "Backed GPU"},
+				{Id: "igpu", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "intel", Name: "Unbacked iGPU"},
+			},
+			Pools: []*v1.MemoryPool{
+				{Id: "gpu0", Kind: v1.PoolKind_POOL_KIND_DEVICE, DeviceId: "gpu0", TotalBytes: 24 << 30, FreeBytes: 20 << 30},
+			},
+			GPUTopology: []*v1.GpuTopology{
+				{DeviceId: "gpu0", PciBusId: "0000:81:00.0", NumaNode: 0, PcieRootComplex: "pci0000:80"},
+				{DeviceId: "igpu", PciBusId: "0000:82:00.0", NumaNode: 0, PcieRootComplex: "pci0000:80"},
+			},
+		},
+	}
+	p := New([]Probe{probe}, nil, time.Minute)
+	prof, err := p.Profile(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prof.GetDevices()) != 1 || prof.GetDevices()[0].GetId() != "gpu0" {
+		t.Fatalf("expected only backed gpu0, got %+v", prof.GetDevices())
+	}
+	if len(prof.GetGpuTopology()) != 1 || prof.GetGpuTopology()[0].GetDeviceId() != "gpu0" {
+		t.Fatalf("expected dropped igpu pruned from GpuTopology, got %+v", prof.GetGpuTopology())
+	}
+	if len(prof.GetGpuTopology()[0].GetPeerLinks()) != 0 {
+		t.Fatalf("expected dropped igpu absent from PeerLinks, got %+v", prof.GetGpuTopology()[0].GetPeerLinks())
+	}
+}

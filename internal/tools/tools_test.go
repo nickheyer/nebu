@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,8 +116,8 @@ func TestRegistryMCP(t *testing.T) {
 	}
 }
 
-// Statuses and events carry the Brave key, env values, and header values as stored
-func TestStatusCarriesSecrets(t *testing.T) {
+// Statuses and events omit Brave keys, env values, header values, and URL credentials while setting configured indicators.
+func TestStatusSanitizesSecrets(t *testing.T) {
 	srv := fakeMCP(t)
 	bus := events.New()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -125,20 +126,43 @@ func TestStatusCarriesSecrets(t *testing.T) {
 	r := New(slog.Default(), bus)
 	t.Cleanup(r.Close)
 	r.Apply(ctx, []*v1.ToolServer{
-		{Name: "brave", Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH, Provider: "brave", BraveKey: "brave-secret"},
-		{Name: "fake", Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_HTTP, Url: srv.URL, Headers: map[string]string{"Authorization": "Bearer header-secret"}},
-		{Name: "fs", Kind: v1.ToolServerKind_TOOL_SERVER_KIND_STDIO, Command: "srv", Env: map[string]string{"API_KEY": "env-secret"}},
+		{Name: "brave", Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH, Provider: "brave", BraveKey: "BSA1234567890abcdefghij"},
+		{Name: "fake", Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_HTTP, Url: srv.URL + "?token=url-secret", Headers: map[string]string{"Authorization": "Bearer header-secret", "X-Api-Key": "hdr-key"}},
+		{Name: "fs", Kind: v1.ToolServerKind_TOOL_SERVER_KIND_STDIO, Command: "srv", Args: []string{"--token", "arg-secret"}, Env: map[string]string{"API_KEY": "env-secret", "MODE": "fast"}},
 	})
 	ready(t, r, "fake")
-	if !strings.Contains(fmt.Sprint(r.byName["brave"].spec), "brave-secret") {
-		t.Fatal("the registry runs with the real key")
+	if r.byName["brave"].spec.GetBraveKey() != "BSA1234567890abcdefghij" {
+		t.Fatal("the registry must keep the real Brave key internally")
 	}
-	stored := map[string]string{"brave": "brave-secret", "fake": "Bearer header-secret", "fs": "env-secret"}
+	leakedSecrets := []string{"BSA1234567890abcdefghij", "header-secret", "hdr-key", "env-secret", "url-secret", "arg-secret"}
 	check := func(where string, st *v1.ToolServerStatus) {
 		t.Helper()
 		s := st.GetServer()
-		if got := s.GetBraveKey() + s.GetHeaders()["Authorization"] + s.GetEnv()["API_KEY"]; got != stored[s.GetName()] {
-			t.Fatalf("%s carries %q for %s, want %q", where, got, s.GetName(), stored[s.GetName()])
+		dump := fmt.Sprint(st)
+		for _, secret := range leakedSecrets {
+			if strings.Contains(dump, secret) {
+				t.Fatalf("%s leaked %q for %s: %s", where, secret, s.GetName(), dump)
+			}
+		}
+		switch s.GetName() {
+		case "brave":
+			if s.GetBraveKey() != "" || !s.GetBraveKeySet() {
+				t.Fatalf("%s brave status: key=%q set=%v", where, s.GetBraveKey(), s.GetBraveKeySet())
+			}
+		case "fake":
+			if len(s.GetHeaders()) != 0 || !slices.Equal(s.GetHeaderKeysSet(), []string{"Authorization", "X-Api-Key"}) {
+				t.Fatalf("%s fake headers: headers=%v keys=%v", where, s.GetHeaders(), s.GetHeaderKeysSet())
+			}
+			if !strings.Contains(s.GetUrl(), "token=[REDACTED]") {
+				t.Fatalf("%s fake url not redacted: %q", where, s.GetUrl())
+			}
+		case "fs":
+			if len(s.GetEnv()) != 0 || !slices.Equal(s.GetEnvKeysSet(), []string{"API_KEY", "MODE"}) {
+				t.Fatalf("%s fs env: env=%v keys=%v", where, s.GetEnv(), s.GetEnvKeysSet())
+			}
+			if !slices.Equal(s.GetArgs(), []string{"--token", "[REDACTED]"}) {
+				t.Fatalf("%s fs args not redacted: %v", where, s.GetArgs())
+			}
 		}
 	}
 	for _, st := range r.Status() {
@@ -155,7 +179,7 @@ func TestStatusCarriesSecrets(t *testing.T) {
 		}
 	}
 	r.Status()[0].GetServer().BraveKey = "edited"
-	if r.byName["brave"].spec.GetBraveKey() != "brave-secret" {
+	if r.byName["brave"].spec.GetBraveKey() != "BSA1234567890abcdefghij" {
 		t.Fatal("a caller's edit of a status must not reach the registry")
 	}
 }

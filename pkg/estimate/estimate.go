@@ -1,19 +1,21 @@
-// Package estimate plans model memory across host and device pools.
 package estimate
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/nickheyer/nebu/pkg/archs"
 	"github.com/nickheyer/nebu/pkg/formats"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/text"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // Placeholder for parameters resolved by the planner.
@@ -96,6 +98,8 @@ type Scope struct {
 	CacheRatio float64
 	// Plan being evaluated when computing warnings, nil before planning completes.
 	Plan *v1.MemoryPlan
+	// Whether pool capacities use currently free memory rather than total memory.
+	Free bool
 }
 
 // Placement rule for one tensor group kind
@@ -114,6 +118,8 @@ type GroupRule struct {
 	Requires v1.TensorGroupKind
 	// Whether one group of the kind loads under the params, nil for unconditional loading
 	Loaded func(s *Scope, g *v1.TensorGroup) bool
+	// Dynamic target pool overriding Pool when non-nil and not POOL_KIND_UNSPECIFIED.
+	PoolOf func(s *Scope, g *v1.TensorGroup) v1.PoolKind
 }
 
 // Per shape cost facts a runtime declares, what the formation planner prices links with
@@ -208,6 +214,10 @@ type Policy struct {
 	HostReserve func(params Params, plan *v1.MemoryPlan, room uint64) uint64
 	// Required companion slots left unresolved. Nil when the runtime has no companion files.
 	Missing func(s *Scope) []Missing
+	// Optional recurrent state size (for example SSM or GDP state) recorded on the plan.
+	RecurrentBytes func(s *Scope) uint64
+	// Optional post-placement hook that populates analytical plan fields before warnings run.
+	Analyze func(s *Scope, plan *v1.MemoryPlan)
 }
 
 // Unfilled required companion slot.
@@ -220,10 +230,12 @@ type Missing struct {
 
 // Planning inputs.
 type Input struct {
-	Descriptor    *v1.Descriptor
-	Family        archs.Arch
-	Host          *v1.HostProfile
-	Params        Params
+	Descriptor *v1.Descriptor
+	Family     archs.Arch
+	Host       *v1.HostProfile
+	Params     Params
+	// Requested holds explicitly requested non-empty, non-auto parameter overrides.
+	Requested     map[string]string
 	Free          bool
 	OverheadDelta float64
 	// Learned factor on the policy's cache, zero or one leaving it as the policy sizes it
@@ -283,7 +295,7 @@ func joinOr(names []string) string {
 }
 
 func (p *Policy) scope(in Input, params Params) *Scope {
-	return &Scope{Descriptor: in.Descriptor, Model: formats.ParamsOf(in.Descriptor.GetParams()), Host: in.Host, Params: params, Companions: in.Companions, Repo: in.Repo, Draft: in.Draft, DraftFamily: in.DraftFamily, Part: in.Part, Projected: in.Projected, CacheRatio: in.CacheRatio}
+	return &Scope{Descriptor: in.Descriptor, Model: formats.ParamsOf(in.Descriptor.GetParams()), Host: in.Host, Params: params, Companions: in.Companions, Repo: in.Repo, Draft: in.Draft, DraftFamily: in.DraftFamily, Part: in.Part, Projected: in.Projected, CacheRatio: in.CacheRatio, Free: in.Free}
 }
 
 // Plans placement at the values the runtime will pick for unset params, the context it fits or the trained length
@@ -308,7 +320,7 @@ func (p *Policy) solveContext(in Input, s *Scope) (*v1.MemoryPlan, error) {
 	at := func(n int64) (*v1.MemoryPlan, error) {
 		ps := s.Params.Clone()
 		ps[p.ContextParam] = n
-		return p.plan(in, &Scope{Descriptor: s.Descriptor, Model: s.Model, Host: s.Host, Params: ps, Companions: s.Companions, Repo: s.Repo, Draft: s.Draft, DraftFamily: s.DraftFamily, Part: s.Part, Projected: s.Projected, CacheRatio: s.CacheRatio})
+		return p.plan(in, &Scope{Descriptor: s.Descriptor, Model: s.Model, Host: s.Host, Params: ps, Companions: s.Companions, Repo: s.Repo, Draft: s.Draft, DraftFamily: s.DraftFamily, Part: s.Part, Projected: s.Projected, CacheRatio: s.CacheRatio, Free: in.Free})
 	}
 	floor, err := at(lo)
 	if err != nil || floor.GetVerdict() == v1.FitVerdict_FIT_VERDICT_NO {
@@ -456,6 +468,19 @@ func (p *Policy) Sized(in Input, plan *v1.MemoryPlan, replace Params) (cache, ov
 	return cache, overhead, nil
 }
 
+// SizedCompute returns the compute buffer bytes computed by the policy's formula at a plan's
+// resolved values with replace overlaid.
+func (p *Policy) SizedCompute(in Input, plan *v1.MemoryPlan, replace Params) uint64 {
+	if p.ComputeBytes == nil {
+		return 0
+	}
+	s := p.solvedScope(in, plan)
+	for k, v := range replace {
+		s.Params[k] = v
+	}
+	return p.ComputeBytes(s)
+}
+
 // Builds the scope with resolved parameter values.
 func (p *Policy) solvedScope(in Input, plan *v1.MemoryPlan) *Scope {
 	return p.scope(in, Resolved(in, plan))
@@ -541,12 +566,14 @@ type item struct {
 func (it item) bytes() uint64 { return it.weights + it.cache }
 
 type bucket struct {
-	rule   GroupRule
-	items  []item
-	prefix []uint64
-	kinds  map[v1.TensorGroupKind][]int
-	fixed  int
-	count  int
+	rule         GroupRule
+	items        []item
+	prefix       []uint64
+	kinds        map[v1.TensorGroupKind][]int
+	fixed        int
+	rawFixed     string
+	count        int
+	expertLayers []int32
 }
 
 type solver struct {
@@ -752,7 +779,7 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 	}
 	var compute uint64
 	switch {
-	case in.Projected && in.ProjectedCompute > 0:
+	case in.Projected:
 		compute = in.ProjectedCompute
 	case p.ComputeBytes != nil:
 		compute = p.ComputeBytes(s)
@@ -843,7 +870,13 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 		}
 		rule, known := p.rule(g.GetKind())
 		if !known || rule.Param == "" {
-			sv.pin(it, known && rule.Pool == v1.PoolKind_POOL_KIND_HOST)
+			pool := rule.Pool
+			if known && rule.PoolOf != nil {
+				if override := rule.PoolOf(s, g); override != v1.PoolKind_POOL_KIND_UNSPECIFIED {
+					pool = override
+				}
+			}
+			sv.pin(it, known && pool == v1.PoolKind_POOL_KIND_HOST)
 			continue
 		}
 		b, ok := byParam[rule.Param]
@@ -855,8 +888,9 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 		sv.byKind[g.GetKind()] = b
 		b.items = append(b.items, it)
 	}
+	requested := requestedParams(in, p)
 	for _, b := range sv.buckets {
-		b.prepare(s.Params)
+		b.prepare(s.Params, requested, s.Descriptor.GetExpertLayers())
 	}
 	sort.SliceStable(sv.buckets, func(i, j int) bool {
 		return sv.buckets[i].rule.SpillPriority > sv.buckets[j].rule.SpillPriority
@@ -875,20 +909,32 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 		AgainstFree:   in.Free,
 		PlannedAt:     plannedAt(in.Host),
 	}
+	finalize := func() {
+		if p.RecurrentBytes != nil {
+			plan.RecurrentStateBytes = p.RecurrentBytes(s)
+		}
+		if p.Analyze != nil {
+			p.Analyze(s, plan)
+		}
+		if len(requested) > 0 {
+			plan.RequestedParams = maps.Clone(requested)
+		}
+		plan.EffectiveParams = maps.Clone(plan.Params)
+		plan.RecommendedParams = sv.recommend(primary, host, p.ContextParam, plan.Params)
+	}
 	// Preserve invalid explicit placement in the estimate and say why it does not fit
 	if detail := sv.contradiction(); detail != "" {
 		plan.Verdict = v1.FitVerdict_FIT_VERDICT_NO
 		plan.Detail = detail
-		typed := plan.Params
-		plan.Params = stringParams(s.Params)
 		sv.waterfall(plan, primary, host)
-		plan.Params = typed
+		finalize()
 		return plan, nil
 	}
 	if sv.hostOnly() && len(sv.buckets) == 0 {
 		plan.Verdict = v1.FitVerdict_FIT_VERDICT_NO
 		plan.Detail = "the runtime keeps the whole model in device memory and cannot run in host memory"
 		sv.waterfall(plan, primary, host)
+		finalize()
 		return plan, nil
 	}
 	if (len(primary) > 0 || sv.hostOnly()) && sv.solve(0) {
@@ -899,6 +945,7 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 			}
 		}
 		sv.fill(plan, primary, host)
+		finalize()
 		return plan, nil
 	}
 	plan.Verdict = v1.FitVerdict_FIT_VERDICT_NO
@@ -931,6 +978,7 @@ func (p *Policy) planRank(in Input, s *Scope, primary, host []*v1.MemoryPool, ra
 	default:
 		plan.Detail = fmt.Sprintf("device need %s exceeds capacity %s", Human(least), Human(sv.devCap))
 	}
+	finalize()
 	return plan, nil
 }
 
@@ -962,34 +1010,92 @@ func (s *solver) contradiction() string {
 		}
 		switch {
 		case s.hostOnly() && b.fixed > 0:
-			return fmt.Sprintf("%s %s puts weights on the device, but the slot keeps the model in host memory", b.rule.Param, b.solved(b.fixed))
+			return fmt.Sprintf("%s %s puts weights on the device, but the slot keeps the model in host memory", b.rule.Param, b.effectiveValue(b.fixed))
 		case s.deviceOnly() && b.fixed < len(b.items):
-			return fmt.Sprintf("%s %s leaves weights in host memory, but the slot keeps the model on the device", b.rule.Param, b.solved(b.fixed))
+			return fmt.Sprintf("%s %s leaves weights in host memory, but the slot keeps the model on the device", b.rule.Param, b.effectiveValue(b.fixed))
 		}
 	}
 	return ""
 }
 
-func (b *bucket) prepare(params Params) {
+func requestedParams(in Input, p *Policy) map[string]string {
+	out := make(map[string]string, len(in.Requested)+len(p.Groups)+1)
+	for k, v := range in.Requested {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" || strings.EqualFold(trimmed, Auto) {
+			continue
+		}
+		out[k] = trimmed
+	}
+	addFromInput := func(name string) {
+		if name == "" || out[name] != "" {
+			return
+		}
+		if v, ok := in.Params[name]; ok && v != nil && v != Auto {
+			out[name] = fmt.Sprint(v)
+		}
+	}
+	for _, g := range p.Groups {
+		addFromInput(g.Param)
+	}
+	addFromInput(p.ContextParam)
+	return out
+}
+
+func (b *bucket) prepare(params Params, requested map[string]string, descriptorExperts []int32) {
 	sort.SliceStable(b.items, func(i, j int) bool { return rank(b.items[i]) > rank(b.items[j]) })
 	b.prefix = make([]uint64, len(b.items)+1)
+	hasIndexed := false
 	for i, it := range b.items {
 		b.prefix[i+1] = b.prefix[i] + it.bytes()
 		b.kinds[it.kind] = append(b.kinds[it.kind], i)
+		if it.layer >= 0 {
+			hasIndexed = true
+		}
 	}
-	if v, ok := params[b.rule.Param]; ok && v != Auto {
+	if b.rule.Kind == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS && len(descriptorExperts) > 0 {
+		b.expertLayers = slices.Clone(descriptorExperts)
+		slices.Sort(b.expertLayers)
+		b.expertLayers = slices.Compact(b.expertLayers)
+	}
+	if v, ok := params[b.rule.Param]; ok && v != nil && v != Auto {
 		if n, err := text.Number(v); err == nil {
 			var count int
 			switch {
 			case b.rule.ParamIndexesLayer && b.rule.ParamCountsHost:
 				if n <= 0 {
 					count = len(b.items)
-				} else {
+				} else if hasIndexed {
+					indexedDev, unindexed := 0, 0
 					for _, it := range b.items {
-						if float64(it.layer) >= n {
-							count++
+						if it.layer < 0 {
+							unindexed++
+						} else if float64(it.layer) >= n {
+							indexedDev++
 						}
 					}
+					if indexedDev > 0 {
+						count = unindexed + indexedDev
+					}
+				} else if len(b.expertLayers) > 0 {
+					devLayers := 0
+					for _, layer := range b.expertLayers {
+						if float64(layer) >= n {
+							devLayers++
+						}
+					}
+					switch {
+					case devLayers == 0:
+						count = 0
+					case devLayers == len(b.expertLayers):
+						count = len(b.items)
+					case len(b.items) == len(b.expertLayers):
+						count = devLayers
+					default:
+						count = int(math.Round(float64(len(b.items)) * float64(devLayers) / float64(len(b.expertLayers))))
+					}
+				} else {
+					count = len(b.items) - int(n)
 				}
 			case b.rule.ParamCountsHost:
 				count = len(b.items) - int(n)
@@ -997,6 +1103,11 @@ func (b *bucket) prepare(params Params) {
 				count = int(n)
 			}
 			b.fixed = min(max(count, 0), len(b.items))
+			if raw, explicit := requested[b.rule.Param]; explicit && raw != "" {
+				if rawN, err := text.Number(raw); err == nil && rawN == n {
+					b.rawFixed = raw
+				}
+			}
 		}
 	}
 }
@@ -1032,13 +1143,42 @@ func (b *bucket) layerLimit(parent *bucket, req v1.TensorGroupKind) int {
 	if count == 0 || !indexed {
 		return count
 	}
-	limit := 0
+	hasIndexed, indexedFit, unindexed := false, 0, 0
 	for _, it := range b.items {
+		if it.layer < 0 {
+			unindexed++
+			continue
+		}
+		hasIndexed = true
 		if it.layer >= minLayer {
-			limit++
+			indexedFit++
 		}
 	}
-	return limit
+	if hasIndexed {
+		if indexedFit == 0 {
+			return 0
+		}
+		return indexedFit + unindexed
+	}
+	if len(b.expertLayers) > 0 {
+		onDev := 0
+		for _, layer := range b.expertLayers {
+			if layer >= minLayer {
+				onDev++
+			}
+		}
+		switch {
+		case onDev == 0:
+			return 0
+		case onDev == len(b.expertLayers):
+			return len(b.items)
+		case len(b.items) == len(b.expertLayers):
+			return onDev
+		default:
+			return int(math.Round(float64(len(b.items)) * float64(onDev) / float64(len(b.expertLayers))))
+		}
+	}
+	return count
 }
 
 // Converts the device group count to the parameter value.
@@ -1053,11 +1193,31 @@ func (b *bucket) solved(count int) string {
 		if b.items[count].layer >= 0 {
 			return strconv.Itoa(int(b.items[count].layer) + 1)
 		}
+		for i := count + 1; i < len(b.items); i++ {
+			if b.items[i].layer >= 0 {
+				return strconv.Itoa(int(b.items[i].layer) + 1)
+			}
+		}
+		if len(b.expertLayers) > 0 {
+			_, hosted := splitUnindexedExperts(b.expertLayers, len(b.items), count)
+			if len(hosted) == 0 {
+				return "0"
+			}
+			return strconv.Itoa(int(hosted[len(hosted)-1]) + 1)
+		}
 	}
 	if b.rule.ParamCountsHost {
 		count = len(b.items) - count
 	}
 	return strconv.Itoa(count)
+}
+
+// effectiveValue preserves explicitly requested parameter values rather than rewriting them.
+func (b *bucket) effectiveValue(count int) string {
+	if b.fixed >= 0 && b.rawFixed != "" {
+		return b.rawFixed
+	}
+	return b.solved(count)
 }
 
 func rank(it item) int64 {
@@ -1134,28 +1294,152 @@ func (s *solver) fits() bool {
 func (s *solver) fill(plan *v1.MemoryPlan, primary, host []*v1.MemoryPool) {
 	plan.Pools = append(distribute(s.devNeed(), primary, s.free), distribute(s.hostNeed(), host, s.free)...)
 	for _, b := range s.buckets {
-		plan.Params[b.rule.Param] = b.solved(b.count)
+		plan.Params[b.rule.Param] = b.effectiveValue(b.count)
 	}
 	agg := newPlacements()
+	var devExperts, hostExperts []int32
+	recordExpert := func(it item, onDevice bool) {
+		if it.kind != v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS || it.layer < 0 {
+			return
+		}
+		if onDevice {
+			devExperts = append(devExperts, it.layer)
+		} else {
+			hostExperts = append(hostExperts, it.layer)
+		}
+	}
 	for _, it := range s.pinned {
 		agg.add(it.kind, v1.PoolKind_POOL_KIND_DEVICE, it.weights, 1)
+		recordExpert(it, true)
 	}
 	for _, it := range s.hosted {
 		// A cache held apart from its layers is bytes of the pool and no group of the model
 		if it.kind != v1.TensorGroupKind_TENSOR_GROUP_KIND_UNSPECIFIED {
 			agg.add(it.kind, v1.PoolKind_POOL_KIND_HOST, it.weights, 1)
+			recordExpert(it, false)
 		}
 	}
 	for _, b := range s.buckets {
+		indexedExperts := false
 		for i, it := range b.items {
+			onDevice := i < b.count
 			pool := v1.PoolKind_POOL_KIND_DEVICE
-			if i >= b.count {
+			if !onDevice {
 				pool = v1.PoolKind_POOL_KIND_HOST
 			}
 			agg.add(it.kind, pool, it.weights, 1)
+			if it.kind == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS && it.layer >= 0 {
+				indexedExperts = true
+				recordExpert(it, onDevice)
+			}
+		}
+		if !indexedExperts && b.rule.Kind == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS && len(b.expertLayers) > 0 {
+			dev, hosted := splitUnindexedExperts(b.expertLayers, len(b.items), b.count)
+			devExperts = append(devExperts, dev...)
+			hostExperts = append(hostExperts, hosted...)
 		}
 	}
 	plan.Placements = agg.list()
+	plan.DeviceExpertLayers = sortedUniqueInt32(devExperts)
+	plan.HostExpertLayers = sortedUniqueInt32(hostExperts)
+}
+
+func (s *solver) unpinned() *solver {
+	out := &solver{
+		byKind:    make(map[v1.TensorGroupKind]*bucket, len(s.byKind)),
+		free:      s.free,
+		overhead:  s.overhead,
+		placement: s.placement,
+		pinned:    s.pinned,
+		hosted:    s.hosted,
+		fixedDev:  s.fixedDev,
+		fixedHost: s.fixedHost,
+		devCap:    s.devCap,
+		hostCap:   s.hostCap,
+	}
+	out.buckets = make([]*bucket, len(s.buckets))
+	for i, b := range s.buckets {
+		cp := &bucket{
+			rule:         b.rule,
+			items:        b.items,
+			prefix:       b.prefix,
+			kinds:        b.kinds,
+			fixed:        -1,
+			expertLayers: b.expertLayers,
+		}
+		out.buckets[i] = cp
+		for k, orig := range s.byKind {
+			if orig == b {
+				out.byKind[k] = cp
+			}
+		}
+	}
+	return out
+}
+
+func (s *solver) recommend(primary, host []*v1.MemoryPool, contextParam string, currentParams map[string]string) map[string]string {
+	rec := map[string]string{}
+	if contextParam != "" {
+		if v := currentParams[contextParam]; v != "" && v != Auto {
+			rec[contextParam] = v
+		}
+	}
+	hasPin := false
+	for _, b := range s.buckets {
+		if b.fixed >= 0 {
+			hasPin = true
+			break
+		}
+	}
+	if !hasPin {
+		for _, b := range s.buckets {
+			rec[b.rule.Param] = b.solved(b.count)
+		}
+	} else {
+		un := s.unpinned()
+		if (len(primary) > 0 || un.hostOnly()) && un.solve(0) {
+			for _, b := range un.buckets {
+				rec[b.rule.Param] = b.solved(b.count)
+			}
+		} else {
+			un.waterfall(&v1.MemoryPlan{Params: map[string]string{}}, primary, host)
+			for _, b := range un.buckets {
+				rec[b.rule.Param] = b.solved(b.count)
+			}
+		}
+	}
+	if len(rec) == 0 {
+		return nil
+	}
+	return rec
+}
+
+func splitUnindexedExperts(expertLayers []int32, totalItems, devItems int) (dev, hosted []int32) {
+	if len(expertLayers) == 0 || totalItems <= 0 {
+		return nil, nil
+	}
+	switch {
+	case devItems <= 0:
+		return nil, expertLayers
+	case devItems >= totalItems:
+		return expertLayers, nil
+	case totalItems == len(expertLayers):
+		hostCount := len(expertLayers) - devItems
+		return expertLayers[hostCount:], expertLayers[:hostCount]
+	default:
+		devCount := int(math.Round(float64(len(expertLayers)) * float64(devItems) / float64(totalItems)))
+		devCount = min(max(devCount, 0), len(expertLayers))
+		hostCount := len(expertLayers) - devCount
+		return expertLayers[hostCount:], expertLayers[:hostCount]
+	}
+}
+
+func sortedUniqueInt32(in []int32) []int32 {
+	if len(in) == 0 {
+		return nil
+	}
+	slices.Sort(in)
+	return slices.Compact(in)
 }
 
 // One pool as the layout fills it
@@ -1194,12 +1478,20 @@ func (s *solver) waterfall(plan *v1.MemoryPlan, primary, host []*v1.MemoryPool) 
 		spillEnd = hostStart
 	}
 	agg := newPlacements()
-	cur := 0
-	// Places a group across pools from the cursor and returns its starting side.
-	place := func(it item, from, end int) v1.PoolKind {
-		if cur < from {
-			cur = from
+	var devExperts, hostExperts []int32
+	recordExpert := func(it item, side v1.PoolKind) {
+		if it.kind != v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS || it.layer < 0 {
+			return
 		}
+		if side == v1.PoolKind_POOL_KIND_DEVICE {
+			devExperts = append(devExperts, it.layer)
+		} else if side == v1.PoolKind_POOL_KIND_HOST {
+			hostExperts = append(hostExperts, it.layer)
+		}
+	}
+	// Places a group across pools starting at from and returns its starting side.
+	place := func(it item, from, end int) v1.PoolKind {
+		cur := from
 		remaining := it.bytes()
 		first := v1.PoolKind_POOL_KIND_UNSPECIFIED
 		count := uint32(1)
@@ -1240,24 +1532,42 @@ func (s *solver) waterfall(plan *v1.MemoryPlan, primary, host []*v1.MemoryPool) 
 	}
 	place(item{cache: s.overhead}, 0, spillEnd)
 	for _, it := range s.pinned {
-		place(it, 0, spillEnd)
+		recordExpert(it, place(it, 0, spillEnd))
 	}
 	for _, b := range s.buckets {
 		b.count = 0
-		for _, it := range b.items {
-			if place(it, 0, spillEnd) == v1.PoolKind_POOL_KIND_DEVICE {
+		indexedExperts := false
+		for i, it := range b.items {
+			var side v1.PoolKind
+			if b.fixed >= 0 && i >= b.fixed {
+				side = place(it, hostStart, len(chain))
+			} else {
+				side = place(it, 0, spillEnd)
+			}
+			if side == v1.PoolKind_POOL_KIND_DEVICE {
 				b.count++
 			}
+			if it.kind == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS && it.layer >= 0 {
+				indexedExperts = true
+				recordExpert(it, side)
+			}
 		}
-		plan.Params[b.rule.Param] = b.solved(b.count)
+		if !indexedExperts && b.rule.Kind == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS && len(b.expertLayers) > 0 {
+			dev, hosted := splitUnindexedExperts(b.expertLayers, len(b.items), b.count)
+			devExperts = append(devExperts, dev...)
+			hostExperts = append(hostExperts, hosted...)
+		}
+		plan.Params[b.rule.Param] = b.effectiveValue(b.count)
 	}
 	for _, it := range s.hosted {
-		place(it, hostStart, len(chain))
+		recordExpert(it, place(it, hostStart, len(chain)))
 	}
 	for _, sl := range chain {
 		plan.Pools = append(plan.Pools, usage(sl.pool, sl.used, sl.cap))
 	}
 	plan.Placements = agg.list()
+	plan.DeviceExpertLayers = sortedUniqueInt32(devExperts)
+	plan.HostExpertLayers = sortedUniqueInt32(hostExperts)
 }
 
 // Sums placements by kind and side, then sorts them.
@@ -1342,10 +1652,13 @@ func capacity(pl *v1.MemoryPool, free bool) uint64 {
 	return pl.GetTotalBytes()
 }
 
-// Measurement key for device memory taken by a running instance
+// DeviceUsedKey is the measurement key for total device memory used by a running instance.
 const DeviceUsedKey = "device.used"
 
-// Sums bytes planned onto device class pools
+// HostUsedKey is the measurement key for total host memory (RSS) used by a running instance.
+const HostUsedKey = "host.used"
+
+// PlannedDevice returns the sum of bytes planned onto device and unified memory pools.
 func PlannedDevice(plan *v1.MemoryPlan) uint64 {
 	var total uint64
 	for _, pu := range plan.GetPools() {
@@ -1354,6 +1667,23 @@ func PlannedDevice(plan *v1.MemoryPlan) uint64 {
 		}
 	}
 	return total
+}
+
+// PlannedHost returns the sum of bytes planned onto host memory pools.
+func PlannedHost(plan *v1.MemoryPlan) uint64 {
+	var total uint64
+	for _, pu := range plan.GetPools() {
+		if pu.GetKind() == v1.PoolKind_POOL_KIND_HOST {
+			total += pu.GetUsedBytes()
+		}
+	}
+	return total
+}
+
+// IdleHost returns the host memory a plan expects at readiness before serving reserves fill.
+func IdleHost(plan *v1.MemoryPlan) uint64 {
+	planned := PlannedHost(plan)
+	return planned - min(planned, plan.GetReserveBytes())
 }
 
 // IdleDevice is the device memory a plan expects a launch to hold once loaded and before it serves, by the policy's

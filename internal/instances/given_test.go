@@ -89,20 +89,23 @@ func TestLaunchPassesOnlyWhatIsSet(t *testing.T) {
 	if plan := p.plan.GetParams(); plan[paramReckoned] != "3" || plan[paramSupplied] != "5" || plan[paramKept] != "7" {
 		t.Fatalf("the plan reckons every unset param: %v", plan)
 	}
-	_, passed, err := m.Preview(ctx, run)
+	_, passed, plan, err := m.Preview(ctx, run)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if plan == nil || plan.GetParams()[paramReckoned] != "3" {
+		t.Fatalf("preview should return the memory plan: %+v", plan)
 	}
 	if _, reckoned := passed[paramReckoned]; reckoned || passed[paramKept] != "" || passed[paramSupplied] != "5" {
 		t.Fatalf("an unset launch takes the supplied param alone: %v", passed)
 	}
 	run.Params = map[string]string{paramReckoned: "9", paramSupplied: "1", paramKept: "7"}
-	if _, passed, err = m.Preview(ctx, run); err != nil || passed[paramReckoned] != "9" || passed[paramSupplied] != "1" || passed[paramKept] != "7" {
-		t.Fatalf("set params are passed as set, one equal to its default too: %v %v", passed, err)
+	if _, passed, plan, err = m.Preview(ctx, run); err != nil || passed[paramReckoned] != "9" || passed[paramSupplied] != "1" || passed[paramKept] != "7" || plan.GetRequestedParams()[paramReckoned] != "9" {
+		t.Fatalf("set params are passed as set, one equal to its default too: %v %+v %v", passed, plan, err)
 	}
 	for _, unset := range []string{"", "auto", " AUTO "} {
 		run.Params = map[string]string{paramReckoned: unset}
-		if _, passed, err = m.Preview(ctx, run); err != nil {
+		if _, passed, _, err = m.Preview(ctx, run); err != nil {
 			t.Fatal(err)
 		} else if _, reckoned := passed[paramReckoned]; reckoned {
 			t.Fatalf("%q leaves the param unset: %v", unset, passed)

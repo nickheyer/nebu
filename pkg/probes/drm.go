@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
@@ -88,6 +89,9 @@ func (p drmSysfs) Run(ctx context.Context) host.Result {
 	}
 	res := found(devices, pools, nil, "")
 	res.Processes = drmProcesses(procRoot, byBus)
+	if p.root == "" {
+		res.GPUTopology = attachPCITopology(res.Devices)
+	}
 	return res
 }
 
@@ -222,6 +226,18 @@ func drmDevice(card, dev, vendor string, names pciNames) (*v1.Device, *v1.Memory
 	facts := map[string]string{"index": strings.TrimPrefix(card, "card"), "pci_bus_id": bus, "driver": driver, "vendor_id": vendor, "device_id": deviceID}
 	if node := sysfsValue(dev, "numa_node"); node != "" {
 		facts["numa_node"] = node
+	}
+	if gen := affinity.ParsePCIeSpeedGen(sysfsValue(dev, "current_link_speed")); gen > 0 {
+		facts["pcie_gen"] = strconv.FormatUint(uint64(gen), 10)
+	}
+	if width, ok := parsePCIeMetric(sysfsValue(dev, "current_link_width")); ok {
+		facts["pcie_width"] = width
+	}
+	if maxGen := affinity.ParsePCIeSpeedGen(sysfsValue(dev, "max_link_speed")); maxGen > 0 {
+		facts["pcie_max_gen"] = strconv.FormatUint(uint64(maxGen), 10)
+	}
+	if maxWidth, ok := parsePCIeMetric(sysfsValue(dev, "max_link_width")); ok {
+		facts["pcie_max_width"] = maxWidth
 	}
 	d := &v1.Device{Kind: v1.DeviceKind_DEVICE_KIND_GPU, Facts: facts}
 	var total, used uint64

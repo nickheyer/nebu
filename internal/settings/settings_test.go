@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -82,8 +83,9 @@ func TestToolServerSettings(t *testing.T) {
 	if len(again.Get().GetToolServers()) != 3 || again.Get().GetToolServers()[0].GetId() != web.GetId() || again.Get().GetHostLabel() != "box" {
 		t.Fatalf("loaded %v", again.Get())
 	}
-	if got, err := m.Update(ctx, &v1.Settings{ToolServers: []*v1.ToolServer{{Name: "b", Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH, Provider: "brave", BraveKey: " tok "}}}); err != nil || m.Get().GetToolServers()[0].GetBraveKey() != "tok" {
-		t.Fatalf("brave: %v %v", got, err)
+	got, err = m.Update(ctx, &v1.Settings{ToolServers: []*v1.ToolServer{{Name: "b", Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH, Provider: "brave", BraveKey: " tok "}}})
+	if err != nil || got.GetToolServers()[0].GetBraveKey() != "" || !got.GetToolServers()[0].GetBraveKeySet() || m.GetRaw().GetToolServers()[0].GetBraveKey() != "tok" {
+		t.Fatalf("brave: got=%v raw=%v err=%v", got, m.GetRaw(), err)
 	}
 }
 
@@ -119,8 +121,9 @@ func TestRuntimeDefaults(t *testing.T) {
 	}
 }
 
-// Reads, answers, and events carry every secret as stored, and what is read back and sent again stays
-func TestSecretsReadBack(t *testing.T) {
+// Reads, answers, and events omit tool server secrets and mask webhook URLs while setting status indicators,
+// and round-tripping sanitized settings preserves untouched stored secrets and allows rotating or removing them.
+func TestSecretsSanitizedAndPreserved(t *testing.T) {
 	m, _ := newManager(t)
 	bus := events.New()
 	m.Events = bus
@@ -129,12 +132,18 @@ func TestSecretsReadBack(t *testing.T) {
 	sub := bus.Subscribe(ctx, []v1.EventKind{v1.EventKind_EVENT_KIND_SETTINGS})
 	var applied *v1.Settings
 	m.OnUpdate = func(_ context.Context, s *v1.Settings) { applied = s }
-	in := &v1.Settings{ToolServers: []*v1.ToolServer{
-		{Name: "brave", Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH, Provider: "brave", BraveKey: "brave-secret"},
-		{Name: "fs", Kind: v1.ToolServerKind_TOOL_SERVER_KIND_STDIO, Command: "srv", Env: map[string]string{"API_KEY": "env-secret", "MODE": "fast"}},
-		{Name: "api", Kind: v1.ToolServerKind_TOOL_SERVER_KIND_HTTP, Url: "https://mcp.example", Headers: map[string]string{"Authorization": "Bearer header-secret"}},
-		{Name: "fetch", Kind: v1.ToolServerKind_TOOL_SERVER_KIND_FETCH},
-	}}
+	discordURL := "https://discord.com/api/webhooks/123456789/SuperSecretWebhookToken"
+	in := &v1.Settings{
+		ToolServers: []*v1.ToolServer{
+			{Name: "brave", Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH, Provider: "brave", BraveKey: "BSA1234567890abcdefghij"},
+			{Name: "fs", Kind: v1.ToolServerKind_TOOL_SERVER_KIND_STDIO, Command: "srv", Args: []string{"--token", "arg-secret"}, Env: map[string]string{"API_KEY": "env-secret", "MODE": "fast"}},
+			{Name: "api", Kind: v1.ToolServerKind_TOOL_SERVER_KIND_HTTP, Url: "https://mcp.example/sse?token=url-secret", Headers: map[string]string{"Authorization": "Bearer header-secret"}},
+			{Name: "fetch", Kind: v1.ToolServerKind_TOOL_SERVER_KIND_FETCH},
+		},
+		Notifications: &v1.Notifications{Webhooks: []*v1.Webhook{
+			{Name: "alerts", Url: discordURL, Enabled: true, Format: v1.WebhookFormat_WEBHOOK_FORMAT_DISCORD, Events: []v1.NotifyEvent{v1.NotifyEvent_NOTIFY_EVENT_TASK_FAILED}},
+		}},
+	}
 	got, err := m.Update(ctx, in)
 	if err != nil {
 		t.Fatal(err)
@@ -150,34 +159,66 @@ func TestSecretsReadBack(t *testing.T) {
 		if len(servers) != 4 {
 			t.Fatalf("%s %v", name, s)
 		}
-		if b := servers[0]; b.GetBraveKey() != "brave-secret" {
+		if b := servers[0]; b.GetBraveKey() != "" || !b.GetBraveKeySet() {
 			t.Fatalf("%s brave %v", name, b)
 		}
-		if f := servers[1]; f.GetEnv()["API_KEY"] != "env-secret" || f.GetEnv()["MODE"] != "fast" {
-			t.Fatalf("%s env %v", name, f)
+		if f := servers[1]; len(f.GetEnv()) != 0 || !slices.Equal(f.GetEnvKeysSet(), []string{"API_KEY", "MODE"}) || !slices.Equal(f.GetArgs(), []string{"--token", "[REDACTED]"}) {
+			t.Fatalf("%s env/args %v", name, f)
 		}
-		if a := servers[2]; a.GetHeaders()["Authorization"] != "Bearer header-secret" {
-			t.Fatalf("%s headers %v", name, a)
+		if a := servers[2]; len(a.GetHeaders()) != 0 || !slices.Equal(a.GetHeaderKeysSet(), []string{"Authorization"}) || !strings.Contains(a.GetUrl(), "token=[REDACTED]") {
+			t.Fatalf("%s headers/url %v", name, a)
+		}
+		hooks := s.GetNotifications().GetWebhooks()
+		if len(hooks) != 1 || !hooks[0].GetUrlSet() || strings.Contains(hooks[0].GetUrl(), "SuperSecretWebhookToken") || !strings.Contains(hooks[0].GetUrl(), "[REDACTED]") {
+			t.Fatalf("%s webhook %v", name, hooks)
 		}
 	}
-	if applied.GetToolServers()[0].GetBraveKey() != "brave-secret" {
-		t.Fatalf("the tool registry is handed the real key %v", applied)
+	if applied.GetToolServers()[0].GetBraveKey() != "BSA1234567890abcdefghij" {
+		t.Fatalf("the tool registry must be handed the real key %v", applied)
 	}
-	// The UI sends back what it read with one value changed and one header added
+
+	// Sending back sanitized settings with unrelated edits preserves every untouched secret.
 	back := m.Get()
-	back.ToolServers[1].Env["MODE"] = "slow"
-	back.ToolServers[2].Headers["X-Extra"] = "plain"
+	back.HostLabel = "renamed"
+	back.ToolServers[1].Env = map[string]string{"MODE": "slow"}
+	back.ToolServers[2].Headers = map[string]string{"X-Extra": "plain"}
+	back.Notifications.Webhooks[0].Enabled = false
 	if _, err := m.Update(ctx, back); err != nil {
 		t.Fatal(err)
 	}
-	full := m.Get().GetToolServers()
-	if full[0].GetBraveKey() != "brave-secret" || full[1].GetEnv()["API_KEY"] != "env-secret" || full[1].GetEnv()["MODE"] != "slow" ||
-		full[2].GetHeaders()["Authorization"] != "Bearer header-secret" || full[2].GetHeaders()["X-Extra"] != "plain" {
-		t.Fatalf("kept %v", full)
+	raw := m.GetRaw()
+	full := raw.GetToolServers()
+	if full[0].GetBraveKey() != "BSA1234567890abcdefghij" ||
+		full[1].GetEnv()["API_KEY"] != "env-secret" || full[1].GetEnv()["MODE"] != "slow" ||
+		!slices.Equal(full[1].GetArgs(), []string{"--token", "arg-secret"}) ||
+		full[2].GetHeaders()["Authorization"] != "Bearer header-secret" || full[2].GetHeaders()["X-Extra"] != "plain" ||
+		full[2].GetUrl() != "https://mcp.example/sse?token=url-secret" ||
+		raw.GetNotifications().GetWebhooks()[0].GetUrl() != discordURL {
+		t.Fatalf("secrets not preserved across round-trip: %v", raw)
 	}
+
+	// Clearing a key from env_keys_set drops it, and typing a new brave_key rotates it.
+	edit := m.Get()
+	edit.ToolServers[0].BraveKey = "BSA9999999999rotatedkey"
+	edit.ToolServers[1].EnvKeysSet = []string{"MODE"}
+	edit.Notifications.Webhooks[0].Url = ""
+	if _, err := m.Update(ctx, edit); err != nil {
+		t.Fatal(err)
+	}
+	raw = m.GetRaw()
+	if raw.GetToolServers()[0].GetBraveKey() != "BSA9999999999rotatedkey" {
+		t.Fatalf("brave key not rotated: %v", raw.GetToolServers()[0])
+	}
+	if _, stillHas := raw.GetToolServers()[1].GetEnv()["API_KEY"]; stillHas || raw.GetToolServers()[1].GetEnv()["MODE"] != "slow" {
+		t.Fatalf("env removal failed: %v", raw.GetToolServers()[1].GetEnv())
+	}
+	if raw.GetNotifications().GetWebhooks()[0].GetUrl() != discordURL {
+		t.Fatalf("empty url with url_set=true should keep stored url: %v", raw.GetNotifications().GetWebhooks()[0])
+	}
+
 	again := &Manager{DB: m.DB}
-	if err := again.Load(ctx); err != nil || again.Get().GetToolServers()[1].GetEnv()["API_KEY"] != "env-secret" {
-		t.Fatalf("persisted %v %v", again.Get(), err)
+	if err := again.Load(ctx); err != nil || again.GetRaw().GetToolServers()[0].GetBraveKey() != "BSA9999999999rotatedkey" || again.Get().GetToolServers()[0].GetBraveKey() != "" {
+		t.Fatalf("persisted raw=%v sanitized=%v err=%v", again.GetRaw(), again.Get(), err)
 	}
 }
 
@@ -220,13 +261,14 @@ func TestLegacyWebSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	servers := again.Get().GetToolServers()
-	if len(servers) != 1 || servers[0].GetName() != "web" || servers[0].GetKind() != v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH || servers[0].GetProvider() != "brave" || servers[0].GetBraveKey() != "tok" || !servers[0].GetEnabled() {
-		t.Fatalf("migrated %v", servers)
+	rawServers := again.GetRaw().GetToolServers()
+	if len(servers) != 1 || servers[0].GetName() != "web" || servers[0].GetKind() != v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH || servers[0].GetProvider() != "brave" || servers[0].GetBraveKey() != "" || !servers[0].GetBraveKeySet() || rawServers[0].GetBraveKey() != "tok" || !servers[0].GetEnabled() {
+		t.Fatalf("migrated sanitized=%v raw=%v", servers, rawServers)
 	}
 	if _, ok, err := m.DB.SettingRow(ctx, "web_search"); err != nil || ok {
 		t.Fatalf("the old row stays: %v %v", ok, err)
 	}
-	if err := tools.Check(servers); err != nil {
+	if err := tools.Check(rawServers); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -316,5 +358,66 @@ func TestWebhookTarget(t *testing.T) {
 		if err := CheckWebhookTarget(&v1.Webhook{Name: "a", Url: bad, Events: []v1.NotifyEvent{v1.NotifyEvent_NOTIFY_EVENT_TASK_FAILED}}); !errors.Is(err, ErrSetting) {
 			t.Errorf("%q: err = %v, want ErrSetting", bad, err)
 		}
+	}
+}
+
+func TestPreserveToolArgsAndRuntimeDefaultsOnPartialEdit(t *testing.T) {
+	m, _ := newManager(t)
+	ctx := context.Background()
+	const (
+		argAPIKey  = "arg-secret-key"
+		argToken   = "arg-inline-token"
+		urlSecret  = "proxy-secret-pass"
+		rtSecret   = "hf_RuntimeDefaultToken123456"
+		rtURLPass  = "rt-default-url-pass"
+	)
+	initial, err := m.Update(ctx, &v1.Settings{
+		ToolServers: []*v1.ToolServer{{
+			Name:    "mcp-args",
+			Kind:    v1.ToolServerKind_TOOL_SERVER_KIND_STDIO,
+			Command: "tool-bin",
+			Args:    []string{"--api-key", argAPIKey, "--token=" + argToken, "--url=https://user:" + urlSecret + "@mcp.local/sse", "--verbose"},
+			Enabled: false,
+		}},
+		RuntimeDefaults: map[string]*v1.RuntimeDefaults{
+			"llamacpp": {Params: map[string]string{
+				"env.HF_TOKEN":  rtSecret,
+				"env.PROXY_URL": "https://user:" + rtURLPass + "@proxy.local:8080",
+				"n_ctx":         "4096",
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := initial.GetToolServers()[0]
+	if slices.Contains(ts.GetArgs(), argAPIKey) || strings.Contains(strings.Join(ts.GetArgs(), " "), argToken) || strings.Contains(strings.Join(ts.GetArgs(), " "), urlSecret) {
+		t.Fatalf("sanitized ToolServer.Args leaked secrets: %v", ts.GetArgs())
+	}
+
+	// Edit an unrelated arg (replace --verbose with --timeout 30) while keeping redacted placeholders.
+	edited := m.Get()
+	edited.ToolServers[0].Args = []string{"--api-key", "[REDACTED]", "--token=[REDACTED]", "--url=https://user:[REDACTED]@mcp.local/sse", "--timeout", "30"}
+	edited.RuntimeDefaults["llamacpp"].Params["n_ctx"] = "8192"
+	if _, err := m.Update(ctx, edited); err != nil {
+		t.Fatal(err)
+	}
+	raw := m.GetRaw()
+	wantArgs := []string{"--api-key", argAPIKey, "--token=" + argToken, "--url=https://user:" + urlSecret + "@mcp.local/sse", "--timeout", "30"}
+	if !slices.Equal(raw.GetToolServers()[0].GetArgs(), wantArgs) {
+		t.Fatalf("raw ToolServer.Args after partial edit = %q, want %q", raw.GetToolServers()[0].GetArgs(), wantArgs)
+	}
+	rawRT := raw.GetRuntimeDefaults()["llamacpp"].GetParams()
+	if rawRT["env.HF_TOKEN"] != rtSecret || rawRT["env.PROXY_URL"] != "https://user:"+rtURLPass+"@proxy.local:8080" || rawRT["n_ctx"] != "8192" {
+		t.Fatalf("raw RuntimeDefaults after partial edit = %v", rawRT)
+	}
+
+	// Verify inline = secret arg immediately followed by a bare secret token restores both on partial edit.
+	const bareBrave = "BSA1234567890abcdefghij"
+	existingPair := []string{"--url=https://user:" + urlSecret + "@mcp.local", bareBrave, "--verbose"}
+	incomingPair := []string{"--url=https://user:[REDACTED]@mcp.local", "[REDACTED]", "--debug"}
+	wantPair := []string{"--url=https://user:" + urlSecret + "@mcp.local", bareBrave, "--debug"}
+	if got := preserveArgs(incomingPair, existingPair); !slices.Equal(got, wantPair) {
+		t.Fatalf("preserveArgs(%q, %q) = %q, want %q", incomingPair, existingPair, got, wantPair)
 	}
 }

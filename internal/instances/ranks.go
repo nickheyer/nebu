@@ -135,11 +135,17 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 	var appliedList []affinity.Applied
 	var adjustedArgs [][]string
 	var adjustedParams []map[string]string
-	if affinity.Enabled(reqAff) {
+	ensureAffinitySlices := func() {
+		if plans != nil {
+			return
+		}
 		plans = make([]*affinity.Plan, len(cmds))
 		appliedList = make([]affinity.Applied, len(cmds))
 		adjustedArgs = make([][]string, len(cmds))
 		adjustedParams = make([]map[string]string, len(cmds))
+	}
+	if affinity.Enabled(reqAff) {
+		ensureAffinitySlices()
 	}
 	var handles []launch.Handle
 	for i, cmd := range cmds {
@@ -147,40 +153,62 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 			h.Logf("rank %d command: %s", i, commandLine(refs[i].command))
 		}
 		spec := launch.Spec{Command: cmd.Command, Args: cmd.Args, Env: cmd.Env, Dir: dir, LogPath: m.rankLogPath(rec.GetId(), i)}
-		if affinity.Enabled(reqAff) {
-			devs := launchAffinityDevices(p, cmd.Devices)
-			plan, err := affinity.Resolve(reqAff, p.profile.GetNuma(), devs)
-			if err != nil {
-				stopStarted(handles, in.grace())
-				if len(cmds) > 1 {
-					return nil, fmt.Errorf("rank %d: %w", i, err)
-				}
-				return nil, err
+		devs := launchAffinityDevices(p, cmd.Devices)
+		effAff := reqAff
+		auto := false
+		if !affinity.Enabled(effAff) && rec.GetRuntimeId() == "llamacpp" && !p.role.Helper {
+			if autoAff := autoNumaForPrepared(p, devs); affinity.Enabled(autoAff) {
+				effAff = autoAff
+				auto = true
 			}
-			plans[i] = plan
-			spec.Affinity = plan
-			rankIdx := i
-			spec.OnAffinity = func(a affinity.Applied) { appliedList[rankIdx] = a }
-			if plan != nil {
-				prefix := "affinity"
-				if len(cmds) > 1 {
-					prefix = fmt.Sprintf("rank %d affinity", i)
-				}
-				helper := p != nil && p.role.Helper
-				updatedArgs, updatedParams, threadsSet := coordinateAffinityLaunch(rec.GetRuntimeId(), helper, plan, spec.Args, cmd.Params)
-				if threadsSet > 0 {
-					spec.Args = updatedArgs
-					adjustedArgs[i] = updatedArgs
-					adjustedParams[i] = updatedParams
-					h.Logf("%s set unset threads to %d matching pinned CPUs", prefix, threadsSet)
-				}
-				if len(plan.TargetCacheDomains) > 0 {
-					h.Logf("%s plan: nodes %s, CCDs %s, CPUs %s, mem %s", prefix, affinity.FormatList(plan.TargetNodes), affinity.FormatList(plan.TargetCacheDomains), affinity.FormatList(plan.TargetCPUs), affinity.FormatMemoryPolicy(plan.MemoryPolicy))
+		}
+		if affinity.Enabled(effAff) {
+			topo := p.profile.GetNuma()
+			if auto && topo == nil && p.planned != nil {
+				topo = p.planned.GetNuma()
+			}
+			plan, err := affinity.Resolve(effAff, topo, devs)
+			if err != nil {
+				if auto {
+					h.Logf("auto-numa skipped: %v", err)
 				} else {
-					h.Logf("%s plan: nodes %s, CPUs %s, mem %s", prefix, affinity.FormatList(plan.TargetNodes), affinity.FormatList(plan.TargetCPUs), affinity.FormatMemoryPolicy(plan.MemoryPolicy))
+					stopStarted(handles, in.grace())
+					if len(cmds) > 1 {
+						return nil, fmt.Errorf("rank %d: %w", i, err)
+					}
+					return nil, err
 				}
-				for _, w := range plan.Warnings {
-					h.Logf("%s warning: %s", prefix, w)
+			} else {
+				if auto {
+					plan.Strict = false
+					h.Logf("auto-numa: %s", affinity.Summary(effAff))
+				}
+				ensureAffinitySlices()
+				plans[i] = plan
+				spec.Affinity = plan
+				rankIdx := i
+				spec.OnAffinity = func(a affinity.Applied) { appliedList[rankIdx] = a }
+				if plan != nil {
+					prefix := "affinity"
+					if len(cmds) > 1 {
+						prefix = fmt.Sprintf("rank %d affinity", i)
+					}
+					helper := p != nil && p.role.Helper
+					updatedArgs, updatedParams, threadsSet := coordinateAffinityLaunch(rec.GetRuntimeId(), helper, plan, spec.Args, cmd.Params)
+					if threadsSet > 0 {
+						spec.Args = updatedArgs
+						adjustedArgs[i] = updatedArgs
+						adjustedParams[i] = updatedParams
+						h.Logf("%s set unset threads to %d matching pinned CPUs", prefix, threadsSet)
+					}
+					if len(plan.TargetCacheDomains) > 0 {
+						h.Logf("%s plan: nodes %s, CCDs %s, CPUs %s, mem %s", prefix, affinity.FormatList(plan.TargetNodes), affinity.FormatList(plan.TargetCacheDomains), affinity.FormatList(plan.TargetCPUs), affinity.FormatMemoryPolicy(plan.MemoryPolicy))
+					} else {
+						h.Logf("%s plan: nodes %s, CPUs %s, mem %s", prefix, affinity.FormatList(plan.TargetNodes), affinity.FormatList(plan.TargetCPUs), affinity.FormatMemoryPolicy(plan.MemoryPolicy))
+					}
+					for _, w := range plan.Warnings {
+						h.Logf("%s warning: %s", prefix, w)
+					}
 				}
 			}
 		}
@@ -221,6 +249,30 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 		r.Conditions = SetCondition(r.Conditions, CondLaunched, true, ReasonRunning, pidsText(r), gen)
 	})
 	return handle, nil
+}
+
+// Computes non-strict automatic NUMA affinity for pinned MoE expert llama.cpp launches.
+func autoNumaForPrepared(p *prepared, devs []*v1.Device) *v1.Affinity {
+	if p == nil {
+		return nil
+	}
+	profile := p.planned
+	if profile == nil {
+		profile = p.profile
+	}
+	in := runtimes.Launch{
+		Params:    p.params,
+		Plan:      p.plan,
+		Profile:   profile,
+		Devices:   devs,
+		Placement: p.res.placement(),
+	}
+	autoAff := runtimes.AutoNumaForLaunch(in)
+	if autoAff == nil {
+		return nil
+	}
+	autoAff.Strict = false
+	return autoAff
 }
 
 // Stops ranks already started when a later rank could not start

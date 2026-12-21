@@ -100,6 +100,15 @@ func (LlamaCpp) Methods() []Method {
 				{ID: "windows-arm64-cpu", Applies: windows("arm64", nil), Assets: []Asset{zip("-bin-win-cpu-arm64", ".zip")}, Binary: "llama-server.exe"},
 			},
 		},
+		{
+			ID: "chonk-release", Description: "Download chonk.cpp patched llama-server", Kind: v1.InstallKind_INSTALL_KIND_PREBUILT, Releases: "V3sr/chonk.cpp",
+			Rules: []PrebuiltRule{
+				{ID: "linux-cuda", Applies: linux("amd64", nvidia), Assets: []Asset{{Prefix: "chonk-", Suffix: "-linux-x64-cuda.tar.gz"}}, Binary: "llama-server"},
+				{ID: "linux-vulkan", Applies: linux("amd64", host.HasGPU), Assets: []Asset{{Prefix: "chonk-", Suffix: "-linux-x64-vulkan.tar.gz"}}, Binary: "llama-server"},
+				{ID: "windows-cuda", Applies: windows("amd64", nvidia), Assets: []Asset{{Prefix: "chonk-", Suffix: "-windows-x64-cuda.zip"}}, Binary: "llama-server.exe"},
+				{ID: "windows-vulkan", Applies: windows("amd64", host.HasGPU), Assets: []Asset{{Prefix: "chonk-", Suffix: "-windows-x64-vulkan.zip"}}, Binary: "llama-server.exe"},
+			},
+		},
 		{ID: "source", Description: "Build llama-server for this host", Kind: v1.InstallKind_INSTALL_KIND_BUILT, RecipeID: "llamacpp"},
 	}
 }
@@ -225,6 +234,13 @@ func (LlamaCpp) Params() []*v1.Param {
 	switchParam := func(name, label, group, description string) *v1.Param {
 		return &v1.Param{Name: name, Label: label, Type: v1.ParamType_PARAM_TYPE_STRING, Choices: switchChoices, Group: group, Advanced: true, Description: description}
 	}
+	envStrParam := func(name, label, group, env, description string, choices []string) *v1.Param {
+		return &v1.Param{Name: name, Label: label, Type: v1.ParamType_PARAM_TYPE_STRING, Choices: choices, Group: group, Env: env, Advanced: true, Description: description}
+	}
+	envIntParam := func(name, label, group, env, description string, min, max, step float64) *v1.Param {
+		return &v1.Param{Name: name, Label: label, Type: v1.ParamType_PARAM_TYPE_INT, Min: min, Max: max, Step: step, Group: group, Env: env, Advanced: true, Description: description}
+	}
+	toggleChoices := []string{"", "0", "1"}
 	// Offers a param only while the speculative method is the one named
 	method := func(name string, p *v1.Param) *v1.Param {
 		p.When = []*v1.ParamWhen{{Param: "spec_type", Values: []string{name}}}
@@ -246,156 +262,182 @@ func (LlamaCpp) Params() []*v1.Param {
 	}
 	return []*v1.Param{
 		{Name: "n_ctx", Label: "Context length", Type: v1.ParamType_PARAM_TYPE_INT, Default: Auto, Solved: true, Unit: "tokens", Min: 256, Max: contextSpan, Step: 256, Group: groupContext, Flag: "--ctx-size",
-			Description: "Total cache capacity. Each parallel sequence gets n_ctx / n_parallel tokens unless kv_unified is enabled.",
+			Description: "Total KV cache capacity in tokens",
 			Rule:        llamaContextRule},
-		named("-1", "auto", intParam("n_parallel", "Parallel sequences", groupContext, "--parallel", "-1", "sequences", "Number of server slots. Extra requests wait for a free slot. Set -1 to let llama.cpp choose the count and use a unified cache pool.", 1, 256, 1, false)),
-		placeholder("auto", switchParam("kv_unified", "Unified cache pool", groupContext, "Share the cache pool across sequences. Each sequence can use up to n_ctx tokens. Enabled when n_parallel is -1, disabled otherwise.")),
-		placeholder("no limit", intParam("kv_unified_per_slot", "Context per slot", groupContext, "--kv-unified-per-slot", "", "tokens", "Token limit per parallel slot. When n_ctx is unset, the shared pool size is this limit multiplied by n_parallel.", 0, contextSpan, 256, true)),
-		{Name: "slot_prompt_similarity", Label: "Slot reuse similarity", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0, Max: 1, Step: 0.05, Group: groupContext, Flag: "--slot-prompt-similarity",
-			Placeholder: "0.10", Description: "Minimum shared prefix fraction needed to prefer an idle cached slot over an empty slot. Set 0 to always use an empty slot or the least recently used slot."},
-		named("-1", "no limit", placeholder("-1", intParam("n_predict", "Generation limit", groupContext, "--n-predict", "", "tokens", "Maximum generated tokens per request. Requests can specify a lower limit. Set -1 for no limit.", 1, 0, 1, true))),
-		placeholder("off", switchParam("context_shift", "Context shift", groupContext, "drop the oldest tokens when a generation fills the context instead of stopping")),
-		boolParam("swa_full", "Full sliding window cache", groupContext, "--swa-full", "Keep the full cache for sliding window attention layers. Uses more memory and allows cache reuse beyond the window."),
-		placeholder("on", strParam("fit", "Fit to memory", groupPlacement, "--fit", "", "Let llama.cpp fit the model to free memory by adjusting unset context length and layer placement. Explicit placement settings stay as set.", []string{"", "on", "off"}, false)),
+		named("-1", "auto", intParam("n_parallel", "Parallel sequences", groupContext, "--parallel", "-1", "sequences", "Concurrent server slots; -1 lets llama.cpp choose", 1, 256, 1, false)),
+		placeholder("auto", switchParam("kv_unified", "Unified cache pool", groupContext, "Share one KV cache pool across sequences")),
+		placeholder("no limit", intParam("kv_unified_per_slot", "Context per slot", groupContext, "--kv-unified-per-slot", "", "tokens", "Maximum context tokens per parallel slot", 0, contextSpan, 256, true)),
+		{Name: "slot_prompt_similarity", Label: "Slot reuse similarity", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0, Max: 1, Step: 0.05, Group: groupContext, Flag: "--slot-prompt-similarity", Advanced: true,
+			Placeholder: "0.10", Description: "Minimum shared prefix fraction to reuse idle slot"},
+		named("-1", "no limit", placeholder("-1", intParam("n_predict", "Generation limit", groupContext, "--n-predict", "", "tokens", "Maximum generated tokens per request; -1 unlimited", 1, 0, 1, true))),
+		placeholder("off", switchParam("context_shift", "Context shift", groupContext, "Drop oldest tokens when generation fills context")),
+		boolParam("swa_full", "Full sliding window cache", groupContext, "--swa-full", "Keep full cache for sliding window layers"),
+		placeholder("on", strParam("fit", "Fit to memory", groupPlacement, "--fit", "", "Fit unset context and layers to free VRAM", []string{"", "on", "off"}, true)),
 		{Name: "n_gpu_layers", Label: "GPU layers", Type: v1.ParamType_PARAM_TYPE_INT, Default: Auto, Solved: true, Unit: "layers", Min: 0, Step: 1, Group: groupPlacement, Flag: "--n-gpu-layers",
-			Rule: llamaLayersRule},
+			Description: "Transformer layers offloaded to GPU memory",
+			Rule:        llamaLayersRule},
 		{Name: "n_cpu_moe", Label: "Expert layers on CPU", Type: v1.ParamType_PARAM_TYPE_INT, Default: Auto, Solved: true, Unit: "layers", Min: 0, Step: 1, Group: groupPlacement, Flag: "--n-cpu-moe",
-			Rule: llamaExpertsRule},
-		boolParam("cpu_moe", "Every expert on CPU", groupPlacement, "--cpu-moe", "keep every mixture of experts weight in system memory"),
-		intParam("n_cpu_ffn", "Dense FFN layers on CPU", groupPlacement, "--n-cpu-ffn", "", "layers", "keep the dense feed forward weights of the first N layers in system memory", 0, 0, 1, true),
-		named("0", "none", placeholder("0", intParam("moe_cache_mib", "Expert cache on device", groupPlacement, "--moe-cache-mib", "", "MiB", "Device cache for CPU expert weights, distributed like the model layers. Set 0 to disable.", 0, 0, 256, true))),
-		strParam("override_tensor", "Tensor buffer overrides", groupPlacement, "--override-tensor", "", "pattern=buffer type pairs, comma separated, such as blk\\.[0-9]+\\.ffn_.*_exps=CPU", nil, true),
+			Description: "First N MoE expert layers kept on CPU",
+			Rule:        llamaExpertsRule},
+		boolParam("cpu_moe", "Every expert on CPU", groupPlacement, "--cpu-moe", "Keep all MoE expert weights in system memory"),
+		intParam("n_cpu_ffn", "Dense FFN layers on CPU", groupPlacement, "--n-cpu-ffn", "", "layers", "Keep first N dense FFN layers on CPU", 0, 0, 1, true),
+		named("0", "none", placeholder("0", intParam("moe_cache_mib", "Expert cache on device", groupPlacement, "--moe-cache-mib", "", "MiB", "Device cache in MiB for CPU expert weights", 0, 0, 256, true))),
+		boolParam("moe_cache_fit", "Auto-fit MoE cache", groupPlacement, "--moe-cache-fit", "Auto-fit GPU MoE cache to free VRAM"),
+		floatParam("moe_cache_cpu_share", "MoE cache CPU share", groupPlacement, "--moe-cache-cpu-share", "Fraction of MoE cache misses run on CPU", 0, 1, 0.05),
+		envStrParam("chonk_moe_prefetch", "MoE expert prefetch", groupPlacement, "LLAMA_CHONK_MOE_PREFETCH", "Prefetch routed MoE experts during graph execution", toggleChoices),
+		envIntParam("moe_cache_fill_ctas", "MoE cache fill CTAs", groupPlacement, "LLAMA_MOE_CACHE_FILL_CTAS", "CUDA CTAs used to fill MoE cache", 2, 64, 1),
+		envStrParam("moe_cache_borrow", "MoE cache borrow", groupPlacement, "LLAMA_MOE_CACHE_BORROW", "Allow MoE cache to borrow unused slots", toggleChoices),
+		envIntParam("moe_cache_max_in_graph", "MoE cache graph batch cap", groupPlacement, "LLAMA_MOE_CACHE_MAX_IN_GRAPH", "Max tokens using in-graph MoE cache lookup", 1, 32, 1),
+		envStrParam("moe_prefill_stream", "MoE prefill streaming", groupPlacement, "LLAMA_MOE_PREFILL_STREAM", "Stream host MoE experts during prompt prefill", toggleChoices),
+		envStrParam("moe_prefill_stream_selective", "Selective prefill streaming", groupPlacement, "LLAMA_MOE_PREFILL_STREAM_SELECTIVE", "Stage only routed experts during prefill streaming", toggleChoices),
+		envIntParam("moe_prefill_stream_min_tokens", "Prefill stream min tokens", groupPlacement, "LLAMA_MOE_PREFILL_STREAM_MIN_TOKENS", "Minimum prompt tokens before streaming prefill experts", 1, 0, 32),
+		envStrParam("moe_prefill_stream_lookahead", "Prefill stream lookahead", groupPlacement, "LLAMA_MOE_PREFILL_STREAM_LOOKAHEAD", "Prefetch upcoming MoE layers during prefill streaming", toggleChoices),
+		envIntParam("moe_prefill_lookahead_k", "Prefill lookahead depth", groupPlacement, "LLAMA_MOE_PREFILL_LOOKAHEAD_K", "Layers prefetched ahead during prefill streaming", 0, 64, 1),
+		envStrParam("moe_cache_split_join", "MoE cache split join", groupPlacement, "LLAMA_MOE_CACHE_SPLIT_JOIN", "Overlap CPU misses with GPU cache hits", toggleChoices),
+		envStrParam("nemochonk_gdp3", "NemoChonk GDP3 mode", groupPlacement, "LLAMA_NEMOCHONK_GDP3", "Select GDP3 kernel mode or compact state", []string{"", "0", "1", "compact"}),
+		envStrParam("moe_pin_experts", "Pin MoE experts", groupPlacement, "LLAMA_MOE_PIN_EXPERTS", "Pin only MoE expert tensors in RAM", toggleChoices),
+		envStrParam("moe_cache_willneed", "MoE cache readahead", groupPlacement, "LLAMA_MOE_CACHE_WILLNEED", "Issue readahead hints for mmap MoE experts", toggleChoices),
+		strParam("override_tensor", "Tensor buffer overrides", groupPlacement, "--override-tensor", "", "Comma-separated tensor pattern=buffer overrides", nil, true),
 		{Name: "device", Label: "Devices", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupPlacement, Advanced: true, Flag: "--device",
-			Description: "CUDA0,CUDA1, or none"},
-		placeholder("layer", strParam("split_mode", "Split mode", groupPlacement, "--split-mode", "", "how layers spread over several devices", []string{"", "none", "layer", "row", "tensor"}, true)),
-		placeholder("0", intParam("main_gpu", "Main device", groupPlacement, "--main-gpu", "", "", "device index that holds the model with split mode none and the cache with split mode row", 0, 0, 1, true)),
-		strParam("tensor_split", "Tensor split", groupPlacement, "--tensor-split", "", "share of the layers each device takes, comma separated proportions such as 3,1", nil, true),
+			Description: "Target backend devices (e.g. CUDA0,CUDA1, or none)"},
+		placeholder("layer", strParam("split_mode", "Split mode", groupPlacement, "--split-mode", "", "How layers split across multiple devices", []string{"", "none", "layer", "row", "tensor"}, true)),
+		placeholder("0", intParam("main_gpu", "Main device", groupPlacement, "--main-gpu", "", "", "Primary GPU index for model or cache", 0, 0, 1, true)),
+		strParam("tensor_split", "Tensor split", groupPlacement, "--tensor-split", "", "Comma-separated layer proportions across devices", nil, true),
 		{Name: "threads", Label: "CPU threads", Type: v1.ParamType_PARAM_TYPE_INT, Default: "-1", Unit: "threads", Min: 1, Step: 1, Group: groupPlacement, Advanced: true, Flag: "--threads",
-			Names: []*v1.ParamName{{Value: "-1", Label: "every core"}}, Description: "-1 for the core count"},
-		placeholder("same as threads", intParam("threads_batch", "Batch threads", groupPlacement, "--threads-batch", "", "threads", "threads for prompt processing", 1, 0, 1, true)),
-		strParam("numa", "NUMA strategy", groupPlacement, "--numa", "", "", []string{"", "distribute", "isolate", "numactl"}, true),
-		placeholder("auto", strParam("load_mode", "Weight loading", groupPlacement, "", "", "Weight loading method. dio bypasses the page cache, mlock pins weights in memory, and none loads them into private memory.", llamaLoadModes, true)),
-		placeholder("auto", strParam("lazy_mode", "Lazy tensor reads", groupPlacement, "--lazy-mode", "", "read per layer embedding rows from disk on demand, auto for tensors over 4 GiB", []string{"", "on", "auto", "off"}, true)),
-		placeholder("on", switchParam("kv_offload", "Cache on device", groupPlacement, "keep the cache on the device")),
-		placeholder("on", switchParam("op_offload", "Offload host operations", groupPlacement, "run operations on host tensors on the device")),
-		placeholder("on", switchParam("repack", "Weight repacking", groupPlacement, "repack weights for the CPU backend's kernels")),
-		boolParam("no_host", "Bypass host buffers", groupPlacement, "--no-host", "skip the host buffer so extra buffer types are used"),
-		placeholder("4096", intParam("fit_ctx", "Fit context floor", groupPlacement, "--fit-ctx", "", "tokens", "Minimum context length allowed when fitting the model", 256, contextSpan, 256, true)),
-		placeholder("1024", strParam("fit_target", "Fit margin", groupPlacement, "--fit-target", "", "Memory to leave free on each device, in MiB. Use one value for all devices or one per device.", nil, true)),
+			Names: []*v1.ParamName{{Value: "-1", Label: "every core"}}, Description: "CPU threads for generation; -1 uses all cores"},
+		placeholder("same as threads", intParam("threads_batch", "Batch threads", groupPlacement, "--threads-batch", "", "threads", "CPU threads used for prompt processing", 1, 0, 1, true)),
+		strParam("numa", "NUMA strategy", groupPlacement, "--numa", "", "NUMA memory and thread placement strategy", []string{"", "distribute", "isolate", "numactl"}, true),
+		placeholder("auto", strParam("load_mode", "Weight loading", groupPlacement, "--load-mode", "", "Weight loading strategy (mmap, mlock, dio, none)", llamaLoadModes, true)),
+		placeholder("auto", strParam("lazy_mode", "Lazy tensor reads", groupPlacement, "--lazy-mode", "", "Read embedding rows from disk on demand", []string{"", "on", "auto", "off"}, true)),
+		placeholder("on", switchParam("kv_offload", "Cache on device", groupPlacement, "Keep KV cache buffers on device")),
+		placeholder("on", switchParam("op_offload", "Offload host operations", groupPlacement, "Run host tensor operations on device")),
+		placeholder("on", switchParam("repack", "Weight repacking", groupPlacement, "Repack weights for CPU backend kernels")),
+		boolParam("no_host", "Bypass host buffers", groupPlacement, "--no-host", "Bypass host buffer to use extra buffer types"),
+		placeholder("4096", intParam("fit_ctx", "Fit context floor", groupPlacement, "--fit-ctx", "", "tokens", "Minimum context length floor when fitting memory", 256, contextSpan, 256, true)),
+		placeholder("1024", strParam("fit_target", "Fit margin", groupPlacement, "--fit-target", "", "Free VRAM margin in MiB per device", nil, true)),
 		{Name: "cache_type_k", Label: "Key cache type", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: llamaCacheChoices, Group: groupCache, Flag: "--cache-type-k",
-			Placeholder: "f16"},
+			Placeholder: "f16", Description: "Data type for KV key cache"},
 		{Name: "cache_type_v", Label: "Value cache type", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: llamaCacheChoices, Group: groupCache, Flag: "--cache-type-v",
-			Placeholder: "f16", Description: "a quantized type needs flash attention"},
-		{Name: "flash_attn", Label: "Flash attention", Type: v1.ParamType_PARAM_TYPE_STRING, Default: "auto", Choices: []string{"auto", "on", "off"}, Group: groupCache, Flag: "--flash-attn"},
-		{Name: "cache_ram", Label: "Prompt cache in RAM", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "MiB", Min: 0, Step: 1024, Group: groupCache, Flag: "--cache-ram",
-			Names: []*v1.ParamName{{Value: "0", Label: "off"}, {Value: "-1", Label: "no limit"}}, Placeholder: "8192", Description: "Host memory for cached conversation states after slot eviction. Set -1 to cache n_ctx tokens regardless of memory use, or 0 to disable."},
-		placeholder("on", switchParam("cache_idle_slots", "Save idle slots", groupCache, "Copy idle slot states to the RAM cache when a request starts. With a unified pool on a nebu-patched build, states move only when space is needed.")),
+			Placeholder: "f16", Description: "Value cache type; quantized needs flash attention"},
+		{Name: "flash_attn", Label: "Flash attention", Type: v1.ParamType_PARAM_TYPE_STRING, Default: "auto", Choices: []string{"auto", "on", "off"}, Group: groupCache, Flag: "--flash-attn",
+			Description: "Use flash attention kernels"},
+		{Name: "cache_ram", Label: "Prompt cache in RAM", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "MiB", Min: 0, Step: 1024, Group: groupCache, Advanced: true, Flag: "--cache-ram",
+			Names: []*v1.ParamName{{Value: "0", Label: "off"}, {Value: "-1", Label: "no limit"}}, Placeholder: "8192", Description: "Host RAM limit for prompt cache; 0 off"},
+		placeholder("on", switchParam("cache_idle_slots", "Save idle slots", groupCache, "Save idle slot KV states to RAM cache")),
 		{Name: "cache_prompt", Label: "Prompt caching", Type: v1.ParamType_PARAM_TYPE_STRING, Default: "on", Choices: switchChoices, Group: groupCache, Advanced: true,
-			Description: "Reuse cached prompt prefixes across requests. Required for routing based on prefix reuse."},
+			Description: "Reuse cached prompt prefixes across requests"},
 		{Name: "ctx_checkpoints", Label: "Context checkpoints", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "per slot", Min: 0, Max: 256, Step: 1, Group: groupCache, Advanced: true, Flag: "--ctx-checkpoints",
-			Names: []*v1.ParamName{{Value: "0", Label: "off"}}, Placeholder: "32", Description: "State snapshots to keep per slot. Edited prompts resume prefill from the nearest snapshot. Set 0 to disable."},
+			Names: []*v1.ParamName{{Value: "0", Label: "off"}}, Placeholder: "32", Description: "KV state checkpoints per slot; 0 off"},
 		{Name: "checkpoint_min_step", Label: "Checkpoint spacing", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "tokens", Min: 0, Step: 256, Group: groupCache, Advanced: true, Flag: "--checkpoint-min-step",
-			Placeholder: "8192", Description: "Minimum tokens between checkpoints. Smaller intervals use more memory but reduce repeated prefill work."},
+			Placeholder: "8192", Description: "Minimum tokens between slot state checkpoints"},
 		{Name: "cache_reuse", Label: "Cache reuse chunk", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "tokens", Min: 0, Step: 32, Group: groupCache, Advanced: true, Flag: "--cache-reuse",
-			Names: []*v1.ParamName{{Value: "0", Label: "off"}}, Placeholder: "0", Description: "Minimum chunk size for KV cache reuse through shifting. Set 0 to disable. Has no effect on hybrid or recurrent models."},
+			Names: []*v1.ParamName{{Value: "0", Label: "off"}}, Placeholder: "0", Description: "Minimum chunk size for KV shifting; 0 off"},
 		{Name: "n_batch", Label: "Batch size", Type: v1.ParamType_PARAM_TYPE_INT, Default: "2048", Unit: "tokens", Min: 32, Step: 32, Group: groupBatching, Advanced: true, Flag: "--batch-size",
-			Description: "Maximum prompt tokens per decode call. Must be at least n_ubatch."},
+			Description: "Logical prompt batch size; at least n_ubatch"},
 		{Name: "n_ubatch", Label: "Micro-batch size", Type: v1.ParamType_PARAM_TYPE_INT, Default: "512", Unit: "tokens", Min: 32, Step: 32, Group: groupBatching, Advanced: true, Flag: "--ubatch-size",
-			Description: "Tokens per forward pass. Other slots wait while a prefill chunk runs. Compute buffer size scales with n_ubatch times n_ctx and is much larger without flash attention. Lower this value to reduce memory use, or raise it for faster prefill."},
-		placeholder("on", switchParam("cont_batching", "Continuous batching", groupBatching, "decode every slot's sequence in one batch")),
-		{Name: "alias", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--alias", Placeholder: "Launch name", Description: "Model names accepted by the API, separated by commas"},
+			Description: "Physical micro-batch tokens per forward pass"},
+		placeholder("on", switchParam("cont_batching", "Continuous batching", groupBatching, "Decode active slots together in one batch")),
+		{Name: "alias", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Advanced: true, Flag: "--alias", Placeholder: "Launch name", Description: "Comma-separated model names accepted by API"},
 		{Name: "mmproj", Label: "Projector", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupIdentity, Advanced: true, Flag: "--mmproj", Picks: "projector",
-			Description: "image and audio input, and audio output"},
-		placeholder("on", switchParam("mmproj_auto", "Projector lookup", groupIdentity, "load a projector found beside the model")),
-		placeholder("on", switchParam("mmproj_offload", "Projector on device", groupIdentity, "run the projector on the device")),
-		placeholder("the model's own GPU", strParam("mmproj_device", "Projector GPU", groupIdentity, "--mmproj-device", "", "Device for the image and audio projector. Use a llama.cpp device name such as CUDA0, or none for the CPU.", nil, true)),
-		placeholder("on", switchParam("jinja", "Jinja templates", groupChat, "Use the Jinja template engine, required for tool calls")),
-		placeholder("Model default", strParam("chat_template", "Chat template", groupChat, "--chat-template", "", "a built in template name or jinja text", nil, true)),
-		{Name: "chat_template_file", Label: "Chat template file", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupChat, Advanced: true, Flag: "--chat-template-file"},
-		strParam("chat_template_kwargs", "Template arguments", groupChat, "--chat-template-kwargs", "", "a JSON object of values the template reads", nil, true),
-		placeholder("auto", strParam("reasoning", "Reasoning", groupChat, "--reasoning", "", "Enable reasoning before the response. auto uses the template setting.", []string{"", "auto", "on", "off"}, true)),
-		placeholder("auto", strParam("reasoning_format", "Reasoning format", groupChat, "--reasoning-format", "", "How reasoning is included in the response", []string{"", "auto", "none", "deepseek", "deepseek-legacy"}, true)),
-		placeholder("the template's default", strParam("reasoning_effort", "Reasoning effort", groupChat, "--reasoning-effort", "", "Reasoning level passed to the template, such as low, medium or high", nil, true)),
-		named("-1", "no limit", placeholder("-1", intParam("reasoning_budget", "Reasoning budget", groupChat, "--reasoning-budget", "", "tokens", "tokens the model may think for, 0 ends thinking at once, -1 for no limit", 0, 0, 1, true))),
-		strParam("reasoning_budget_message", "Budget message", groupChat, "--reasoning-budget-message", "", "text injected before the end of thinking when the budget runs out", nil, true),
-		placeholder("on", switchParam("reasoning_preserve", "Preserve reasoning", groupChat, "keep every turn's reasoning in the history on templates that support it")),
-		placeholder("off", switchParam("skip_chat_parsing", "Skip chat parsing", groupChat, "leave reasoning and tool calls unparsed in the content")),
-		placeholder("on", switchParam("prefill_assistant", "Prefill assistant", groupChat, "continue a trailing assistant message instead of answering it")),
+			Description: "Multimodal vision or audio projector file"},
+		placeholder("on", switchParam("mmproj_auto", "Projector lookup", groupIdentity, "Load projector file found beside model")),
+		placeholder("on", switchParam("mmproj_offload", "Projector on device", groupIdentity, "Run multimodal projector on GPU device")),
+		placeholder("the model's own GPU", strParam("mmproj_device", "Projector GPU", groupIdentity, "--mmproj-device", "", "Device for multimodal projector, or none for CPU", nil, true)),
+		placeholder("on", switchParam("jinja", "Jinja templates", groupChat, "Enable Jinja chat templates for tool calls")),
+		placeholder("Model default", strParam("chat_template", "Chat template", groupChat, "--chat-template", "", "Built-in chat template name or Jinja text", nil, true)),
+		{Name: "chat_template_file", Label: "Chat template file", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupChat, Advanced: true, Flag: "--chat-template-file",
+			Description: "Path to custom Jinja chat template file"},
+		strParam("chat_template_kwargs", "Template arguments", groupChat, "--chat-template-kwargs", "", "JSON object passed to chat template", nil, true),
+		placeholder("auto", strParam("reasoning", "Reasoning", groupChat, "--reasoning", "", "Enable reasoning output; auto follows template", []string{"", "auto", "on", "off"}, true)),
+		placeholder("auto", strParam("reasoning_format", "Reasoning format", groupChat, "--reasoning-format", "", "How reasoning content is formatted in responses", []string{"", "auto", "none", "deepseek", "deepseek-legacy"}, true)),
+		placeholder("the template's default", strParam("reasoning_effort", "Reasoning effort", groupChat, "--reasoning-effort", "", "Reasoning effort level passed to template", nil, true)),
+		named("-1", "no limit", placeholder("-1", intParam("reasoning_budget", "Reasoning budget", groupChat, "--reasoning-budget", "", "tokens", "Max thinking tokens; 0 disables, -1 unlimited", 0, 0, 1, true))),
+		strParam("reasoning_budget_message", "Budget message", groupChat, "--reasoning-budget-message", "", "Text injected when reasoning budget runs out", nil, true),
+		placeholder("on", switchParam("reasoning_preserve", "Preserve reasoning", groupChat, "Keep prior reasoning turns in chat history")),
+		placeholder("off", switchParam("skip_chat_parsing", "Skip chat parsing", groupChat, "Leave reasoning and tool calls unparsed")),
+		placeholder("on", switchParam("prefill_assistant", "Prefill assistant", groupChat, "Continue a trailing assistant message directly")),
 		{Name: ParamStripBillingHeader, Label: "Strip Claude Code billing header", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "true", Group: groupChat, Advanced: true,
-			Description: "Remove the x-anthropic-billing-header line from Claude Code system prompts. Its value changes with every request and prevents prompt prefix reuse."},
-		boolParam("embedding", "Embeddings only", groupEmbeddings, "--embedding", "serve embeddings alone, for embedding models"),
-		boolParam("reranking", "Reranking", groupEmbeddings, "--reranking", "serve the rerank endpoint, for reranker models"),
-		placeholder("Model default", strParam("pooling", "Pooling", groupEmbeddings, "--pooling", "", "how token states pool into one embedding", []string{"", "none", "mean", "cls", "last", "rank"}, true)),
-		scaledIn("lora_scaled", fileList(strParam("lora", "LoRA adapters", groupAdapters, "--lora", "", "adapter files applied over the model, comma separated", nil, true), v1.ParamList_PARAM_LIST_FILES)),
-		fileList(strParam("lora_scaled", "Scaled LoRA adapters", groupAdapters, "--lora-scaled", "", "adapter files applied at a strength other than one, file:scale pairs, comma separated", nil, true), v1.ParamList_PARAM_LIST_SCALED),
-		listed("lora", "lora_scaled", boolParam("lora_init_without_apply", "Load adapters unapplied", groupAdapters, "--lora-init-without-apply", "load the adapters without applying them, so each request switches on the ones it names")),
-		scaledIn("control_vector_scaled", fileList(strParam("control_vector", "Control vectors", groupAdapters, "--control-vector", "", "steering vector files added to the model's activations, comma separated", nil, true), v1.ParamList_PARAM_LIST_FILES)),
-		fileList(strParam("control_vector_scaled", "Scaled control vectors", groupAdapters, "--control-vector-scaled", "", "steering vector files added at a strength other than one, file:scale pairs, comma separated", nil, true), v1.ParamList_PARAM_LIST_SCALED),
-		listed("control_vector", "control_vector_scaled", strParam("control_vector_layer_range", "Control vector layers", groupAdapters, "", "", "first and last layer the control vectors apply to, as start,end", nil, true)),
-		placeholder("Model default", strParam("rope_scaling", "RoPE scaling", groupRope, "--rope-scaling", "", "Linear unless the model specifies another method", []string{"", "none", "linear", "yarn"}, true)),
-		floatParam("rope_scale", "RoPE scale", groupRope, "--rope-scale", "context scaling factor, the inverse of the frequency scale", 0, 0, 0.5),
-		placeholder("Model default", floatParam("rope_freq_base", "RoPE base", groupRope, "--rope-freq-base", "base frequency for NTK aware scaling", 0, 0, 1000)),
-		floatParam("rope_freq_scale", "RoPE frequency scale", groupRope, "--rope-freq-scale", "frequency scaling factor, the inverse of the context scale", 0, 0, 0.05),
-		placeholder("trained length", intParam("yarn_orig_ctx", "YaRN original context", groupRope, "--yarn-orig-ctx", "", "tokens", "", 0, contextSpan, 256, true)),
-		named("-1", "Model default", placeholder("-1", floatParam("yarn_ext_factor", "YaRN extrapolation", groupRope, "--yarn-ext-factor", "extrapolation mix factor, 0 for full interpolation, -1 for the model's", 0, 1, 0.05))),
-		placeholder("1", floatParam("yarn_attn_factor", "YaRN attention factor", groupRope, "--yarn-attn-factor", "attention magnitude scale", 0, 0, 0.05)),
-		placeholder("1", floatParam("yarn_beta_slow", "YaRN beta slow", groupRope, "--yarn-beta-slow", "high correction dimension", 0, 0, 0.5)),
-		placeholder("32", floatParam("yarn_beta_fast", "YaRN beta fast", groupRope, "--yarn-beta-fast", "low correction dimension", 0, 0, 0.5)),
+			Description: "Strip Claude Code billing header for prefix reuse"},
+		boolParam("embedding", "Embeddings only", groupEmbeddings, "--embedding", "Serve embeddings endpoint only"),
+		boolParam("reranking", "Reranking", groupEmbeddings, "--reranking", "Serve rerank endpoint for reranker models"),
+		placeholder("Model default", strParam("pooling", "Pooling", groupEmbeddings, "--pooling", "", "How token embeddings pool into one vector", []string{"", "none", "mean", "cls", "last", "rank"}, true)),
+		scaledIn("lora_scaled", fileList(strParam("lora", "LoRA adapters", groupAdapters, "--lora", "", "Comma-separated LoRA adapter files", nil, true), v1.ParamList_PARAM_LIST_FILES)),
+		fileList(strParam("lora_scaled", "Scaled LoRA adapters", groupAdapters, "--lora-scaled", "", "Comma-separated file:scale LoRA adapter pairs", nil, true), v1.ParamList_PARAM_LIST_SCALED),
+		listed("lora", "lora_scaled", boolParam("lora_init_without_apply", "Load adapters unapplied", groupAdapters, "--lora-init-without-apply", "Load LoRAs unapplied for per-request selection")),
+		scaledIn("control_vector_scaled", fileList(strParam("control_vector", "Control vectors", groupAdapters, "--control-vector", "", "Comma-separated steering control vector files", nil, true), v1.ParamList_PARAM_LIST_FILES)),
+		fileList(strParam("control_vector_scaled", "Scaled control vectors", groupAdapters, "--control-vector-scaled", "", "Comma-separated file:scale control vector pairs", nil, true), v1.ParamList_PARAM_LIST_SCALED),
+		listed("control_vector", "control_vector_scaled", strParam("control_vector_layer_range", "Control vector layers", groupAdapters, "", "", "Layer range start,end for control vectors", nil, true)),
+		placeholder("Model default", strParam("rope_scaling", "RoPE scaling", groupRope, "--rope-scaling", "", "RoPE context scaling method", []string{"", "none", "linear", "yarn"}, true)),
+		floatParam("rope_scale", "RoPE scale", groupRope, "--rope-scale", "RoPE context scaling factor", 0, 0, 0.5),
+		placeholder("Model default", floatParam("rope_freq_base", "RoPE base", groupRope, "--rope-freq-base", "RoPE base frequency for NTK scaling", 0, 0, 1000)),
+		floatParam("rope_freq_scale", "RoPE frequency scale", groupRope, "--rope-freq-scale", "RoPE frequency scaling factor", 0, 0, 0.05),
+		placeholder("trained length", intParam("yarn_orig_ctx", "YaRN original context", groupRope, "--yarn-orig-ctx", "", "tokens", "Original training context for YaRN scaling", 0, contextSpan, 256, true)),
+		named("-1", "Model default", placeholder("-1", floatParam("yarn_ext_factor", "YaRN extrapolation", groupRope, "--yarn-ext-factor", "YaRN extrapolation factor; 0 full, -1 default", 0, 1, 0.05))),
+		placeholder("1", floatParam("yarn_attn_factor", "YaRN attention factor", groupRope, "--yarn-attn-factor", "YaRN attention magnitude scale", 0, 0, 0.05)),
+		placeholder("1", floatParam("yarn_beta_slow", "YaRN beta slow", groupRope, "--yarn-beta-slow", "YaRN high-frequency correction dimension", 0, 0, 0.5)),
+		placeholder("32", floatParam("yarn_beta_fast", "YaRN beta fast", groupRope, "--yarn-beta-fast", "YaRN low-frequency correction dimension", 0, 0, 0.5)),
 		{Name: "spec_type", Label: "Speculative method", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: llamaSpecTypes, Group: groupSpeculative, Advanced: true,
-			Placeholder: "from draft header", Description: "Use draft-mtp for MTP heads, or draft-simple or draft-eagle3 with a draft model. N-gram methods need no draft model."},
+			Placeholder: "from draft header", Description: "Speculative decoding method (draft or n-gram)"},
 		{Name: "draft_model", Label: "Draft model", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupSpeculative, Advanced: true, Picks: "draft",
-			Description: "a smaller model of the same family, or MTP heads"},
+			Description: "Smaller draft model or MTP head file"},
 		drafting(groupSpeculative, &v1.Param{Name: "draft_max", Label: "Draft tokens per round", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "tokens", Min: 1, Max: 64, Step: 1, Advanced: true,
-			Placeholder: "3"}),
+			Placeholder: "3", Description: "Maximum draft tokens per verification round"}),
 		drafting(groupSpeculative, placeholder("0", intParam("draft_min", "Fewest draft tokens", "", "", "", "tokens", "Minimum draft tokens per round", 0, 64, 1, true))),
-		drafting(groupSpeculative, placeholder("0", floatParam("draft_p_min", "Draft probability floor", "", "", "Stop drafting below this probability", 0, 1, 0.05))),
-		drafting(groupSpeculative, placeholder("0.1", floatParam("draft_p_split", "Draft split probability", "", "", "", 0, 1, 0.05))),
-		drafting(groupDraft, placeholder("auto", strParam("draft_layers", "Draft GPU layers", "", "", "", "layers of the draft model on the device, a number, auto, or all", nil, true))),
-		drafting(groupDraft, placeholder("same as device", strParam("draft_device", "Draft devices", "", "", "", "devices the draft model runs on, comma separated, none for the host", nil, true))),
-		drafting(groupDraft, placeholder("f16", strParam("draft_cache_type_k", "Draft key cache type", "", "", "", "", llamaCacheChoices, true))),
-		drafting(groupDraft, placeholder("f16", strParam("draft_cache_type_v", "Draft value cache type", "", "", "", "", llamaCacheChoices, true))),
-		drafting(groupDraft, placeholder("same as threads", intParam("draft_threads", "Draft threads", "", "", "", "threads", "", 1, 0, 1, true))),
-		drafting(groupDraft, placeholder("as draft threads", intParam("draft_threads_batch", "Draft batch threads", "", "", "", "threads", "", 1, 0, 1, true))),
-		drafting(groupDraft, placeholder("same as n_ubatch", intParam("draft_n_ubatch", "Draft micro-batch", "", "--spec-draft-n-ubatch", "", "tokens", "physical batch of the draft context", 0, 0, 32, true))),
-		drafting(groupSpeculative, placeholder("greedy", strParam("draft_sampling", "Draft sampling", "", "--spec-draft-sampling", "", "greedy chooses the highest-probability draft token. probabilistic samples draft tokens and verifies them with rejection sampling.", []string{"", "greedy", "probabilistic"}, true))),
-		drafting(groupDraft, placeholder("on", switchParam("draft_backend_sampling", "Draft sampling on device", "", "sample the draft on the backend"))),
-		drafting(groupDraft, boolParam("draft_cpu_moe", "Draft experts on CPU", "", "", "keep every expert weight of the draft model in system memory")),
-		drafting(groupDraft, intParam("draft_n_cpu_moe", "Draft expert layers on CPU", "", "", "", "layers", "keep the expert weights of the draft model's first N layers in system memory", 0, 0, 1, true)),
-		drafting(groupDraft, strParam("draft_override_tensor", "Draft tensor overrides", "", "", "", "pattern=buffer type pairs for the draft model, comma separated", nil, true)),
-		placeholder("48", ngram("ngram-mod", "ngram_mod_n_min", "N-gram mod fewest tokens", "--spec-ngram-mod-n-min", "fewest tokens ngram-mod drafts")),
-		placeholder("64", ngram("ngram-mod", "ngram_mod_n_max", "N-gram mod most tokens", "--spec-ngram-mod-n-max", "most tokens ngram-mod drafts")),
-		placeholder("24", ngram("ngram-mod", "ngram_mod_n_match", "N-gram mod lookup length", "--spec-ngram-mod-n-match", "lookup length of ngram-mod")),
-		placeholder("12", ngram("ngram-simple", "ngram_simple_size_n", "N-gram simple lookup length", "--spec-ngram-simple-size-n", "lookup n-gram length of ngram-simple")),
-		placeholder("48", ngram("ngram-simple", "ngram_simple_size_m", "N-gram simple draft length", "--spec-ngram-simple-size-m", "draft m-gram length of ngram-simple")),
-		placeholder("1", ngram("ngram-simple", "ngram_simple_min_hits", "N-gram simple fewest hits", "--spec-ngram-simple-min-hits", "fewest hits before ngram-simple drafts")),
-		placeholder("12", ngram("ngram-map-k", "ngram_map_k_size_n", "N-gram map-k lookup length", "--spec-ngram-map-k-size-n", "lookup n-gram length of ngram-map-k")),
-		placeholder("48", ngram("ngram-map-k", "ngram_map_k_size_m", "N-gram map-k draft length", "--spec-ngram-map-k-size-m", "draft m-gram length of ngram-map-k")),
-		placeholder("1", ngram("ngram-map-k", "ngram_map_k_min_hits", "N-gram map-k fewest hits", "--spec-ngram-map-k-min-hits", "fewest hits before ngram-map-k drafts")),
-		placeholder("12", ngram("ngram-map-k4v", "ngram_map_k4v_size_n", "N-gram map-k4v lookup length", "--spec-ngram-map-k4v-size-n", "lookup n-gram length of ngram-map-k4v")),
-		placeholder("48", ngram("ngram-map-k4v", "ngram_map_k4v_size_m", "N-gram map-k4v draft length", "--spec-ngram-map-k4v-size-m", "draft m-gram length of ngram-map-k4v")),
-		placeholder("1", ngram("ngram-map-k4v", "ngram_map_k4v_min_hits", "N-gram map-k4v fewest hits", "--spec-ngram-map-k4v-min-hits", "fewest hits before ngram-map-k4v drafts")),
+		drafting(groupSpeculative, placeholder("0", floatParam("draft_p_min", "Draft probability floor", "", "", "Stop drafting below this token probability", 0, 1, 0.05))),
+		drafting(groupSpeculative, placeholder("0.1", floatParam("draft_p_split", "Draft split probability", "", "", "Probability threshold for draft tree splits", 0, 1, 0.05))),
+		drafting(groupDraft, placeholder("auto", strParam("draft_layers", "Draft GPU layers", "", "", "", "Draft layers on GPU (number, auto, or all)", nil, true))),
+		drafting(groupDraft, placeholder("same as device", strParam("draft_device", "Draft devices", "", "", "", "Comma-separated devices for draft model, or none", nil, true))),
+		drafting(groupDraft, placeholder("f16", strParam("draft_cache_type_k", "Draft key cache type", "", "", "", "Key cache type for draft model", llamaCacheChoices, true))),
+		drafting(groupDraft, placeholder("f16", strParam("draft_cache_type_v", "Draft value cache type", "", "", "", "Value cache type for draft model", llamaCacheChoices, true))),
+		drafting(groupDraft, placeholder("same as threads", intParam("draft_threads", "Draft threads", "", "", "", "threads", "CPU threads for draft generation", 1, 0, 1, true))),
+		drafting(groupDraft, placeholder("as draft threads", intParam("draft_threads_batch", "Draft batch threads", "", "", "", "threads", "CPU threads for draft prompt processing", 1, 0, 1, true))),
+		drafting(groupDraft, placeholder("same as n_ubatch", intParam("draft_n_ubatch", "Draft micro-batch", "", "--spec-draft-n-ubatch", "", "tokens", "Physical micro-batch size for draft context", 0, 0, 32, true))),
+		drafting(groupSpeculative, placeholder("greedy", strParam("draft_sampling", "Draft sampling", "", "--spec-draft-sampling", "", "Draft token selection (greedy or probabilistic)", []string{"", "greedy", "probabilistic"}, true))),
+		drafting(groupDraft, placeholder("on", switchParam("draft_backend_sampling", "Draft sampling on device", "", "Run draft sampling on accelerator backend"))),
+		drafting(groupDraft, boolParam("draft_cpu_moe", "Draft experts on CPU", "", "", "Keep all draft MoE experts in RAM")),
+		drafting(groupDraft, intParam("draft_n_cpu_moe", "Draft expert layers on CPU", "", "", "", "layers", "First N draft MoE layers kept on CPU", 0, 0, 1, true)),
+		drafting(groupDraft, strParam("draft_override_tensor", "Draft tensor overrides", "", "", "", "Comma-separated pattern=buffer overrides for draft model", nil, true)),
+		envStrParam("target_greedy_argmax", "Target greedy argmax", groupSpeculative, "LLAMA_TARGET_GREEDY_ARGMAX", "Run target greedy argmax verification on GPU", toggleChoices),
+		envStrParam("draft_gpu_argmax", "Draft GPU argmax", groupDraft, "LLAMA_DRAFT_GPU_ARGMAX", "Run draft greedy token argmax on GPU", toggleChoices),
+		envStrParam("spec_verify_buckets", "Speculative verify buckets", groupSpeculative, "LLAMA_SPEC_VERIFY_BUCKETS", "Token batch buckets for speculative verification graphs", nil),
+		placeholder("48", ngram("ngram-mod", "ngram_mod_n_min", "N-gram mod fewest tokens", "--spec-ngram-mod-n-min", "Fewest tokens ngram-mod drafts")),
+		placeholder("64", ngram("ngram-mod", "ngram_mod_n_max", "N-gram mod most tokens", "--spec-ngram-mod-n-max", "Most tokens ngram-mod drafts")),
+		placeholder("24", ngram("ngram-mod", "ngram_mod_n_match", "N-gram mod lookup length", "--spec-ngram-mod-n-match", "Lookup length for ngram-mod")),
+		placeholder("12", ngram("ngram-simple", "ngram_simple_size_n", "N-gram simple lookup length", "--spec-ngram-simple-size-n", "Lookup n-gram length for ngram-simple")),
+		placeholder("48", ngram("ngram-simple", "ngram_simple_size_m", "N-gram simple draft length", "--spec-ngram-simple-size-m", "Draft m-gram length for ngram-simple")),
+		placeholder("1", ngram("ngram-simple", "ngram_simple_min_hits", "N-gram simple fewest hits", "--spec-ngram-simple-min-hits", "Fewest hits before ngram-simple drafts")),
+		placeholder("12", ngram("ngram-map-k", "ngram_map_k_size_n", "N-gram map-k lookup length", "--spec-ngram-map-k-size-n", "Lookup n-gram length for ngram-map-k")),
+		placeholder("48", ngram("ngram-map-k", "ngram_map_k_size_m", "N-gram map-k draft length", "--spec-ngram-map-k-size-m", "Draft m-gram length for ngram-map-k")),
+		placeholder("1", ngram("ngram-map-k", "ngram_map_k_min_hits", "N-gram map-k fewest hits", "--spec-ngram-map-k-min-hits", "Fewest hits before ngram-map-k drafts")),
+		placeholder("12", ngram("ngram-map-k4v", "ngram_map_k4v_size_n", "N-gram map-k4v lookup length", "--spec-ngram-map-k4v-size-n", "Lookup n-gram length for ngram-map-k4v")),
+		placeholder("48", ngram("ngram-map-k4v", "ngram_map_k4v_size_m", "N-gram map-k4v draft length", "--spec-ngram-map-k4v-size-m", "Draft m-gram length for ngram-map-k4v")),
+		placeholder("1", ngram("ngram-map-k4v", "ngram_map_k4v_min_hits", "N-gram map-k4v fewest hits", "--spec-ngram-map-k4v-min-hits", "Fewest hits before ngram-map-k4v drafts")),
 		method("ngram-cache", &v1.Param{Name: "lookup_cache_static", Label: "Static lookup cache", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupSpeculative, Advanced: true, Flag: "--lookup-cache-static", Description: "Read-only n-gram cache file for ngram-cache"}),
-		method("ngram-cache", &v1.Param{Name: "lookup_cache_dynamic", Label: "Dynamic lookup cache", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupSpeculative, Advanced: true, Flag: "--lookup-cache-dynamic", Description: "N-gram cache file that ngram-cache updates during generation"}),
-		placeholder("600", intParam("timeout", "Request timeout", groupServer, "--timeout", "", "seconds", "read and write timeout of the server", 0, 0, 30, true)),
-		named("-1", "every core", placeholder("-1", intParam("threads_http", "HTTP threads", groupServer, "--threads-http", "", "threads", "-1 for the core count", 1, 0, 1, true))),
-		named("-1", "never", placeholder("-1", intParam("sleep_idle_seconds", "Sleep when idle", groupServer, "--sleep-idle-seconds", "", "seconds", "idle time after which the server frees the model until the next request, -1 for never", 0, 0, 60, true))),
-		boolParam("props", "Settings changes over the API", groupServer, "--props", "let any client change server wide settings, such as the chat template and sampling defaults, by posting to /props"),
+		method("ngram-cache", &v1.Param{Name: "lookup_cache_dynamic", Label: "Dynamic lookup cache", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupSpeculative, Advanced: true, Flag: "--lookup-cache-dynamic", Description: "Writable n-gram cache updated during generation"}),
+		placeholder("600", intParam("timeout", "Request timeout", groupServer, "--timeout", "", "seconds", "Server read and write timeout in seconds", 0, 0, 30, true)),
+		named("-1", "every core", placeholder("-1", intParam("threads_http", "HTTP threads", groupServer, "--threads-http", "", "threads", "HTTP server threads; -1 uses core count", 1, 0, 1, true))),
+		named("-1", "never", placeholder("-1", intParam("sleep_idle_seconds", "Sleep when idle", groupServer, "--sleep-idle-seconds", "", "seconds", "Idle seconds before unloading model; -1 never", 0, 0, 60, true))),
+		boolParam("props", "Settings changes over the API", groupServer, "--props", "Allow clients to modify settings via /props"),
 		{Name: "media_path", Label: "Media directory", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupServer, Advanced: true, Flag: "--media-path", Directory: true,
-			Description: "Directory for local media accessed through relative file URLs"},
+			Description: "Local directory for relative media file URLs"},
 		{Name: "log_verbosity", Label: "Log level", Type: v1.ParamType_PARAM_TYPE_INT, Default: "3", Min: 0, Max: 5, Step: 1, Group: groupDiagnostics, Advanced: true, Flag: "--log-verbosity",
-			Description: "0: generic, 1: errors, 2: warnings, 3: info, 4: trace, 5: debug. Levels 4 and above include layer placement and buffer sizes used for memory reporting and cache calibration."},
-		placeholder("auto", strParam("log_colors", "Log colors", groupDiagnostics, "--log-colors", "", "", []string{"", "auto", "on", "off"}, true)),
-		placeholder("on", switchParam("log_prefix", "Log prefix", groupDiagnostics, "prefix every log line with its level")),
-		placeholder("on", switchParam("log_timestamps", "Log timestamps", groupDiagnostics, "timestamp every log line")),
-		boolParam("verbose_prompt", "Log prompts", groupDiagnostics, "--verbose-prompt", "print every prompt and its tokens"),
-		boolParam("no_warmup", "Skip warmup", groupDiagnostics, "--no-warmup", "skip the empty run that warms the model up at start"),
-		boolParam("no_perf", "Skip timings", groupDiagnostics, "--no-perf", "leave performance timings out of the log"),
-		boolParam("check_tensors", "Check tensors", groupDiagnostics, "--check-tensors", "check every tensor for invalid values while loading"),
-		strParam("override_kv", "Metadata overrides", groupDiagnostics, "--override-kv", "", "key=type:value pairs, comma separated, such as tokenizer.ggml.add_bos_token=bool:false", nil, true),
-		named("-1", "random", placeholder("-1", intParam("seed", "Seed", groupDiagnostics, "--seed", "", "", "sampling seed, -1 for random", 0, 0, 1, true))),
-		boolParam("offline", "Offline", groupDiagnostics, "--offline", "never reach the network, every download comes from the cache"),
+			Description: "Log verbosity (0 generic to 5 debug)"},
+		placeholder("auto", strParam("log_colors", "Log colors", groupDiagnostics, "--log-colors", "", "ANSI color output mode for server logs", []string{"", "auto", "on", "off"}, true)),
+		placeholder("on", switchParam("log_prefix", "Log prefix", groupDiagnostics, "Prefix each log line with severity level")),
+		placeholder("on", switchParam("log_timestamps", "Log timestamps", groupDiagnostics, "Add timestamps to each log line")),
+		boolParam("verbose_prompt", "Log prompts", groupDiagnostics, "--verbose-prompt", "Log every prompt and its token IDs"),
+		boolParam("no_warmup", "Skip warmup", groupDiagnostics, "--no-warmup", "Skip empty warmup pass at startup"),
+		boolParam("no_perf", "Skip timings", groupDiagnostics, "--no-perf", "Omit performance timings from server logs"),
+		boolParam("check_tensors", "Check tensors", groupDiagnostics, "--check-tensors", "Validate tensor values for NaNs during loading"),
+		strParam("override_kv", "Metadata overrides", groupDiagnostics, "--override-kv", "", "Comma-separated key=type:value GGUF metadata overrides", nil, true),
+		named("-1", "random", placeholder("-1", intParam("seed", "Seed", groupDiagnostics, "--seed", "", "", "Sampling seed; -1 for random", 0, 0, 1, true))),
+		boolParam("offline", "Offline", groupDiagnostics, "--offline", "Disable network access; use local cache only"),
 		{Name: "cuda_disable_graphs", Label: "Disable CUDA graphs", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: groupDiagnostics, Advanced: true, Env: "GGML_CUDA_DISABLE_GRAPHS",
-			Description: "Disable ggml CUDA graphs. This slows decoding. Use only for drivers where cudaGraphLaunch fails under the RPC server."},
+			Description: "Disable CUDA graphs (slower decode, avoids driver crashes)"},
+		envStrParam("chonk_graph_cache", "Chonk graph cache", groupDiagnostics, "LLAMA_CHONK_GRAPH_CACHE", "Enable persistent CUDA graph cache for MoE", toggleChoices),
+		envIntParam("cuda_graph_slots", "CUDA graph slots", groupDiagnostics, "LLAMA_CUDA_GRAPH_SLOTS", "Maximum cached CUDA graph slots", 1, 128, 1),
+		envStrParam("moe_cache_stats", "MoE cache stats", groupDiagnostics, "LLAMA_MOE_CACHE_STATS", "Emit MOE_CACHE_STATS telemetry lines to logs", toggleChoices),
+		envStrParam("chonk_profile", "Chonk graph profile", groupDiagnostics, "LLAMA_CHONK_PROFILE", "Emit CHONK_PROFILE graph cache statistics to logs", toggleChoices),
 	}
 }
 
@@ -422,26 +464,38 @@ func (r LlamaCpp) Launch(in Launch) (*Command, error) {
 	if hostOnly && p.Str("device") == "" {
 		p["device"] = "none"
 	}
+	if err := validateChonkLaunch(in, p); err != nil {
+		return nil, err
+	}
+	var mmprojDev string
+	if switchOn(p, "mmproj_offload", true) {
+		mmprojDev = p.Str("mmproj_device")
+	}
+	draftDev := p.Str("draft_device")
 	args := []string{"--model", weights, "--host", in.Host, "--port", strconv.Itoa(in.Port)}
 	spec, specEmitted := llamaSpeculative(in, p)
 	switches, switchEmitted := switchFlags(p, llamaSwitches)
 	layers, layersEmitted := llamaControlLayers(p)
+	loadMode, loadModeEmitted, err := llamaLoadMode(in, p)
+	if err != nil {
+		return nil, err
+	}
 	flags, env, emitted := Flags(r.Params(), p)
+	mirrorNemochonkPrefetch(env, in.Params, in.Descriptor)
 	// The metrics endpoint the gateway reads queued and running requests from
 	flags = append(flags, "--metrics")
 	emitted["metrics"] = "true"
 	flags = append(flags, spec...)
 	flags = append(flags, switches...)
 	flags = append(flags, layers...)
+	flags = append(flags, loadMode...)
 	maps.Copy(emitted, specEmitted)
 	maps.Copy(emitted, switchEmitted)
 	maps.Copy(emitted, layersEmitted)
+	maps.Copy(emitted, loadModeEmitted)
 	// A slot count set to llama.cpp's own pick is no count, so its log gives the one picked
 	if p.Int("n_parallel") < 0 {
 		delete(emitted, "n_parallel")
-	}
-	if mode := p.Str("load_mode"); mode != "" {
-		flags = append(flags, loadModeArgs(in.InstallRecord, mode)...)
 	}
 	// The slot listing the router sums KV use from, on builds that serve it only when asked
 	if has(in.InstallRecord, factSlotsFlag) {
@@ -453,10 +507,28 @@ func (r LlamaCpp) Launch(in Launch) (*Command, error) {
 		hideDevices(env)
 		return cmd, nil
 	}
-	if err := pinDevices(cmd, in); err != nil {
+	if err := pinLlamaDevices(cmd, in, mmprojDev, draftDev); err != nil {
 		return nil, err
 	}
+	autoFillCTAs(in, in.Params, cmd.Devices, env, emitted)
 	return cmd, nil
+}
+
+// llamaLoadMode removes load_mode from p and renders the weight loading arguments for this install.
+func llamaLoadMode(in Launch, p estimate.Params) ([]string, map[string]string, error) {
+	mode := strings.TrimSpace(p.Str("load_mode"))
+	delete(p, "load_mode")
+	if mode == "" {
+		return nil, map[string]string{}, nil
+	}
+	if !slices.Contains(llamaLoadModes, mode) {
+		return nil, nil, fmt.Errorf("%w: unsupported load_mode %q", ErrParam, mode)
+	}
+	args, err := loadModeArgs(in.InstallRecord, mode)
+	if err != nil {
+		return nil, nil, err
+	}
+	return args, map[string]string{"load_mode": mode}, nil
 }
 
 // The control vector layer range as its two arguments, start and end, from the one param
@@ -606,6 +678,8 @@ func (LlamaCpp) Measure(lines []string) []*v1.Measurement {
 	var m measurements
 	// The bytes of the device allocation a backend last logged as refused
 	var refused uint64
+	breakdowns := map[string]breakdownEntry{}
+	var breakdownKeys []string
 	for _, line := range lines {
 		for _, b := range llamaBuffers {
 			i := strings.Index(line, b.phrase)
@@ -639,13 +713,85 @@ func (LlamaCpp) Measure(lines []string) []*v1.Measurement {
 				refused = 0
 			}
 		}
-		if side, numbers, ok := breakdownRow(line); ok {
-			m.set(side+".total", numbers[0]<<20, line)
-			m.set(side+".free", numbers[1]<<20, line)
-			m.set(side+".unaccounted", numbers[6]<<20, line)
+		if entry, ok := breakdownRow(line); ok {
+			key := entry.side + "\x00" + entry.device
+			if _, seen := breakdowns[key]; !seen {
+				breakdownKeys = append(breakdownKeys, key)
+			}
+			breakdowns[key] = entry
 		}
 	}
+	if len(breakdownKeys) > 0 {
+		type sideSum struct {
+			hasTotals                                         bool
+			total, free, self, model, context, compute, unacc uint64
+			line                                              string
+		}
+		sums := map[string]*sideSum{}
+		var sides []string
+		for _, key := range breakdownKeys {
+			e := breakdowns[key]
+			sum, ok := sums[e.side]
+			if !ok {
+				sum = &sideSum{}
+				sums[e.side] = sum
+				sides = append(sides, e.side)
+			}
+			if e.hasTotals {
+				sum.hasTotals = true
+				sum.total += e.total
+				sum.free += e.free
+				sum.unacc += e.unaccounted
+			}
+			sum.self += e.self
+			sum.model += e.model
+			sum.context += e.context
+			sum.compute += e.compute
+			sum.line = e.line
+		}
+		for _, side := range sides {
+			sum := sums[side]
+			if sum.hasTotals {
+				m.set(side+".total", sum.total<<20, sum.line)
+				m.set(side+".free", sum.free<<20, sum.line)
+				m.set(side+".unaccounted", sum.unacc<<20, sum.line)
+			}
+			if sum.self > 0 {
+				m.set(side+".self", sum.self<<20, sum.line)
+			}
+			for _, part := range []struct {
+				what string
+				mib  uint64
+			}{
+				{"weights", sum.model},
+				{"cache", sum.context},
+				{"compute", sum.compute},
+			} {
+				if part.mib == 0 {
+					continue
+				}
+				if _, exists := m.byKey[side+"."+part.what]; !exists {
+					m.set(side+"."+part.what, part.mib<<20, sum.line)
+				}
+			}
+		}
+	}
+	appendChonkMeasurements(&m, lines)
 	return append(m.list, transportMeasurement(lines)...)
+}
+
+type breakdownEntry struct {
+	side        string
+	device      string
+	hasTotals   bool
+	total       uint64
+	free        uint64
+	self        uint64
+	model       uint64
+	context     uint64
+	compute     uint64
+	unaccounted uint64
+	line        string
 }
 
 // The buffer allocation phrases llama.cpp logs and what each one measures
@@ -667,37 +813,61 @@ func memorySide(backend string) string {
 	return "device"
 }
 
-// A device row of llama.cpp's memory breakdown table, "| - <device> | total = free + (self = model
-// + context + compute) + unaccounted |" in MiB: the side and the seven numbers, unaccounted read
-// as zero when llama.cpp prints it negative. The host row carries four numbers and is no device row
-func breakdownRow(line string) (string, []uint64, bool) {
+// Parses one row of llama.cpp's memory breakdown table: a 7-number device row
+// (total = free + (self = model + context + compute) + unaccounted) or a 4-number host row
+// (self = model + context + compute), in MiB. Negative unaccounted values clamp to zero.
+func breakdownRow(line string) (breakdownEntry, bool) {
 	if !strings.Contains(line, "memory_breakdown") {
-		return "", nil, false
+		return breakdownEntry{}, false
 	}
 	cells := strings.Split(line, "|")
 	if len(cells) < 3 {
-		return "", nil, false
+		return breakdownEntry{}, false
 	}
 	name := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cells[1]), "-"))
 	if name == "" {
-		return "", nil, false
+		return breakdownEntry{}, false
 	}
 	var numbers []uint64
 	for _, f := range strings.FieldsFunc(cells[2], func(r rune) bool { return r == ' ' || r == '=' || r == '+' || r == '(' || r == ')' }) {
-		if strings.HasPrefix(f, "-") {
-			numbers = append(numbers, 0)
-			continue
-		}
-		n, err := strconv.ParseUint(f, 10, 64)
+		n, err := strconv.ParseInt(f, 10, 64)
 		if err != nil {
-			return "", nil, false
+			return breakdownEntry{}, false
 		}
-		numbers = append(numbers, n)
+		if n < 0 {
+			n = 0
+		}
+		numbers = append(numbers, uint64(n))
 	}
-	if len(numbers) != 7 {
-		return "", nil, false
+	side := memorySide(strings.Fields(name)[0])
+	switch len(numbers) {
+	case 7:
+		return breakdownEntry{
+			side:        side,
+			device:      name,
+			hasTotals:   true,
+			total:       numbers[0],
+			free:        numbers[1],
+			self:        numbers[2],
+			model:       numbers[3],
+			context:     numbers[4],
+			compute:     numbers[5],
+			unaccounted: numbers[6],
+			line:        line,
+		}, true
+	case 4:
+		return breakdownEntry{
+			side:    side,
+			device:  name,
+			self:    numbers[0],
+			model:   numbers[1],
+			context: numbers[2],
+			compute: numbers[3],
+			line:    line,
+		}, true
+	default:
+		return breakdownEntry{}, false
 	}
-	return memorySide(strings.Fields(name)[0]), numbers, true
 }
 
 // A cache type param's value, llama.cpp's own f16 when it is empty
@@ -861,11 +1031,11 @@ func (LlamaCpp) Policy() *estimate.Policy {
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Pool: device, Param: "n_gpu_layers", SpillPriority: 10},
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_OUTPUT, Pool: device, Param: "n_gpu_layers", SpillPriority: 10},
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Pool: device, Param: "n_cpu_moe", ParamCountsHost: true, ParamIndexesLayer: true, SpillPriority: 1, Requires: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER},
-			// Only the projector file the param names loads, whole and on device
-			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_VISION, Pool: device, Loaded: llamaProjectorLoads},
-			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_AUDIO, Pool: device, Loaded: llamaProjectorLoads},
+			// Only the projector file the param names loads, whole and on device unless offloaded to host
+			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_VISION, Pool: device, Loaded: llamaProjectorLoads, PoolOf: llamaProjectorPool},
+			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_AUDIO, Pool: device, Loaded: llamaProjectorLoads, PoolOf: llamaProjectorPool},
 			// MTP heads load with draft-mtp, a named draft model always
-			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, Pool: device, Loaded: func(s *estimate.Scope, g *v1.TensorGroup) bool {
+			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_DRAFT, Pool: device, PoolOf: llamaDraftPool, Loaded: func(s *estimate.Scope, g *v1.TensorGroup) bool {
 				return g.GetId() == llamaDraftGroup || llamaMTP(s.Params)
 			}},
 			{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_OTHER, Pool: device},
@@ -898,7 +1068,14 @@ func (LlamaCpp) Policy() *estimate.Policy {
 			moeCache := uint64(max(s.Params.Int("moe_cache_mib"), 0)) << 20
 			return 384*(1<<20) + llamaComputeBytes(s) + moeCache
 		},
-		Margin:       0.05,
+		Margin: llamaMargin,
+		RecurrentBytes: func(s *estimate.Scope) uint64 {
+			return archs.RecurrentStateBytes(s.Model, llamaRun(s.Params), archs.RecurrentOptions{
+				CompactGDP:    strings.EqualFold(strings.TrimSpace(s.Params.Str("nemochonk_gdp3")), "compact"),
+				RollbackDepth: llamaRollbackDepth(s.Params),
+			})
+		},
+		Analyze:      llamaAnalyze,
 		ContextParam: "n_ctx",
 		ContextMin:   llamaFitContext,
 		ContextFloor: func(s *estimate.Scope) int64 { return s.Params.Int("fit_ctx") },
@@ -908,7 +1085,7 @@ func (LlamaCpp) Policy() *estimate.Policy {
 		ContextScale: llamaSequences,
 		ContextFits:  llamaFits,
 		Deferred:     map[string]func([]string) (string, bool){"n_ctx": llamaContext, "n_parallel": llamaSlots, "kv_unified": llamaUnified},
-		Stated:       map[string]func([]string) (string, bool){"n_gpu_layers": llamaOffloaded},
+		Stated:       map[string]func([]string) (string, bool){"n_gpu_layers": llamaOffloaded, "n_cpu_moe": llamaCPUMoE},
 		HostReserve:  llamaPromptCache,
 		States: func(s *estimate.Scope) []*v1.ParamState {
 			threads := cpuThreads(s.Host)
@@ -916,7 +1093,13 @@ func (LlamaCpp) Policy() *estimate.Policy {
 			// The trained length for each parallel sequence, the most llama.cpp keeps per sequence
 			trained := s.Model.ContextTrain * float64(llamaSequences(s))
 			ctx := float64(s.Params.Int("n_ctx"))
-			return []*v1.ParamState{
+			expertLayers := llamaExpertLayers(s.Descriptor)
+			hasExperts := llamaHasExperts(s.Descriptor) || len(expertLayers) > 0
+			moeMax := s.Model.Layers
+			if len(expertLayers) > 0 {
+				moeMax = float64(expertLayers[len(expertLayers)-1] + 1)
+			}
+			states := []*v1.ParamState{
 				bounds("n_ctx", 256, trained, 256),
 				bounds("n_parallel", 1, 256, 1),
 				bounds("kv_unified_per_slot", 0, s.Model.ContextTrain, 256),
@@ -927,7 +1110,6 @@ func (LlamaCpp) Policy() *estimate.Policy {
 				bounds("checkpoint_min_step", 0, ctx, 256),
 				bounds("cache_reuse", 0, ctx, 32),
 				bounds("n_gpu_layers", 0, s.Model.Layers, 1),
-				bounds("n_cpu_moe", 0, s.Model.Layers, 1),
 				bounds("n_cpu_ffn", 0, s.Model.Layers, 1),
 				bounds("main_gpu", 0, max(gpus-1, 0), 1),
 				bounds("threads", 1, threads, 1),
@@ -945,6 +1127,11 @@ func (LlamaCpp) Policy() *estimate.Policy {
 				bounds("draft_threads", 1, threads, 1),
 				bounds("draft_threads_batch", 1, threads, 1),
 			}
+			// Omit n_cpu_moe when the descriptor confirms a dense model with no expert layers.
+			if hasExperts {
+				states = append(states, bounds("n_cpu_moe", 0, moeMax, 1))
+			}
+			return states
 		},
 		Shape:   llamaRun,
 		Warning: llamaWarning,
@@ -952,12 +1139,16 @@ func (LlamaCpp) Policy() *estimate.Policy {
 			if method := llamaDraftMethod(s); method != "" && s.Params.Str("spec_type") == "" {
 				s.Params["spec_type"] = method
 			}
-			// With its fit off llama.cpp offloads every layer and keeps every expert beside it
+			// --cpu-moe keeps every routed expert on host even when fit is off.
+			if s.Params.Bool("cpu_moe") {
+				s.Params["n_cpu_moe"] = llamaMaxExpertCutoff(s)
+			}
+			// With its fit off llama.cpp offloads every layer and keeps every expert beside it unless --cpu-moe is set.
 			if !llamaFits(s) {
 				if s.Params.IsAuto("n_gpu_layers") {
 					s.Params["n_gpu_layers"] = int64(s.Model.Layers) + 1
 				}
-				if s.Params.IsAuto("n_cpu_moe") {
+				if s.Params.IsAuto("n_cpu_moe") && !s.Params.Bool("cpu_moe") {
 					s.Params["n_cpu_moe"] = int64(0)
 				}
 			}
@@ -982,7 +1173,7 @@ func llamaComputeBytes(s *estimate.Scope) uint64 {
 	return uint64(ctx*ubatch*10 + ubatch*s.Model.Embedding*16)
 }
 
-// llamaWarning reports unaccounted cache layouts and oversized compute buffers under device memory pressure.
+// llamaWarning reports unaccounted cache layouts, oversized compute buffers, and unmodeled placement overrides.
 func llamaWarning(s *estimate.Scope) string {
 	var warnings []string
 	if w := llamaSlidingWarning(s); w != "" {
@@ -991,7 +1182,58 @@ func llamaWarning(s *estimate.Scope) string {
 	if w := llamaUBatchWarning(s); w != "" {
 		warnings = append(warnings, w)
 	}
+	if w := llamaPlacementOverrideWarning(s); w != "" {
+		warnings = append(warnings, w)
+	}
+	warnings = append(warnings, llamaChonkWarnings(s)...)
 	return strings.Join(warnings, ". ")
+}
+
+func llamaPlacementOverrideWarning(s *estimate.Scope) string {
+	hasOverride := strings.TrimSpace(s.Params.Str("override_tensor")) != ""
+	hasCPUFFN := s.Params.Int("n_cpu_ffn") > 0
+	switch {
+	case hasOverride && hasCPUFFN:
+		return "override_tensor and n_cpu_ffn alter tensor placement beyond n_cpu_moe, so planned device and host memory may differ from actual allocation"
+	case hasOverride:
+		return "override_tensor alters tensor placement beyond n_cpu_moe, so planned device and host memory may differ from actual allocation"
+	case hasCPUFFN:
+		return "n_cpu_ffn moves dense FFN weights to host memory beyond n_cpu_moe, so planned device and host memory may differ from actual allocation"
+	default:
+		return ""
+	}
+}
+
+func llamaExpertLayers(d *v1.Descriptor) []int32 {
+	if layers := d.GetExpertLayers(); len(layers) > 0 {
+		out := slices.Clone(layers)
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	var out []int32
+	for _, g := range d.GetGroups() {
+		if g.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS && g.GetLayer() >= 0 {
+			out = append(out, g.GetLayer())
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func llamaMaxExpertCutoff(s *estimate.Scope) int64 {
+	if layers := llamaExpertLayers(s.Descriptor); len(layers) > 0 {
+		return int64(layers[len(layers)-1]) + 1
+	}
+	var expertGroups int64
+	for _, g := range s.Descriptor.GetGroups() {
+		if g.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS {
+			expertGroups++
+		}
+	}
+	return max(int64(s.Model.Layers), expertGroups, 1)
 }
 
 // llamaSlidingWarning reports an unmarked sliding window on unprojected, uncalibrated plans.
@@ -1068,13 +1310,10 @@ func llamaDeviceCapacity(s *estimate.Scope) uint64 {
 
 // llamaUnderPressure reports whether weights spill to host or a draft model fails to fit.
 func llamaUnderPressure(s *estimate.Scope) bool {
-	if s.Params.Int("n_cpu_moe") > 0 && llamaHasExperts(s.Descriptor) {
-		return true
-	}
 	if s.Plan == nil {
-		return false
+		return (s.Params.Int("n_cpu_moe") > 0 || s.Params.Bool("cpu_moe")) && llamaHasExperts(s.Descriptor)
 	}
-	if s.Plan.GetVerdict() == v1.FitVerdict_FIT_VERDICT_PARTIAL {
+	if len(s.Plan.GetHostExpertLayers()) > 0 || s.Plan.GetVerdict() == v1.FitVerdict_FIT_VERDICT_PARTIAL {
 		return true
 	}
 	hostPool := text.Enum(v1.PoolKind_POOL_KIND_HOST)
@@ -1233,6 +1472,222 @@ func llamaOffloaded(lines []string) (string, bool) {
 	return "", false
 }
 
+// llamaCPUMoE reads the MoE CPU offload cutoff chosen by llama.cpp --fit or tensor overrides.
+func llamaCPUMoE(lines []string) (string, bool) {
+	var direct string
+	var directDebug string
+	maxHostExpertLayer := -1
+	maxHostExpertLayerDebug := -1
+
+	for _, line := range lines {
+		isDebug := false
+		if idx := strings.Index(line, "llama_params_fit"); idx > 0 && slices.Contains(strings.Fields(line[:idx]), "D") {
+			isDebug = true
+		}
+		if n, ok := llamaLogged(line, "n_cpu_moe"); ok {
+			val := strconv.FormatUint(n, 10)
+			if isDebug {
+				directDebug = val
+			} else {
+				direct = val
+			}
+			continue
+		}
+		if val, ok := llamaFlagUint(line, "--n-cpu-moe", "-ncmoe"); ok {
+			if isDebug {
+				directDebug = val
+			} else {
+				direct = val
+			}
+			continue
+		}
+		if layer, ok := llamaCPUExpertOverrideLayer(line); ok {
+			if isDebug {
+				if layer > maxHostExpertLayerDebug {
+					maxHostExpertLayerDebug = layer
+				}
+			} else if layer > maxHostExpertLayer {
+				maxHostExpertLayer = layer
+			}
+		}
+	}
+	if direct != "" {
+		return direct, true
+	}
+	if maxHostExpertLayer >= 0 {
+		return strconv.Itoa(maxHostExpertLayer + 1), true
+	}
+	if directDebug != "" {
+		return directDebug, true
+	}
+	if maxHostExpertLayerDebug >= 0 {
+		return strconv.Itoa(maxHostExpertLayerDebug + 1), true
+	}
+	return "", false
+}
+
+func llamaFlagUint(line string, flags ...string) (string, bool) {
+	fields := strings.Fields(line)
+	for i, f := range fields {
+		for _, flag := range flags {
+			if f == flag && i+1 < len(fields) {
+				v := strings.Trim(fields[i+1], `",.;`)
+				if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+					return strconv.FormatUint(n, 10), true
+				}
+			}
+			if rest, ok := strings.CutPrefix(f, flag+"="); ok {
+				v := strings.Trim(rest, `",.;`)
+				if n, err := strconv.ParseUint(v, 10, 64); err == nil {
+					return strconv.FormatUint(n, 10), true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func llamaCPUExpertOverrideLayer(line string) (int, bool) {
+	if !strings.Contains(line, "_exps") {
+		return 0, false
+	}
+	cpuAssigned := strings.Contains(line, " to CPU") ||
+		strings.Contains(line, "=CPU") ||
+		strings.Contains(line, "-> CPU") ||
+		strings.Contains(line, "device CPU")
+	if !cpuAssigned {
+		return 0, false
+	}
+	best := -1
+	// Literal per-tensor log line: "... blk.35.ffn_gate_exps.weight ... overriden to CPU"
+	for rest := line; ; {
+		idx := strings.Index(rest, "blk.")
+		if idx < 0 {
+			break
+		}
+		rest = rest[idx+len("blk."):]
+		if num, _, ok := strings.Cut(rest, "."); ok {
+			if layer, err := strconv.Atoi(num); err == nil && layer > best {
+				best = layer
+			}
+		}
+	}
+	// Escaped regex override patterns:
+	//   blk\.35\.ffn_.*_exps\.=CPU
+	//   blk\.(0|1|...|35)\.ffn_.*_exps.=CPU
+	//   blk\.([0-9]|[12][0-9]|3[0-5])\.ffn_.*_exps.=CPU
+	//   blk\.[0-9]\.ffn_.*_exps.=CPU
+	for rest := line; ; {
+		idx := strings.Index(rest, `blk\.`)
+		if idx < 0 {
+			break
+		}
+		rest = rest[idx+len(`blk\.`):]
+		if expr, _, ok := strings.Cut(rest, `\.`); ok {
+			if layer, ok := maxRegexLayer(expr); ok && layer > best {
+				best = layer
+			}
+		}
+	}
+	if best >= 0 {
+		return best, true
+	}
+	return 0, false
+}
+
+// maxRegexLayer returns the largest non-negative layer index matched by a simple numeric regex
+// expression such as "35", "(0|1|35)", "(?:[0-9]|[12][0-9]|3[0-5])", or "[0-9]".
+func maxRegexLayer(expr string) (int, bool) {
+	expr = strings.TrimSpace(expr)
+	if strings.HasPrefix(expr, "(?:") && strings.HasSuffix(expr, ")") {
+		expr = expr[3 : len(expr)-1]
+	} else if strings.HasPrefix(expr, "(") && strings.HasSuffix(expr, ")") {
+		expr = expr[1 : len(expr)-1]
+	}
+	best := -1
+	for _, branch := range strings.Split(expr, "|") {
+		if n, ok := maxDigitPattern(strings.TrimSpace(branch)); ok && n > best {
+			best = n
+		}
+	}
+	if best < 0 {
+		return 0, false
+	}
+	return best, true
+}
+
+func maxDigitPattern(pattern string) (int, bool) {
+	if pattern == "" {
+		return 0, false
+	}
+	value := 0
+	digits := 0
+	for i := 0; i < len(pattern); {
+		c := pattern[i]
+		switch {
+		case c >= '0' && c <= '9':
+			value = value*10 + int(c-'0')
+			digits++
+			i++
+		case c == '\\' && i+1 < len(pattern) && pattern[i+1] == 'd':
+			value = value*10 + 9
+			digits++
+			i += 2
+		case c == '[':
+			closeIdx := strings.IndexByte(pattern[i+1:], ']')
+			if closeIdx <= 0 {
+				return 0, false
+			}
+			cls := pattern[i+1 : i+1+closeIdx]
+			if cls[0] == '^' {
+				return 0, false
+			}
+			hi, ok := maxDigitClass(cls)
+			if !ok {
+				return 0, false
+			}
+			value = value*10 + hi
+			digits++
+			i += closeIdx + 2
+		default:
+			return 0, false
+		}
+	}
+	if digits == 0 {
+		return 0, false
+	}
+	return value, true
+}
+
+func maxDigitClass(cls string) (int, bool) {
+	best := -1
+	for i := 0; i < len(cls); {
+		c := cls[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		if i+2 < len(cls) && cls[i+1] == '-' {
+			end := cls[i+2]
+			if end < '0' || end > '9' || end < c {
+				return 0, false
+			}
+			if d := int(end - '0'); d > best {
+				best = d
+			}
+			i += 3
+			continue
+		}
+		if d := int(c - '0'); d > best {
+			best = d
+		}
+		i++
+	}
+	if best < 0 {
+		return 0, false
+	}
+	return best, true
+}
+
 // Slot count llama.cpp logs as it initializes its slots
 func llamaSlots(lines []string) (string, bool) {
 	for _, line := range lines {
@@ -1246,18 +1701,29 @@ func llamaSlots(lines []string) (string, bool) {
 	return "", false
 }
 
-// The whole number a log line gives a name, written name = number
+// The whole number a log line gives a name, written name = number or name=number
 func llamaLogged(line, name string) (uint64, bool) {
-	i := strings.Index(line, name+" =")
-	if i < 0 {
-		return 0, false
+	for _, sep := range []string{" =", "="} {
+		i := strings.Index(line, name+sep)
+		if i < 0 {
+			continue
+		}
+		if i > 0 {
+			prev := line[i-1]
+			if prev == '_' || (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') {
+				continue
+			}
+		}
+		f := strings.Fields(line[i+len(name)+len(sep):])
+		if len(f) == 0 {
+			continue
+		}
+		n, err := strconv.ParseUint(strings.TrimRight(f[0], ",.;)"), 10, 64)
+		if err == nil {
+			return n, true
+		}
 	}
-	f := strings.Fields(line[i+len(name)+2:])
-	if len(f) == 0 {
-		return 0, false
-	}
-	n, err := strconv.ParseUint(strings.TrimRight(f[0], ","), 10, 64)
-	return n, err == nil
+	return 0, false
 }
 
 // The context the slot line implies, a slot's uncapped context times the slots unless they share one pool

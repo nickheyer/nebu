@@ -217,5 +217,124 @@ func (LlamaCpp) Rules() []Rule {
 			Hint:    "set load_mode to dio on the primary node to read model weights without memory mapping",
 			Match:   anyOf("mmap failed:", "MapViewOfFile failed:", "CreateFileMappingA failed:"),
 		},
+		{
+			ID:      "cuda-illegal-memory-access",
+			Summary: "CUDA reported an illegal memory access",
+			Hint:    "if using MoE cache or Chonk, disable compute borrowing (LLAMA_MOE_CACHE_BORROW=0) and multi-shape CUDA graph cache (LLAMA_CHONK_GRAPH_CACHE=0), or lower n_ubatch and moe_cache_mib",
+			Match: anyOf(
+				"an illegal memory access was encountered",
+				"misaligned address",
+				"cudaErrorIllegalAddress",
+				"cudaErrorMisalignedAddress",
+				"CUDA_ERROR_ILLEGAL_ADDRESS",
+				"CUDA_ERROR_MISALIGNED_ADDRESS",
+			),
+		},
+		{
+			ID:      "cpu-sigill",
+			Summary: "the binary executed an unsupported CPU instruction (SIGILL)",
+			Hint:    "rebuild llama.cpp with portable=true (-DGGML_NATIVE=OFF with AVX2/FMA/F16C/BMI2 baseline) or run on a CPU supporting the compiled ISA flags",
+			Match: func(line string) (map[string]string, bool) {
+				lower := strings.ToLower(line)
+				if strings.Contains(lower, "sigill") {
+					return nil, true
+				}
+				// Exclude CUDA illegal-instruction errors without dropping paths like llama-cuda.
+				if strings.Contains(lower, "an illegal instruction was encountered") ||
+					strings.Contains(lower, "cuda error") ||
+					strings.Contains(lower, "cuda_error") ||
+					strings.Contains(lower, "cuda runtime error") ||
+					strings.Contains(lower, "cuda driver error") ||
+					strings.Contains(lower, "cudaerror") {
+					return nil, false
+				}
+				return nil, strings.Contains(lower, "illegal instruction")
+			},
+		},
+		{
+			// Telemetry lines are non-fatal, so keep this as a fallback that never hides a concrete failure.
+			ID:       "moe-prefetch-inactive",
+			Summary:  "MoE expert prefetch stayed inactive (prefetch_issued=0)",
+			Hint:     "check that host experts use pinned memory (load_mode=none with cpu_moe or n_cpu_moe), n_tokens stays within max_in_graph, and a CUDA build with prefetch support is installed",
+			Fallback: true,
+			Match: func(line string) (map[string]string, bool) {
+				if !strings.Contains(strings.ToLower(line), "moe_cache_stats") {
+					return nil, false
+				}
+				return nil, hasZeroKeyValue(line, "prefetch_issued")
+			},
+		},
 	}
+}
+
+// hasZeroKeyValue reports whether line contains key with a standalone zero value.
+// It requires key to start on a non-identifier boundary, allows matching single or
+// double quotes around key and 0, allows optional ASCII spaces or tabs around ':'
+// or '=', and rejects unquoted 0 followed by [a-z0-9_] or a decimal fraction.
+func hasZeroKeyValue(line, key string) bool {
+	if key == "" {
+		return false
+	}
+	lower := strings.ToLower(line)
+	k := strings.ToLower(key)
+	isIdent := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+	}
+	isSpace := func(b byte) bool {
+		return b == ' ' || b == '\t'
+	}
+	for off := 0; off < len(lower); {
+		rel := strings.Index(lower[off:], k)
+		if rel < 0 {
+			return false
+		}
+		i := off + rel
+		off = i + len(k)
+		var keyQuote byte
+		keyStart := i
+		if i > 0 && (lower[i-1] == '"' || lower[i-1] == '\'') {
+			keyQuote = lower[i-1]
+			keyStart = i - 1
+		}
+		if keyStart > 0 && isIdent(lower[keyStart-1]) {
+			continue
+		}
+		j := i + len(k)
+		if keyQuote != 0 {
+			if j >= len(lower) || lower[j] != keyQuote {
+				continue
+			}
+			j++
+		}
+		for j < len(lower) && isSpace(lower[j]) {
+			j++
+		}
+		if j >= len(lower) || (lower[j] != ':' && lower[j] != '=') {
+			continue
+		}
+		j++
+		for j < len(lower) && isSpace(lower[j]) {
+			j++
+		}
+		var valQuote byte
+		if j < len(lower) && (lower[j] == '"' || lower[j] == '\'') {
+			valQuote = lower[j]
+			j++
+		}
+		if j >= len(lower) || lower[j] != '0' {
+			continue
+		}
+		j++
+		if valQuote != 0 {
+			if j >= len(lower) || lower[j] != valQuote {
+				continue
+			}
+			return true
+		}
+		if j < len(lower) && (isIdent(lower[j]) || (lower[j] == '.' && j+1 < len(lower) && lower[j+1] >= '0' && lower[j+1] <= '9')) {
+			continue
+		}
+		return true
+	}
+	return false
 }

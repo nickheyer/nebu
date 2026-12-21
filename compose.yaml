@@ -7,9 +7,14 @@ services:
     restart: unless-stopped
     stop_grace_period: 60s
     shm_size: "${NEBU_SHM_SIZE:-8gb}"
-    # Uncomment to allow set_mempolicy under Docker's default seccomp profile for NUMA memory binding:
+    # Uncomment to enable NUMA memory binding (SYS_NICE) and Linux perf hardware counters (PERFMON):
     # cap_add:
     #   - SYS_NICE
+    #   - PERFMON
+    # Default Docker seccomp blocks perf_event_open; allow perf_event_open in a custom seccomp profile
+    # or run with seccomp=unconfined on trusted hosts when collecting CPU PMU counters.
+    # security_opt:
+    #   - seccomp=unconfined
     ports:
       - "${NEBU_BIND_ADDRESS:-127.0.0.1}:${NEBU_PORT:-8484}:8484"
     environment:
@@ -21,6 +26,8 @@ services:
       NEBU_AUTH_OIDC_ISSUER: "${NEBU_AUTH_OIDC_ISSUER:-}"
       NEBU_AUTH_OIDC_CLIENT_ID: "${NEBU_AUTH_OIDC_CLIENT_ID:-}"
       NEBU_AUTH_OIDC_CLIENT_SECRET: "${NEBU_AUTH_OIDC_CLIENT_SECRET:-}"
+      NEBU_BENCHMARKS_PERF_BIN: "${NEBU_BENCHMARKS_PERF_BIN:-}"
+      NEBU_BENCHMARKS_NVIDIA_SMI_BIN: "${NEBU_BENCHMARKS_NVIDIA_SMI_BIN:-}"
       XDG_CACHE_HOME: "${NEBU_CACHE_DIR:-/srv/nebu-cache}"
       HF_HOME: "${NEBU_CACHE_DIR:-/srv/nebu-cache}/huggingface"
       TORCH_HOME: "${NEBU_CACHE_DIR:-/srv/nebu-cache}/torch"

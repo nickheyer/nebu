@@ -15,6 +15,7 @@ import (
 	"github.com/nickheyer/nebu/internal/instances/fake"
 	"github.com/nickheyer/nebu/internal/tasks"
 	"github.com/nickheyer/nebu/pkg/affinity"
+	"github.com/nickheyer/nebu/pkg/estimate"
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/host"
 	"github.com/nickheyer/nebu/pkg/launch"
@@ -553,5 +554,143 @@ func TestAggregateAffinityReportsMergesCacheDomains(t *testing.T) {
 	}
 	if got := affinity.FormatList(agg.GetTargetNodes()); got != "0-1" {
 		t.Fatalf("TargetNodes = %q, want 0-1", got)
+	}
+}
+
+func TestAutoNumaForPinnedMoELaunch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	profile := &v1.HostProfile{
+		Devices: []*v1.Device{
+			{Id: "GPU-0", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "nvidia", Facts: map[string]string{"numa_node": "0"}},
+			{Id: "GPU-1", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "nvidia", Facts: map[string]string{"numa_node": "1"}},
+		},
+		Numa: &v1.NumaTopology{
+			Nodes: []*v1.NumaNode{
+				{Id: 0, Cpus: []uint32{0, 1}, PhysicalCpus: []uint32{0, 1}, MemoryTotalBytes: 64 << 30, MemoryFreeBytes: 48 << 30},
+				{Id: 1, Cpus: []uint32{2, 3}, PhysicalCpus: []uint32{2, 3}, MemoryTotalBytes: 64 << 30, MemoryFreeBytes: 48 << 30},
+			},
+			AllowedNodes:          []uint32{0, 1},
+			AllowedCpus:           []uint32{0, 1, 2, 3},
+			CpuAffinityPermitted:  true,
+			MemoryPolicyPermitted: true,
+		},
+	}
+
+	database, err := db.Open(filepath.Join(t.TempDir(), "nebu.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { database.Close() })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bus := events.New()
+	tm := tasks.New(ctx, logger, database, bus)
+	recLauncher := &recordingLauncher{}
+	m := &Manager{
+		Dir:      t.TempDir(),
+		DB:       database,
+		Events:   bus,
+		Log:      logger,
+		Launcher: recLauncher,
+	}
+
+	run := func(name, runtimeID string, prep *prepared) (launch.Spec, string) {
+		t.Helper()
+		before := len(recLauncher.specs)
+		in := &instance{
+			mgr: m,
+			rec: &v1.Instance{
+				Id:        name,
+				RuntimeId: runtimeID,
+				State:     v1.InstanceState_INSTANCE_STATE_STARTING,
+				Command:   []string{"llama-server", "--model", "m.gguf"},
+			},
+			exited: make(chan struct{}),
+		}
+		cmds := []*runtimes.Command{{Command: "llama-server", Args: []string{"--model", "m.gguf"}, Params: map[string]string{}}}
+		task := tm.Start("launch", name, nil, func(ctx context.Context, h *tasks.Handle) error {
+			_, err := m.startRanks(ctx, h, in, prep, cmds, t.TempDir())
+			return err
+		})
+		done, err := tm.Wait(ctx, task.GetId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, logs, err := tm.Get(task.GetId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done.GetState() != v1.TaskState_TASK_STATE_SUCCEEDED {
+			t.Fatalf("%s failed: %s", name, done.GetError())
+		}
+		if len(recLauncher.specs) != before+1 {
+			t.Fatalf("%s launched %d specs, want %d", name, len(recLauncher.specs)-before, 1)
+		}
+		return recLauncher.specs[before], strings.Join(logs, "\n")
+	}
+
+	// Auto-NUMA activates for llamacpp pinned MoE launch (-cmoe -lm none) when no explicit affinity is set.
+	constrainedGPU1 := Constrain(profile, []string{"GPU-1"}, 0, v1.Placement_PLACEMENT_UNSPECIFIED, nil)
+	specAuto, logsAuto := run("inst-auto", "llamacpp", &prepared{
+		profile: profile,
+		planned: constrainedGPU1,
+		params:  estimate.Params{"load_mode": "none", "cpu_moe": true},
+		res:     &Reservation{DeviceIDs: []string{"GPU-1"}},
+	})
+	if specAuto.Affinity == nil {
+		t.Fatalf("expected auto-numa affinity plan, got nil (logs: %s)", logsAuto)
+	}
+	if specAuto.Affinity.Strict {
+		t.Fatal("auto-numa affinity must be non-strict")
+	}
+	if specAuto.Affinity.MemoryPolicy != v1.MemoryPolicy_MEMORY_POLICY_BIND || affinity.FormatList(specAuto.Affinity.TargetNodes) != "1" {
+		t.Fatalf("unexpected auto-numa plan: mem=%v nodes=%v", specAuto.Affinity.MemoryPolicy, specAuto.Affinity.TargetNodes)
+	}
+	if !strings.Contains(logsAuto, "auto-numa:") {
+		t.Fatalf("expected auto-numa log line, got:\n%s", logsAuto)
+	}
+
+	// Explicit user affinity is never overridden.
+	specExplicit, logsExplicit := run("inst-explicit", "llamacpp", &prepared{
+		profile: profile,
+		planned: profile,
+		params:  estimate.Params{"load_mode": "none", "cpu_moe": true},
+		res: &Reservation{
+			DeviceIDs: []string{"GPU-1"},
+			Affinity: &v1.Affinity{
+				CpuPolicy:    v1.CpuPolicy_CPU_POLICY_ALL,
+				MemoryPolicy: v1.MemoryPolicy_MEMORY_POLICY_INTERLEAVE,
+				NumaNode:     "0,1",
+			},
+		},
+	})
+	if specExplicit.Affinity == nil || specExplicit.Affinity.MemoryPolicy != v1.MemoryPolicy_MEMORY_POLICY_INTERLEAVE || affinity.FormatList(specExplicit.Affinity.TargetNodes) != "0-1" {
+		t.Fatalf("explicit affinity overridden: %+v", specExplicit.Affinity)
+	}
+	if strings.Contains(logsExplicit, "auto-numa:") {
+		t.Fatalf("explicit affinity should not log auto-numa:\n%s", logsExplicit)
+	}
+
+	// Unpinned mmap launch does not trigger auto-NUMA.
+	specMmap, logsMmap := run("inst-mmap", "llamacpp", &prepared{
+		profile: profile,
+		planned: profile,
+		params:  estimate.Params{"load_mode": "mmap", "cpu_moe": true},
+		res:     &Reservation{DeviceIDs: []string{"GPU-1"}},
+	})
+	if specMmap.Affinity != nil || strings.Contains(logsMmap, "auto-numa:") {
+		t.Fatalf("mmap launch should not trigger auto-numa: affinity=%+v logs=%s", specMmap.Affinity, logsMmap)
+	}
+
+	// Non-llamacpp runtime does not trigger llamacpp auto-NUMA.
+	specOther, logsOther := run("inst-other", "vllm", &prepared{
+		profile: profile,
+		planned: profile,
+		params:  estimate.Params{"load_mode": "none", "cpu_moe": true},
+		res:     &Reservation{DeviceIDs: []string{"GPU-1"}},
+	})
+	if specOther.Affinity != nil || strings.Contains(logsOther, "auto-numa:") {
+		t.Fatalf("non-llamacpp launch should not trigger auto-numa: affinity=%+v logs=%s", specOther.Affinity, logsOther)
 	}
 }

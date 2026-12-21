@@ -120,6 +120,9 @@ func installCapabilities(facts map[string]string) string {
 	if b := strings.TrimSpace(facts[runtimes.FactBench]); b != "" {
 		caps = append(caps, "bench="+filepath.Base(b))
 	}
+	if blm := strings.TrimSpace(facts[runtimes.FactBenchLoadMode]); blm != "" {
+		caps = append(caps, "bench_load_mode="+blm)
+	}
 	if strings.TrimSpace(facts["moe_cache"]) != "" {
 		caps = append(caps, "moe_cache")
 	}
@@ -142,12 +145,104 @@ func otherInstallFacts(facts map[string]string) map[string]string {
 	out := make(map[string]string, len(facts))
 	for k, v := range facts {
 		switch k {
-		case runtimes.FactBench, runtimes.FactSpecTypes, runtimes.FactFeatures, "moe_cache":
+		case runtimes.FactBench, runtimes.FactBenchCaps, runtimes.FactBenchLoadMode, runtimes.FactSpecTypes, runtimes.FactFeatures, "moe_cache":
 			continue
 		}
 		out[k] = v
 	}
 	return out
+}
+
+func runRuntimesInspect(ctx context.Context, e *env, args []string) error {
+	fs := e.flags("runtimes inspect")
+	runtimeID := fs.String("runtime", "", "runtime id when install id is omitted, such as llamacpp")
+	target := fs.String("target", "", "binary target to inspect, such as server, bench, rpc, fit, or cli")
+	query := fs.String("query", "", "read-only diagnostic query: capabilities, help, version, list-devices, or list-loaders")
+	usage := "runtimes inspect [<install-id>] [--runtime R] [--target server|bench|...] [--query help|version|list-devices|capabilities]"
+	positional, err := e.parse(fs, args, 0, 1, usage)
+	if err != nil {
+		return err
+	}
+	req := &v1.InspectInstallRequest{
+		RuntimeId: strings.TrimSpace(*runtimeID),
+		Target:    strings.TrimSpace(*target),
+		Query:     strings.TrimSpace(*query),
+	}
+	if len(positional) == 1 {
+		req.InstallId = strings.TrimSpace(positional[0])
+	}
+	if req.InstallId == "" && req.RuntimeId == "" {
+		return fmt.Errorf("usage: nebu %s", usage)
+	}
+	resp, err := e.cl.runtimes.InspectInstall(ctx, connect.NewRequest(req))
+	if err != nil {
+		return err
+	}
+	return e.print(resp.Msg, func(w io.Writer) { renderInspectInstall(w, resp.Msg) })
+}
+
+func renderInspectInstall(w io.Writer, res *v1.InspectInstallResponse) {
+	rows := [][]string{
+		{"install", res.GetInstallId()},
+		{"runtime", res.GetRuntimeId()},
+		{"target", res.GetTarget()},
+		{"query", res.GetQuery()},
+		{"binary", orDash(res.GetBinary())},
+		{"exit_code", fmt.Sprintf("%d", res.GetExitCode())},
+	}
+	if len(res.GetCommand()) > 0 {
+		rows = append(rows, []string{"command", strings.Join(res.GetCommand(), " ")})
+	}
+	if res.GetDurationMs() > 0 {
+		rows = append(rows, []string{"duration", (time.Duration(res.GetDurationMs()) * time.Millisecond).String()})
+	}
+	table(w, nil, rows)
+
+	if res.GetQuery() == runtimes.QueryCapabilities {
+		if len(res.GetAvailableTargets()) > 0 {
+			section(w, "targets")
+			var trows [][]string
+			for _, t := range res.GetAvailableTargets() {
+				qnames := make([]string, 0, len(t.GetQueries()))
+				for _, q := range t.GetQueries() {
+					qnames = append(qnames, q.GetName())
+				}
+				trows = append(trows, []string{t.GetName(), yes(t.GetAvailable()), orDash(t.GetBinary()), strings.Join(qnames, ", ")})
+			}
+			table(w, []string{"TARGET", "AVAILABLE", "BINARY", "QUERIES"}, trows)
+		}
+		if facts := res.GetFacts(); len(facts) > 0 {
+			section(w, "facts")
+			shown := make(map[string]string, len(facts))
+			for k, v := range facts {
+				if k == runtimes.FactBenchCaps {
+					if caps, err := runtimes.DecodeBenchCapabilities(v); err == nil && caps != nil {
+						shown[k] = fmt.Sprintf("%d flags", len(caps.Flags))
+						continue
+					}
+				}
+				shown[k] = v
+			}
+			table(w, nil, rowsOf(shown))
+		}
+	}
+
+	if res.GetStdout() != "" {
+		header := "stdout"
+		if res.GetStdoutTruncated() {
+			header = fmt.Sprintf("stdout (truncated, %d bytes total)", res.GetStdoutBytes())
+		}
+		section(w, header)
+		fmt.Fprintln(w, strings.TrimRight(res.GetStdout(), "\n"))
+	}
+	if res.GetStderr() != "" {
+		header := "stderr"
+		if res.GetStderrTruncated() {
+			header = fmt.Sprintf("stderr (truncated, %d bytes total)", res.GetStderrBytes())
+		}
+		section(w, header)
+		fmt.Fprintln(w, strings.TrimRight(res.GetStderr(), "\n"))
+	}
 }
 
 func runRuntimesAdopt(ctx context.Context, e *env, args []string) error {

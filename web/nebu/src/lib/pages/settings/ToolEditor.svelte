@@ -34,6 +34,17 @@
 
 	function pickKind(k: ToolServerKind | undefined) {
 		if (k === ToolServerKind.SEARCH && !s.provider) s.provider = 'searxng';
+		if (k !== ToolServerKind.SEARCH) {
+			s.braveKey = '';
+			s.braveKeySet = false;
+		}
+	}
+
+	function pickProvider(p: string) {
+		if (p !== 'brave') {
+			s.braveKey = '';
+			s.braveKeySet = false;
+		}
 	}
 
 	function discard() {
@@ -55,6 +66,10 @@
 			const settings = clone(SettingsSchema, base);
 			const next = clone(ToolServerSchema, s);
 			next.name = next.name.trim();
+			if (next.kind !== ToolServerKind.SEARCH || next.provider !== 'brave') {
+				next.braveKey = '';
+				next.braveKeySet = false;
+			}
 			if (editing && !settings.toolServers.some((t) => t.id === next.id)) throw new Error(`${next.name} was deleted`);
 			if (editing) settings.toolServers = settings.toolServers.map((t) => (t.id === next.id ? next : t));
 			else if (settings.toolServers.some((t) => t.name === next.name)) throw new Error(`A tool server named ${next.name} already exists`);
@@ -72,7 +87,7 @@
 	// What the server still needs, the first thing missing for its kind
 	const missing = $derived.by(() => {
 		if (!s.name.trim()) return 'Name the server';
-		if (s.kind === ToolServerKind.SEARCH && s.provider === 'brave' && !s.braveKey.trim() && !draft?.braveKey) return 'Enter the Brave API key';
+		if (s.kind === ToolServerKind.SEARCH && s.provider === 'brave' && !s.braveKey.trim() && !s.braveKeySet) return 'Enter the Brave API key';
 		if (s.kind === ToolServerKind.SEARCH && s.provider !== 'brave' && !s.searxngUrl.trim()) return 'Enter the SearXNG URL';
 		if (s.kind === ToolServerKind.STDIO && !s.command.trim()) return 'Enter the command';
 		if (s.kind === ToolServerKind.HTTP && !s.url.trim()) return 'Enter the URL';
@@ -96,9 +111,9 @@
 		{#if s.kind === ToolServerKind.SEARCH}
 			<FormSection title="Search">
 				<FieldRow>
-					<Segmented bind:value={s.provider} options={[{ value: 'searxng', label: 'SearXNG' }, { value: 'brave', label: 'Brave' }]} label="Provider" />
+					<Segmented bind:value={s.provider} options={[{ value: 'searxng', label: 'SearXNG' }, { value: 'brave', label: 'Brave' }]} label="Provider" onchange={pickProvider} />
 					{#if s.provider === 'brave'}
-						<Secret bind:value={s.braveKey} label="Brave key" required />
+						<Secret bind:value={s.braveKey} set={s.braveKeySet} label="Brave key" required={!s.braveKeySet} />
 					{:else}
 						<Text bind:value={s.searxngUrl} label="SearXNG URL" info="Requires JSON output to be enabled" type="url" required />
 					{/if}
@@ -110,14 +125,14 @@
 					<Text bind:value={s.command} label="Command" mono required />
 					<Chips bind:value={s.args} label="Arguments" />
 				</FieldRow>
-				<KeyValues bind:value={s.env} label="Environment" secret />
+				<KeyValues bind:value={s.env} bind:setKeys={s.envKeysSet} label="Environment" secret />
 			</FormSection>
 		{:else if s.kind === ToolServerKind.HTTP}
 			<FormSection title="Endpoint">
 				<FieldRow>
 					<Text bind:value={s.url} label="URL" type="url" required />
 				</FieldRow>
-				<KeyValues bind:value={s.headers} label="Headers" secret />
+				<KeyValues bind:value={s.headers} bind:setKeys={s.headerKeysSet} label="Headers" secret />
 			</FormSection>
 		{/if}
 		<FormSection title="Tools">

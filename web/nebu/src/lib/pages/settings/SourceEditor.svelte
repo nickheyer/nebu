@@ -29,6 +29,7 @@
 	const provider = $derived(providers.find((p) => p.kind === kind));
 	const fields = $derived(status?.capabilities?.fields.length ? status.capabilities.fields : (provider?.fields ?? []));
 	let config = $state<Record<string, string>>(untrack(() => withDefaults(fields, draft?.config ?? {})));
+	let secretSet = $state<string[]>(untrack(() => [...(draft?.secretFieldsSet ?? [])]));
 	const providerOptions = $derived.by(() => {
 		const list = providers.map((p) => ({ value: p.kind, label: p.name, description: p.description }));
 		if (!list.some((o) => o.value === kind)) list.push({ value: kind, label: status?.capabilities?.name || enumLabel(SourceKindSchema, kind), description: '' });
@@ -56,7 +57,8 @@
 		const set = Object.entries(config)
 			.filter(([, v]) => v !== '' && v !== undefined)
 			.sort(([a], [b]) => a.localeCompare(b));
-		return JSON.stringify([kind, id.trim(), name.trim(), set]);
+		const secrets = [...secretSet].sort();
+		return JSON.stringify([kind, id.trim(), name.trim(), set, secrets]);
 	}
 
 	function pickProvider(k: SourceKind | undefined) {
@@ -64,6 +66,7 @@
 		if (!p) return;
 		kind = p.kind;
 		config = withDefaults(p.fields, {});
+		secretSet = [];
 	}
 
 	function discard() {
@@ -75,6 +78,7 @@
 		id = draft.id;
 		name = draft.name;
 		config = withDefaults(fields, draft.config);
+		secretSet = [...(draft.secretFieldsSet ?? [])];
 	}
 
 	async function remove() {
@@ -91,7 +95,13 @@
 		saving = true;
 		error = undefined;
 		try {
-			const source = create(SourceSchema, { id: id.trim(), kind, name: name.trim() || id.trim(), config: { ...config } });
+			const source = create(SourceSchema, {
+				id: id.trim(),
+				kind,
+				name: name.trim() || id.trim(),
+				config: { ...config },
+				secretFieldsSet: editing ? [...secretSet] : []
+			});
 			if (editing) await rpc.sources.updateSource({ source });
 			else await rpc.sources.createSource({ source });
 			toast.success(editing ? `Saved ${source.id}` : `Created ${source.id}`);
@@ -122,7 +132,7 @@
 	</FormSection>
 	{#if fields.length}
 		<FormSection title="Configuration">
-			<ConfigFields {fields} bind:values={config} />
+			<ConfigFields {fields} bind:values={config} bind:secretSet />
 		</FormSection>
 	{/if}
 </Stack>

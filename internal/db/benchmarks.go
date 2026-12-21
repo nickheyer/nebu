@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,9 +47,23 @@ func (d *DB) PutBenchmark(ctx context.Context, run *v1.BenchmarkRun) error {
 	if err != nil {
 		return err
 	}
-	_, err = d.sql.ExecContext(ctx, `INSERT OR REPLACE INTO benchmarks
+	_, err = d.sql.ExecContext(ctx, `INSERT INTO benchmarks
 		(id, name, kind, state, task_id, slot_id, instance_id, repo, weight_group, runtime_id, install_id, created_at, finished_at, record)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			name = excluded.name,
+			kind = excluded.kind,
+			state = excluded.state,
+			task_id = excluded.task_id,
+			slot_id = excluded.slot_id,
+			instance_id = excluded.instance_id,
+			repo = excluded.repo,
+			weight_group = excluded.weight_group,
+			runtime_id = excluded.runtime_id,
+			install_id = excluded.install_id,
+			created_at = excluded.created_at,
+			finished_at = excluded.finished_at,
+			record = excluded.record`,
 		run.GetId(), run.GetName(), int32(run.GetKind()), int32(run.GetState()),
 		run.GetTaskId(), run.GetSlotId(), run.GetInstanceId(),
 		run.GetRepo(), run.GetGroup(), run.GetRuntimeId(), run.GetInstallId(),
@@ -140,4 +155,113 @@ func scanBenchmark(rows *sql.Rows) (*v1.BenchmarkRun, error) {
 		return nil, fmt.Errorf("benchmark %s record: %w", id, err)
 	}
 	return run, nil
+}
+
+// PutBenchmarkTelemetry replaces all persisted hardware telemetry samples for benchmarkID.
+func (d *DB) PutBenchmarkTelemetry(ctx context.Context, benchmarkID string, samples []*v1.BenchmarkTelemetrySample) error {
+	if benchmarkID == "" {
+		return errors.New("benchmark telemetry has no benchmark id")
+	}
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM benchmark_telemetry WHERE benchmark_id = ?`, benchmarkID); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if len(samples) > 0 {
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO benchmark_telemetry (benchmark_id, seq, timestamp_ms, phase, trial_name, payload) VALUES (?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			tx.Rollback()
+			return err
+		}
+		for i, s := range samples {
+			if s == nil {
+				continue
+			}
+			payload, err := proto.Marshal(s)
+			if err != nil {
+				stmt.Close()
+				tx.Rollback()
+				return err
+			}
+			if _, err := stmt.ExecContext(ctx, benchmarkID, i, s.GetTimestampMs(), telemetryPhaseKey(s.GetPhase()), s.GetTrialName(), payload); err != nil {
+				stmt.Close()
+				tx.Rollback()
+				return err
+			}
+		}
+		if err := stmt.Close(); err != nil {
+			tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ListBenchmarkTelemetry returns persisted hardware telemetry samples for benchmarkID in sequence order.
+// When phase is non-zero, only samples matching phase are returned. When deviceID is non-empty, each
+// sample's GPU slice is filtered to matching devices.
+func (d *DB) ListBenchmarkTelemetry(ctx context.Context, benchmarkID string, phase v1.BenchmarkPhase, deviceID string) ([]*v1.BenchmarkTelemetrySample, error) {
+	if benchmarkID == "" {
+		return nil, errors.New("benchmark telemetry query has no benchmark id")
+	}
+	query := `SELECT seq, payload FROM benchmark_telemetry WHERE benchmark_id = ?`
+	args := []any{benchmarkID}
+	if phase != v1.BenchmarkPhase_BENCHMARK_PHASE_UNSPECIFIED {
+		query += ` AND phase = ?`
+		args = append(args, telemetryPhaseKey(phase))
+	}
+	query += ` ORDER BY seq ASC`
+	items, err := list(ctx, d, query, scanTelemetrySample, args...)
+	if err != nil {
+		return nil, err
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" {
+		return items, nil
+	}
+	filtered := make([]*v1.BenchmarkTelemetrySample, 0, len(items))
+	for _, s := range items {
+		if len(s.GetGpus()) == 0 {
+			if s.GetCpu() != nil {
+				filtered = append(filtered, s)
+			}
+			continue
+		}
+		var kept []*v1.GpuTelemetrySample
+		for _, g := range s.GetGpus() {
+			idxStr := strconv.FormatUint(uint64(g.GetDeviceIndex()), 10)
+			if g.GetDeviceId() == deviceID || idxStr == deviceID || "gpu"+idxStr == deviceID {
+				kept = append(kept, g)
+			}
+		}
+		if len(kept) == 0 && s.GetCpu() == nil {
+			continue
+		}
+		s.Gpus = kept
+		filtered = append(filtered, s)
+	}
+	return filtered, nil
+}
+
+func telemetryPhaseKey(p v1.BenchmarkPhase) string {
+	if p == v1.BenchmarkPhase_BENCHMARK_PHASE_UNSPECIFIED {
+		return ""
+	}
+	return enumCol(p)
+}
+
+func scanTelemetrySample(rows *sql.Rows) (*v1.BenchmarkTelemetrySample, error) {
+	var seq int
+	var payload []byte
+	if err := rows.Scan(&seq, &payload); err != nil {
+		return nil, err
+	}
+	sample := &v1.BenchmarkTelemetrySample{}
+	if err := proto.Unmarshal(payload, sample); err != nil {
+		return nil, fmt.Errorf("benchmark telemetry sample %d: %w", seq, err)
+	}
+	return sample, nil
 }

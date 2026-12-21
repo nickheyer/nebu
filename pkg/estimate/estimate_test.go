@@ -3,8 +3,10 @@ package estimate_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1208,27 +1210,35 @@ func TestSparseMoELayerIndexCutoff(t *testing.T) {
 			t.Fatalf("explicit n_cpu_moe=10: verdict=%s dev=%d host=%d n_cpu_moe=%q", plan.GetVerdict(), dev, hosted, plan.GetParams()["n_cpu_moe"])
 		}
 
-		// n_cpu_moe <= 0 keeps every MoE block on device.
+		// Explicit n_cpu_moe <= first MoE layer keeps every MoE block on device while preserving the requested value.
 		for _, v := range []int64{0, -1, 3} {
 			plan, err = p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": v})))
 			if err != nil {
 				t.Fatal(err)
 			}
 			dev, hosted = expertCounts(plan)
-			if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_FITS || dev != 58 || hosted != 0 || plan.GetParams()["n_cpu_moe"] != "0" {
-				t.Fatalf("explicit n_cpu_moe=%d: verdict=%s dev=%d host=%d n_cpu_moe=%q", v, plan.GetVerdict(), dev, hosted, plan.GetParams()["n_cpu_moe"])
+			wantRaw := strconv.FormatInt(v, 10)
+			if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_FITS || dev != 58 || hosted != 0 || plan.GetParams()["n_cpu_moe"] != wantRaw || plan.GetRequestedParams()["n_cpu_moe"] != wantRaw || plan.GetEffectiveParams()["n_cpu_moe"] != wantRaw || plan.GetRecommendedParams()["n_cpu_moe"] != "0" {
+				t.Fatalf("explicit n_cpu_moe=%d: verdict=%s dev=%d host=%d params=%q req=%q eff=%q rec=%q", v, plan.GetVerdict(), dev, hosted, plan.GetParams()["n_cpu_moe"], plan.GetRequestedParams()["n_cpu_moe"], plan.GetEffectiveParams()["n_cpu_moe"], plan.GetRecommendedParams()["n_cpu_moe"])
+			}
+			if len(plan.GetDeviceExpertLayers()) != 58 || len(plan.GetHostExpertLayers()) != 0 {
+				t.Fatalf("explicit n_cpu_moe=%d: dev_layers=%d host_layers=%d", v, len(plan.GetDeviceExpertLayers()), len(plan.GetHostExpertLayers()))
 			}
 		}
 
-		// n_cpu_moe past max layer puts every MoE block on host and emits maxLayer+1 ("61").
+		// Explicit n_cpu_moe past max layer puts every MoE block on host while preserving the requested value.
 		for _, v := range []int64{61, 200} {
 			plan, err = p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": v})))
 			if err != nil {
 				t.Fatal(err)
 			}
 			dev, hosted = expertCounts(plan)
-			if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 0 || hosted != 58 || plan.GetParams()["n_cpu_moe"] != "61" {
-				t.Fatalf("explicit n_cpu_moe=%d: verdict=%s dev=%d host=%d n_cpu_moe=%q", v, plan.GetVerdict(), dev, hosted, plan.GetParams()["n_cpu_moe"])
+			wantRaw := strconv.FormatInt(v, 10)
+			if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 0 || hosted != 58 || plan.GetParams()["n_cpu_moe"] != wantRaw || plan.GetRequestedParams()["n_cpu_moe"] != wantRaw || plan.GetEffectiveParams()["n_cpu_moe"] != wantRaw || plan.GetRecommendedParams()["n_cpu_moe"] != "0" {
+				t.Fatalf("explicit n_cpu_moe=%d: verdict=%s dev=%d host=%d params=%q req=%q eff=%q rec=%q", v, plan.GetVerdict(), dev, hosted, plan.GetParams()["n_cpu_moe"], plan.GetRequestedParams()["n_cpu_moe"], plan.GetEffectiveParams()["n_cpu_moe"], plan.GetRecommendedParams()["n_cpu_moe"])
+			}
+			if len(plan.GetDeviceExpertLayers()) != 0 || len(plan.GetHostExpertLayers()) != 58 {
+				t.Fatalf("explicit n_cpu_moe=%d: dev_layers=%d host_layers=%d", v, len(plan.GetDeviceExpertLayers()), len(plan.GetHostExpertLayers()))
 			}
 		}
 
@@ -1274,7 +1284,8 @@ func TestSparseMoELayerIndexCutoff(t *testing.T) {
 		}
 		d := sparseMoEDescriptor(52, moe, 50*mib, 500*mib)
 
-		// Explicit n_cpu_moe=41 leaves the 6 MoE blocks with layer >= 41 on GPU rather than clamping 36 - 41 -> 0.
+		// Explicit n_cpu_moe=41 leaves the 6 MoE blocks with layer >= 41 on GPU, preserves requested/effective "41",
+		// records exact device/host expert layer indices, and reports unconstrained recommendation separately.
 		plan, err := p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": int64(41)})))
 		if err != nil {
 			t.Fatal(err)
@@ -1283,32 +1294,231 @@ func TestSparseMoELayerIndexCutoff(t *testing.T) {
 		if plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 6 || hosted != 30 {
 			t.Fatalf("explicit n_cpu_moe=41: verdict=%s dev=%d host=%d (want dev=6 host=30)", plan.GetVerdict(), dev, hosted)
 		}
-		// Smallest layer-index cutoff that places the same 30 host items (max host layer 39) on CPU is 40.
-		if plan.GetParams()["n_cpu_moe"] != "40" {
-			t.Fatalf("n_cpu_moe = %q, want %q", plan.GetParams()["n_cpu_moe"], "40")
+		if plan.GetParams()["n_cpu_moe"] != "41" || plan.GetRequestedParams()["n_cpu_moe"] != "41" || plan.GetEffectiveParams()["n_cpu_moe"] != "41" {
+			t.Fatalf("explicit n_cpu_moe=41 not preserved: params=%q requested=%q effective=%q", plan.GetParams()["n_cpu_moe"], plan.GetRequestedParams()["n_cpu_moe"], plan.GetEffectiveParams()["n_cpu_moe"])
+		}
+		if plan.GetRecommendedParams()["n_cpu_moe"] != "0" {
+			t.Fatalf("recommended n_cpu_moe on roomy host = %q, want %q", plan.GetRecommendedParams()["n_cpu_moe"], "0")
+		}
+		wantDevLayers := []int32{41, 43, 45, 47, 49, 51}
+		if !slices.Equal(plan.GetDeviceExpertLayers(), wantDevLayers) || len(plan.GetHostExpertLayers()) != 30 || plan.GetHostExpertLayers()[0] != 1 || plan.GetHostExpertLayers()[29] != 39 {
+			t.Fatalf("expert layers: dev=%v host=%v", plan.GetDeviceExpertLayers(), plan.GetHostExpertLayers())
+		}
+
+		// Explicit n_cpu_moe=41 on a tight device where planner auto-fit recommends a different cutoff (e.g. 36 -> fits ~10 blocks).
+		need6 := estimate.PlannedDevice(plan)
+		midDev := uint64(float64(need6+2200*mib) / 0.95)
+		pinnedMid, err := p.Plan(input(d, host(midDev, 256*gib), defaults(params, map[string]any{"n_cpu_moe": int64(41)})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pinnedMid.GetRequestedParams()["n_cpu_moe"] != "41" || pinnedMid.GetEffectiveParams()["n_cpu_moe"] != "41" || pinnedMid.GetParams()["n_cpu_moe"] != "41" {
+			t.Fatalf("pinned mid-device: req=%q eff=%q params=%q", pinnedMid.GetRequestedParams()["n_cpu_moe"], pinnedMid.GetEffectiveParams()["n_cpu_moe"], pinnedMid.GetParams()["n_cpu_moe"])
+		}
+		if pinnedMid.GetRecommendedParams()["n_cpu_moe"] == "41" || pinnedMid.GetRecommendedParams()["n_cpu_moe"] == "" {
+			t.Fatalf("expected different unconstrained recommendation on mid-device, got %v", pinnedMid.GetRecommendedParams())
 		}
 
 		// Auto-solve sized to hold all 52 layers + 6 MoE blocks emits layer cutoff "40", not expert count "30".
-		need6 := estimate.PlannedDevice(plan)
 		tightDev := uint64(float64(need6+250*mib) / 0.95)
 		solved, err := p.Plan(input(d, host(tightDev, 256*gib), defaults(params, nil)))
 		if err != nil {
 			t.Fatal(err)
 		}
 		dev, hosted = expertCounts(solved)
-		if solved.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 6 || hosted != 30 || solved.GetParams()["n_cpu_moe"] != "40" {
-			t.Fatalf("auto-solve NemoChonk: verdict=%s dev=%d host=%d n_cpu_moe=%q (want 40)", solved.GetVerdict(), dev, hosted, solved.GetParams()["n_cpu_moe"])
+		if solved.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL || dev != 6 || hosted != 30 || solved.GetParams()["n_cpu_moe"] != "40" || solved.GetRecommendedParams()["n_cpu_moe"] != "40" {
+			t.Fatalf("auto-solve NemoChonk: verdict=%s dev=%d host=%d n_cpu_moe=%q rec=%q (want 40)", solved.GetVerdict(), dev, hosted, solved.GetParams()["n_cpu_moe"], solved.GetRecommendedParams()["n_cpu_moe"])
+		}
+		if !slices.Equal(solved.GetDeviceExpertLayers(), wantDevLayers) || len(solved.GetHostExpertLayers()) != 30 {
+			t.Fatalf("auto-solve expert layers: dev=%v host=%d", solved.GetDeviceExpertLayers(), len(solved.GetHostExpertLayers()))
 		}
 
 		// Partial n_gpu_layers limits GPU experts to those whose layer sits on GPU:
 		// n_gpu_layers=12 places output + layers 41..51 (11 layers), which hold only 6 MoE blocks.
+		// Explicit n_cpu_moe=0 and n_gpu_layers=12 stay preserved in params/requested/effective.
 		partial, err := p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_gpu_layers": int64(12), "n_cpu_moe": int64(0)})))
 		if err != nil {
 			t.Fatal(err)
 		}
 		dev, hosted = expertCounts(partial)
-		if dev != 6 || hosted != 30 || partial.GetParams()["n_cpu_moe"] != "40" {
-			t.Fatalf("partial layers with sparse MoE: dev=%d host=%d n_cpu_moe=%q", dev, hosted, partial.GetParams()["n_cpu_moe"])
+		if dev != 6 || hosted != 30 || partial.GetParams()["n_cpu_moe"] != "0" || partial.GetParams()["n_gpu_layers"] != "12" || partial.GetRecommendedParams()["n_gpu_layers"] != "53" || partial.GetRecommendedParams()["n_cpu_moe"] != "0" {
+			t.Fatalf("partial layers with sparse MoE: dev=%d host=%d params=%v rec=%v", dev, hosted, partial.GetParams(), partial.GetRecommendedParams())
+		}
+		if !slices.Equal(partial.GetDeviceExpertLayers(), wantDevLayers) || len(partial.GetHostExpertLayers()) != 30 {
+			t.Fatalf("partial layers expert split: dev=%v host=%d", partial.GetDeviceExpertLayers(), len(partial.GetHostExpertLayers()))
+		}
+
+		// FIT_VERDICT_NO waterfall preserves explicit requested placement params without clobbering.
+		noFit, err := p.Plan(input(d, host(2*gib, 4*gib), defaults(params, map[string]any{"n_gpu_layers": int64(99), "n_cpu_moe": int64(41)})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if noFit.GetVerdict() != v1.FitVerdict_FIT_VERDICT_NO {
+			t.Fatalf("expected FIT_VERDICT_NO, got %s", noFit.GetVerdict())
+		}
+		if noFit.GetParams()["n_gpu_layers"] != "99" || noFit.GetParams()["n_cpu_moe"] != "41" ||
+			noFit.GetRequestedParams()["n_gpu_layers"] != "99" || noFit.GetRequestedParams()["n_cpu_moe"] != "41" ||
+			noFit.GetEffectiveParams()["n_gpu_layers"] != "99" || noFit.GetEffectiveParams()["n_cpu_moe"] != "41" {
+			t.Fatalf("waterfall clobbered explicit params: params=%v req=%v eff=%v", noFit.GetParams(), noFit.GetRequestedParams(), noFit.GetEffectiveParams())
+		}
+	})
+
+	t.Run("unindexed expert groups", func(t *testing.T) {
+		// Unindexed expert groups without layer numbers do not all spill to host on n_cpu_moe=1.
+		d := &v1.Descriptor{
+			Architecture: "deepseek2",
+			Family:       "default",
+			Params: map[string]float64{
+				"n_layer": 8, "n_head_kv": 8, "head_dim": 128, "head_dim_v": 128, "n_embd": 4096, "n_vocab": 32000,
+			},
+			ExpertLayers: []int32{2, 3, 4, 5, 6, 7},
+		}
+		for i := int32(0); i < 8; i++ {
+			d.Groups = append(d.Groups, &v1.TensorGroup{Id: fmt.Sprintf("layer.%d", i), Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: i, Bytes: 50 * mib})
+		}
+		for i := 0; i < 6; i++ {
+			d.Groups = append(d.Groups, &v1.TensorGroup{Id: fmt.Sprintf("experts.u%d", i), Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: -1, Bytes: 500 * mib})
+		}
+		// Cutoff 4 against ExpertLayers [2,3,4,5,6,7] puts layers 2,3 on host (2) and layers 4,5,6,7 on device (4).
+		plan, err := p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": int64(4)})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, hosted := expertCounts(plan)
+		if dev != 4 || hosted != 2 || plan.GetParams()["n_cpu_moe"] != "4" {
+			t.Fatalf("unindexed with ExpertLayers: dev=%d host=%d params=%q", dev, hosted, plan.GetParams()["n_cpu_moe"])
+		}
+		if !slices.Equal(plan.GetDeviceExpertLayers(), []int32{4, 5, 6, 7}) || !slices.Equal(plan.GetHostExpertLayers(), []int32{2, 3}) {
+			t.Fatalf("unindexed expert layer split: dev=%v host=%v", plan.GetDeviceExpertLayers(), plan.GetHostExpertLayers())
+		}
+
+		// Without ExpertLayers metadata, unindexed experts fall back to count-based spill instead of zeroing all on n=1.
+		d.ExpertLayers = nil
+		plan, err = p.Plan(input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"n_cpu_moe": int64(1)})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, hosted = expertCounts(plan)
+		if dev != 5 || hosted != 1 || plan.GetParams()["n_cpu_moe"] != "1" {
+			t.Fatalf("unindexed without ExpertLayers: dev=%d host=%d params=%q", dev, hosted, plan.GetParams()["n_cpu_moe"])
+		}
+	})
+
+	t.Run("cpu_moe with fit off keeps experts on host", func(t *testing.T) {
+		moe := []int{3, 4, 5, 6, 7}
+		d := sparseMoEDescriptor(8, moe, 50*mib, 500*mib)
+		in := input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"cpu_moe": true, "fit": "off"}))
+		in.Requested = map[string]string{"cpu_moe": "true", "fit": "off"}
+		plan, err := p.Plan(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, hosted := expertCounts(plan)
+		if dev != 0 || hosted != 5 || plan.GetParams()["n_cpu_moe"] == "0" {
+			t.Fatalf("cpu_moe+fit=off: dev=%d host=%d params=%v", dev, hosted, plan.GetParams())
+		}
+		if len(plan.GetDeviceExpertLayers()) != 0 || !slices.Equal(plan.GetHostExpertLayers(), []int32{3, 4, 5, 6, 7}) {
+			t.Fatalf("cpu_moe+fit=off expert layers: dev=%v host=%v", plan.GetDeviceExpertLayers(), plan.GetHostExpertLayers())
+		}
+		if plan.GetRecommendedParams()["n_cpu_moe"] != "0" {
+			t.Fatalf("recommended n_cpu_moe on roomy host = %q, want 0", plan.GetRecommendedParams()["n_cpu_moe"])
+		}
+	})
+
+	t.Run("cpu_moe overrides explicit n_cpu_moe in effective params and contradiction detail", func(t *testing.T) {
+		moe := []int{3, 4, 5, 6, 7}
+		d := sparseMoEDescriptor(8, moe, 50*mib, 500*mib)
+
+		in := input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"cpu_moe": true, "n_cpu_moe": int64(5)}))
+		in.Requested = map[string]string{"cpu_moe": "true", "n_cpu_moe": "5"}
+		plan, err := p.Plan(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dev, hosted := expertCounts(plan)
+		if dev != 0 || hosted != 5 {
+			t.Fatalf("cpu_moe+n_cpu_moe=5: dev=%d host=%d", dev, hosted)
+		}
+		if plan.GetRequestedParams()["n_cpu_moe"] != "5" {
+			t.Fatalf("requested n_cpu_moe = %q, want 5", plan.GetRequestedParams()["n_cpu_moe"])
+		}
+		if plan.GetParams()["n_cpu_moe"] != "8" || plan.GetEffectiveParams()["n_cpu_moe"] != "8" {
+			t.Fatalf("effective n_cpu_moe must reflect cpu_moe override (8), got params=%q effective=%q", plan.GetParams()["n_cpu_moe"], plan.GetEffectiveParams()["n_cpu_moe"])
+		}
+
+		// Under PLACEMENT_DEVICE with cpu_moe=true and explicit n_cpu_moe=0, contradiction reports the actual override (8), not 0.
+		devIn := input(d, host(80*gib, 256*gib), defaults(params, map[string]any{"cpu_moe": true, "n_cpu_moe": int64(0)}))
+		devIn.Requested = map[string]string{"cpu_moe": "true", "n_cpu_moe": "0"}
+		devIn.Placement = v1.Placement_PLACEMENT_DEVICE
+		contra, err := p.Plan(devIn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if contra.GetVerdict() != v1.FitVerdict_FIT_VERDICT_NO || !strings.Contains(contra.GetDetail(), "n_cpu_moe 8") {
+			t.Fatalf("cpu_moe+n_cpu_moe=0 contradiction: verdict=%s detail=%q", contra.GetVerdict(), contra.GetDetail())
+		}
+		if contra.GetEffectiveParams()["n_cpu_moe"] != "8" {
+			t.Fatalf("contradiction effective n_cpu_moe = %q, want 8", contra.GetEffectiveParams()["n_cpu_moe"])
+		}
+	})
+
+	t.Run("solved handles single unindexed expert group and mixed buckets", func(t *testing.T) {
+		// Single combined unindexed expert group with ExpertLayers [2..7] spilling to host must emit n_cpu_moe=8 (not 1).
+		single := &v1.Descriptor{
+			Architecture: "deepseek2",
+			Family:       "default",
+			Params: map[string]float64{
+				"n_layer": 8, "n_embd": 4096, "n_head": 32, "n_head_kv": 8, "head_dim": 128, "n_ctx_train": 8192,
+				"n_expert": 64, "n_expert_used": 6,
+			},
+			ExpertLayers: []int32{2, 3, 4, 5, 6, 7},
+			Groups: []*v1.TensorGroup{
+				{Id: "embedding", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EMBEDDING, Layer: -1, Bytes: 256 * mib},
+				{Id: "output", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_OUTPUT, Layer: -1, Bytes: 256 * mib},
+				{Id: "experts", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: -1, Bytes: 12 * gib},
+			},
+		}
+		for i := 0; i < 8; i++ {
+			single.Groups = append(single.Groups, &v1.TensorGroup{
+				Id: fmt.Sprintf("layer.%d", i), Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: int32(i), Bytes: 100 * mib,
+			})
+		}
+		plan, err := p.Plan(input(single, host(4*gib, 64*gib), defaults(params, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.GetParams()["n_cpu_moe"] != "8" {
+			t.Fatalf("single unindexed expert group spilled to host: n_cpu_moe=%q, want 8", plan.GetParams()["n_cpu_moe"])
+		}
+
+		// Mixed bucket (one unindexed group + indexed groups at layers 3, 5, 7) spilling all experts emits 8 (max indexed + 1).
+		mixed := &v1.Descriptor{
+			Architecture: "deepseek2",
+			Family:       "default",
+			Params: map[string]float64{
+				"n_layer": 8, "n_embd": 4096, "n_head": 32, "n_head_kv": 8, "head_dim": 128, "n_ctx_train": 8192,
+				"n_expert": 64, "n_expert_used": 6,
+			},
+			Groups: []*v1.TensorGroup{
+				{Id: "embedding", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EMBEDDING, Layer: -1, Bytes: 256 * mib},
+				{Id: "output", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_OUTPUT, Layer: -1, Bytes: 256 * mib},
+				{Id: "experts.shared", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: -1, Bytes: 4 * gib},
+				{Id: "experts.3", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: 3, Bytes: 4 * gib},
+				{Id: "experts.5", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: 5, Bytes: 4 * gib},
+				{Id: "experts.7", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: 7, Bytes: 4 * gib},
+			},
+		}
+		for i := 0; i < 8; i++ {
+			mixed.Groups = append(mixed.Groups, &v1.TensorGroup{
+				Id: fmt.Sprintf("layer.%d", i), Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: int32(i), Bytes: 100 * mib,
+			})
+		}
+		plan, err = p.Plan(input(mixed, host(4*gib, 64*gib), defaults(params, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.GetParams()["n_cpu_moe"] != "8" {
+			t.Fatalf("mixed expert bucket spilled to host: n_cpu_moe=%q, want 8", plan.GetParams()["n_cpu_moe"])
 		}
 	})
 }
@@ -1400,6 +1610,18 @@ func TestComputeBytesAndUBatchWarning(t *testing.T) {
 	}
 	if projPlan.GetComputeBytes() != 6*gib || projPlan.GetParams()["n_ubatch"] != "2048" || projPlan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_PARTIAL {
 		t.Fatalf("projected plan: compute=%d ubatch=%q verdict=%s", projPlan.GetComputeBytes(), projPlan.GetParams()["n_ubatch"], projPlan.GetVerdict())
+	}
+
+	// Projected plan with ProjectedCompute=0 must stay 0 rather than falling back to the unprojected formula.
+	zeroProj := input(d, host(96*gib, 256*gib), defaults(params, map[string]any{"n_ctx": int64(65536), "n_ubatch": int64(2048)}))
+	zeroProj.Projected = true
+	zeroProj.ProjectedCompute = 0
+	zeroPlan, err := p.Plan(zeroProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if zeroPlan.GetComputeBytes() != 0 {
+		t.Fatalf("projected plan with ProjectedCompute=0 fell back to formula: got %d, want 0", zeroPlan.GetComputeBytes())
 	}
 	warn := p.PlanWarning(projIn, projPlan)
 	for _, want := range []string{"6.0 GB", "n_ubatch=2048", "512", "4.5 GB", "~4 expert blocks"} {

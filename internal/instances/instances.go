@@ -30,6 +30,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/launch"
 	"github.com/nickheyer/nebu/pkg/proc"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/snapshot"
 	"github.com/nickheyer/nebu/pkg/sources"
@@ -160,6 +161,8 @@ type Manager struct {
 	CUDAPIDs func(root int) ([]int, error)
 	// Reads post-launch CPU affinity and NUMA memory distribution, affinity.Measure unless a test replaces it
 	MeasureAffinity func(pid int) affinity.Observed
+	// Reads process-tree host RSS bytes, proc.TreeRSS unless a test replaces it
+	MeasureHostRSS func(pid int) uint64
 	// Longest wait for requests in flight before a process stops
 	DrainTimeout time.Duration
 	Events       *events.Bus
@@ -340,7 +343,7 @@ func (m *Manager) create(ctx context.Context, p *prepared) (*v1.Instance, *v1.Ta
 	if err := m.DB.PutInstance(context.Background(), in.snapshot()); err != nil {
 		m.Log.Warn("instance record write failed", "id", rec.GetId(), "err", err)
 	}
-	m.Events.Publish(v1.EventKind_EVENT_KIND_INSTANCE, v1.EventAction_EVENT_ACTION_CREATED, rec.GetId(), in.snapshot())
+	m.Events.Publish(v1.EventKind_EVENT_KIND_INSTANCE, v1.EventAction_EVENT_ACTION_CREATED, rec.GetId(), Sanitize(in.snapshot()))
 	if err := m.register(ctx, in, stringParams(p.params)); err != nil {
 		in.update(func(r *v1.Instance) {
 			r.State, r.Error, r.StoppedAt, r.DesiredRunning = v1.InstanceState_INSTANCE_STATE_FAILED, err.Error(), timestamppb.Now(), false
@@ -392,6 +395,7 @@ func (m *Manager) Apply(ctx context.Context, id string, req *v1.RunRequest) (*v1
 		gen = r.Generation
 		r.Request = proto.Clone(p.req).(*v1.RunRequest)
 		r.InstallId, r.RuntimeId, r.Plan = p.install.GetId(), p.rt.ID(), p.plan
+		r.Allocation = nil
 		r.Conditions = SetCondition(r.Conditions, CondScheduled, true, ReasonPlanned, planDetail(p), gen)
 	})
 	p.generation = gen
@@ -1056,4 +1060,79 @@ func deviceFree(p *v1.HostProfile) int64 {
 // Reports whether an instance state is final
 func Terminal(s v1.InstanceState) bool {
 	return s == v1.InstanceState_INSTANCE_STATE_STOPPED || s == v1.InstanceState_INSTANCE_STATE_FAILED
+}
+
+// Sanitize returns a copy of in with secret runtime parameters, launch
+// command arguments, errors, and embedded request fields redacted.
+func Sanitize(in *v1.Instance) *v1.Instance {
+	if in == nil {
+		return nil
+	}
+	out := proto.Clone(in).(*v1.Instance)
+	if len(out.Params) > 0 {
+		out.Params = redact.Params(out.Params)
+	}
+	if len(out.Command) > 0 {
+		out.Command = redact.Args(out.Command)
+	}
+	if out.Error != "" {
+		out.Error = redact.String(out.Error)
+	}
+	out.Request = SanitizeRunRequest(out.Request)
+	out.Plan = SanitizePlan(out.Plan)
+	sanitizeSeatSpec(out.Seat)
+	for _, r := range out.Ranks {
+		if len(r.GetCommand()) > 0 {
+			r.Command = redact.Args(r.Command)
+		}
+	}
+	return out
+}
+
+// SanitizeRunRequest returns a copy of req with secret parameters and launch
+// arguments redacted.
+func SanitizeRunRequest(req *v1.RunRequest) *v1.RunRequest {
+	if req == nil {
+		return nil
+	}
+	out := proto.Clone(req).(*v1.RunRequest)
+	if len(out.Params) > 0 {
+		out.Params = redact.Params(out.Params)
+	}
+	if out.Args != "" {
+		out.Args = redact.String(out.Args)
+	}
+	sanitizeSeatSpec(out.Seat)
+	return out
+}
+
+// SanitizePlan returns a copy of plan with secret parameters redacted across all parameter maps.
+func SanitizePlan(plan *v1.MemoryPlan) *v1.MemoryPlan {
+	if plan == nil {
+		return nil
+	}
+	out := proto.Clone(plan).(*v1.MemoryPlan)
+	if len(out.Params) > 0 {
+		out.Params = redact.Params(out.Params)
+	}
+	if len(out.RequestedParams) > 0 {
+		out.RequestedParams = redact.Params(out.RequestedParams)
+	}
+	if len(out.RecommendedParams) > 0 {
+		out.RecommendedParams = redact.Params(out.RecommendedParams)
+	}
+	if len(out.EffectiveParams) > 0 {
+		out.EffectiveParams = redact.Params(out.EffectiveParams)
+	}
+	return out
+}
+
+func sanitizeSeatSpec(seat *v1.SeatSpec) {
+	if seat == nil {
+		return
+	}
+	if seat.Args != "" {
+		seat.Args = redact.String(seat.Args)
+	}
+	seat.Memory = SanitizePlan(seat.Memory)
 }

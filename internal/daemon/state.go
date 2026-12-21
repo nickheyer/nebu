@@ -9,7 +9,11 @@ import (
 
 	"github.com/nickheyer/nebu/internal/auth"
 	"github.com/nickheyer/nebu/internal/db"
+	"github.com/nickheyer/nebu/internal/formations"
+	"github.com/nickheyer/nebu/internal/installs"
+	"github.com/nickheyer/nebu/internal/instances"
 	"github.com/nickheyer/nebu/internal/settings"
+	"github.com/nickheyer/nebu/internal/slots"
 	"github.com/nickheyer/nebu/internal/sso"
 	"github.com/nickheyer/nebu/pkg/config"
 	"github.com/nickheyer/nebu/pkg/events"
@@ -216,10 +220,10 @@ func (d *Daemon) snapshot(ctx context.Context, kinds []v1.EventKind) ([]*v1.Even
 		add(v1.EventKind_EVENT_KIND_TASK, t.GetId(), t)
 	}
 	for _, in := range d.Instances.List(false) {
-		add(v1.EventKind_EVENT_KIND_INSTANCE, in.GetId(), in)
+		add(v1.EventKind_EVENT_KIND_INSTANCE, in.GetId(), instances.Sanitize(in))
 	}
 	for _, s := range d.Slots.List() {
-		add(v1.EventKind_EVENT_KIND_SLOT, s.GetId(), s)
+		add(v1.EventKind_EVENT_KIND_SLOT, s.GetId(), slots.Sanitize(s))
 	}
 	for _, p := range d.Pools.Pools() {
 		add(v1.EventKind_EVENT_KIND_POOL, p.GetId(), p)
@@ -240,7 +244,7 @@ func (d *Daemon) snapshot(ctx context.Context, kinds []v1.EventKind) ([]*v1.Even
 	}
 	add(v1.EventKind_EVENT_KIND_MESH, "mesh", d.Mesh.Status())
 	for _, f := range d.Formations.List(false) {
-		add(v1.EventKind_EVENT_KIND_FORMATION, f.GetId(), f)
+		add(v1.EventKind_EVENT_KIND_FORMATION, f.GetId(), formations.Sanitize(f))
 	}
 	for _, b := range d.Bots.List() {
 		add(v1.EventKind_EVENT_KIND_BOT, b.GetId(), b)
@@ -260,7 +264,7 @@ func (d *Daemon) snapshot(ctx context.Context, kinds []v1.EventKind) ([]*v1.Even
 			return nil, fmt.Errorf("snapshot of builds: %w", err)
 		}
 		for _, b := range list {
-			add(v1.EventKind_EVENT_KIND_BUILD, b.GetId(), b)
+			add(v1.EventKind_EVENT_KIND_BUILD, b.GetId(), installs.SanitizeBuild(b))
 		}
 	}
 	if asked(v1.EventKind_EVENT_KIND_MODEL) {

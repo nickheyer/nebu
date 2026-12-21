@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/nickheyer/nebu/pkg/descriptor"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -808,6 +810,40 @@ type InstallSpeech interface {
 // A runtime whose install names the values some params take.
 type InstallChoices interface {
 	Choices(in *v1.Install) map[string][]string
+}
+
+// InstallParamFlags exposes install-specific CLI flag spellings for parameters whose flags changed across revisions.
+type InstallParamFlags interface {
+	ParamFlags(in *v1.Install) map[string]string
+}
+
+// ParamsForInstall returns a cloned copy of rt's parameters overlaid with install-specific choices and flag spellings.
+func ParamsForInstall(rt Runtime, in *v1.Install) []*v1.Param {
+	base := rt.Params()
+	out := make([]*v1.Param, len(base))
+	for i, p := range base {
+		out[i] = proto.Clone(p).(*v1.Param)
+	}
+	if in == nil {
+		return out
+	}
+	var choices map[string][]string
+	if ic, ok := rt.(InstallChoices); ok {
+		choices = ic.Choices(in)
+	}
+	var flags map[string]string
+	if pf, ok := rt.(InstallParamFlags); ok {
+		flags = pf.ParamFlags(in)
+	}
+	for _, p := range out {
+		if c, ok := choices[p.GetName()]; ok && len(c) > 0 {
+			p.Choices = slices.Clone(c)
+		}
+		if f, ok := flags[p.GetName()]; ok && f != "" {
+			p.Flag = f
+		}
+	}
+	return out
 }
 
 // A runtime whose server cannot bind port zero and must be given a reserved port.

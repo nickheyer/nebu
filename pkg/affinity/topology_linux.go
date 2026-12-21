@@ -26,9 +26,26 @@ func PCINumaNode(pciBusID string) (int, bool) {
 	return defaultSysReader().pciNumaNode(pciBusID)
 }
 
+// PCILocalCPUList returns the compact local CPU range reported by sysfs for pciBusID.
+func PCILocalCPUList(pciBusID string) string {
+	return defaultSysReader().pciLocalCPUList(pciBusID)
+}
+
+// PCIRootComplex returns the PCIe root complex name (such as "pci0000:c0") and the
+// slash-separated PCI bus path from root port to device for pciBusID.
+func PCIRootComplex(pciBusID string) (root, path string) {
+	return defaultSysReader().pciRootComplex(pciBusID)
+}
+
+// PCILinkInfo reads current and maximum PCIe link generation and width from sysfs for pciBusID.
+func PCILinkInfo(pciBusID string) (PCILink, bool) {
+	return defaultSysReader().pciLinkInfo(pciBusID)
+}
+
 type sysReader struct {
 	sysRoot       string
 	procRoot      string
+	cgroupRoot    string
 	probeSyscalls func(allowedNodes []uint32) (cpuOK bool, cpuErr string, memOK bool, memErr string)
 }
 
@@ -36,6 +53,7 @@ func defaultSysReader() sysReader {
 	return sysReader{
 		sysRoot:       "/sys",
 		procRoot:      "/proc",
+		cgroupRoot:    "/sys/fs/cgroup",
 		probeSyscalls: probeSyscalls,
 	}
 }
@@ -54,6 +72,85 @@ func (r sysReader) pciNumaNode(pciBusID string) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+func (r sysReader) pciLocalCPUList(pciBusID string) string {
+	norm := NormalizePCIBusID(pciBusID)
+	if norm == "" {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(r.sysRoot, "bus", "pci", "devices", norm, "local_cpulist"))
+	if err != nil {
+		return ""
+	}
+	raw := strings.TrimSpace(string(data))
+	if ids, err := ParseList(raw); err == nil {
+		return FormatList(ids)
+	}
+	return raw
+}
+
+func (r sysReader) pciRootComplex(pciBusID string) (root, path string) {
+	norm := NormalizePCIBusID(pciBusID)
+	if norm == "" {
+		return "", ""
+	}
+	devPath := filepath.Join(r.sysRoot, "bus", "pci", "devices", norm)
+	resolved, err := filepath.EvalSymlinks(devPath)
+	if err != nil {
+		return "", ""
+	}
+	parts := strings.Split(filepath.ToSlash(resolved), "/")
+	var hops []string
+	for _, seg := range parts {
+		if strings.HasPrefix(seg, "pci") && strings.Contains(seg, ":") {
+			root = seg
+			hops = nil
+			continue
+		}
+		if root != "" && isPCIBDF(seg) {
+			hops = append(hops, seg)
+		}
+	}
+	return root, strings.Join(hops, "/")
+}
+
+func (r sysReader) pciLinkInfo(pciBusID string) (PCILink, bool) {
+	norm := NormalizePCIBusID(pciBusID)
+	if norm == "" {
+		return PCILink{}, false
+	}
+	return readPCILinkDir(filepath.Join(r.sysRoot, "bus", "pci", "devices", norm))
+}
+
+func readPCILinkDir(devDir string) (PCILink, bool) {
+	var link PCILink
+	if data, err := os.ReadFile(filepath.Join(devDir, "current_link_speed")); err == nil {
+		link.CurrentGen = ParsePCIeSpeedGen(string(data))
+	}
+	if data, err := os.ReadFile(filepath.Join(devDir, "max_link_speed")); err == nil {
+		link.MaxGen = ParsePCIeSpeedGen(string(data))
+	}
+	if data, err := os.ReadFile(filepath.Join(devDir, "current_link_width")); err == nil {
+		if n, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32); err == nil {
+			link.CurrentWidth = uint32(n)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(devDir, "max_link_width")); err == nil {
+		if n, err := strconv.ParseUint(strings.TrimSpace(string(data)), 10, 32); err == nil {
+			link.MaxWidth = uint32(n)
+		}
+	}
+	ok := link.CurrentGen > 0 || link.CurrentWidth > 0 || link.MaxGen > 0 || link.MaxWidth > 0
+	return link, ok
+}
+
+func isPCIBDF(seg string) bool {
+	if len(seg) < 10 {
+		return false
+	}
+	parts := strings.Split(seg, ":")
+	return len(parts) == 3 && strings.Contains(parts[2], ".")
 }
 
 func (r sysReader) probeTopology() *v1.NumaTopology {
@@ -85,19 +182,24 @@ func (r sysReader) probeTopology() *v1.NumaTopology {
 		}
 		phys := r.physicalCPUs(cpus)
 		cacheDomains := r.readNodeCacheDomains(cpus, phys)
-		total, free := r.readNodeMeminfo(id)
+		total, free, avail, fileCache := r.readNodeMeminfo(id)
+		distances := r.readNodeDistances(id)
 		nodes = append(nodes, &v1.NumaNode{
-			Id:               id,
-			Cpus:             cpus,
-			PhysicalCpus:     phys,
-			MemoryTotalBytes: total,
-			MemoryFreeBytes:  free,
-			CacheDomains:     cacheDomains,
+			Id:                   id,
+			Cpus:                 cpus,
+			PhysicalCpus:         phys,
+			MemoryTotalBytes:     total,
+			MemoryFreeBytes:      free,
+			MemoryAvailableBytes: avail,
+			MemoryFileCacheBytes: fileCache,
+			Distances:            distances,
+			CacheDomains:         cacheDomains,
 		})
 	}
 
+	cgroupQuota, cgroupEffCPUs := r.readCgroupCPUQuota(allowedCPUs)
 	cpuOK, cpuErr, memOK, memErr := r.probeSyscalls(allowedNodes)
-	return &v1.NumaTopology{
+	topo := &v1.NumaTopology{
 		Nodes:                 nodes,
 		AllowedNodes:          allowedNodes,
 		AllowedCpus:           allowedCPUs,
@@ -105,7 +207,11 @@ func (r sysReader) probeTopology() *v1.NumaTopology {
 		CpuAffinityError:      cpuErr,
 		MemoryPolicyPermitted: memOK,
 		MemoryPolicyError:     memErr,
+		CgroupCpuQuota:        cgroupQuota,
+		CgroupEffectiveCpus:   cgroupEffCPUs,
 	}
+	PopulateTopologySummaries(topo)
+	return topo
 }
 
 func (r sysReader) readSelfStatus() (cpus, nodes []uint32) {
@@ -131,6 +237,95 @@ func (r sysReader) readSelfStatus() (cpus, nodes []uint32) {
 		}
 	}
 	return cpus, nodes
+}
+
+// readCgroupCPUQuota walks the process's cgroup v2 unified hierarchy from its leaf
+// directory up to cgroupRoot and returns the tightest cpu.max quota and its rounded
+// effective CPU cap. It returns zeroes when cgroupRoot is empty, no v2 entry exists,
+// or no ancestor sets a numeric quota.
+func (r sysReader) readCgroupCPUQuota(allowedCPUs []uint32) (float64, uint32) {
+	if r.cgroupRoot == "" {
+		return 0, 0
+	}
+	data, err := os.ReadFile(filepath.Join(r.procRoot, "self", "cgroup"))
+	if err != nil {
+		return 0, 0
+	}
+	rel, ok := parseCgroupV2Path(string(data))
+	if !ok {
+		return 0, 0
+	}
+	// Cleaning against "/" prevents malformed /proc/self/cgroup paths from escaping cgroupRoot.
+	cleanRoot := filepath.Clean(r.cgroupRoot)
+	cleanRel := filepath.Clean("/" + rel)
+	cur := filepath.Join(cleanRoot, strings.TrimPrefix(cleanRel, "/"))
+
+	var minQuota float64
+	found := false
+	for {
+		if maxData, err := os.ReadFile(filepath.Join(cur, "cpu.max")); err == nil {
+			if q, ok := parseCgroupCPUMax(string(maxData)); ok && (!found || q < minQuota) {
+				minQuota = q
+				found = true
+			}
+		}
+		if cur == cleanRoot {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	if !found {
+		return 0, 0
+	}
+
+	ceil := math.Ceil(minQuota)
+	var eff uint32
+	switch {
+	case ceil < 1:
+		eff = 1
+	case ceil > math.MaxUint32:
+		eff = math.MaxUint32
+	default:
+		eff = uint32(ceil)
+	}
+	if len(allowedCPUs) > 0 && eff > uint32(len(allowedCPUs)) {
+		eff = uint32(len(allowedCPUs))
+	}
+	return minQuota, eff
+}
+
+func parseCgroupV2Path(content string) (string, bool) {
+	for _, line := range strings.Split(content, "\n") {
+		line = strings.TrimSpace(line)
+		if rel, ok := strings.CutPrefix(line, "0::"); ok {
+			return rel, true
+		}
+	}
+	return "", false
+}
+
+func parseCgroupCPUMax(raw string) (float64, bool) {
+	fields := strings.Fields(raw)
+	if len(fields) != 2 || fields[0] == "max" {
+		return 0, false
+	}
+	quota, err := strconv.ParseUint(fields[0], 10, 64)
+	if err != nil || quota == 0 {
+		return 0, false
+	}
+	period, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil || period == 0 {
+		return 0, false
+	}
+	q := float64(quota) / float64(period)
+	if q <= 0 || math.IsNaN(q) || math.IsInf(q, 0) {
+		return 0, false
+	}
+	return q, true
 }
 
 func (r sysReader) readCPUOnline() []uint32 {
@@ -187,14 +382,15 @@ func (r sysReader) readNodeCPUs(node uint32) []uint32 {
 	return ids
 }
 
-func (r sysReader) readNodeMeminfo(node uint32) (total, free uint64) {
+func (r sysReader) readNodeMeminfo(node uint32) (total, free, available, fileCache uint64) {
 	path := filepath.Join(r.sysRoot, "devices", "system", "node", fmt.Sprintf("node%d", node), "meminfo")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
+	var activeFile, inactiveFile, sreclaimable, filePages uint64
 	for _, line := range strings.Split(string(data), "\n") {
-		_, rest, ok := strings.Cut(line, ":")
+		keyPart, rest, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
@@ -206,14 +402,61 @@ func (r sysReader) readNodeMeminfo(node uint32) (total, free uint64) {
 		if err != nil {
 			continue
 		}
-		switch {
-		case strings.Contains(line, "MemTotal:"):
+		keyFields := strings.Fields(keyPart)
+		if len(keyFields) == 0 {
+			continue
+		}
+		switch keyFields[len(keyFields)-1] {
+		case "MemTotal":
 			total = kb << 10
-		case strings.Contains(line, "MemFree:"):
+		case "MemFree":
 			free = kb << 10
+		case "Active(file)":
+			activeFile = kb << 10
+		case "Inactive(file)":
+			inactiveFile = kb << 10
+		case "SReclaimable":
+			sreclaimable = kb << 10
+		case "FilePages":
+			filePages = kb << 10
 		}
 	}
-	return total, free
+	reclaimFile := activeFile + inactiveFile
+	if filePages > 0 {
+		fileCache = filePages
+	} else {
+		fileCache = reclaimFile
+	}
+	if reclaimFile > 0 {
+		available = free + reclaimFile + sreclaimable
+	} else {
+		available = free + filePages + sreclaimable
+	}
+	if total > 0 && available > total {
+		available = total
+	}
+	return total, free, available, fileCache
+}
+
+func (r sysReader) readNodeDistances(node uint32) []uint32 {
+	path := filepath.Join(r.sysRoot, "devices", "system", "node", fmt.Sprintf("node%d", node), "distance")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) == 0 {
+		return nil
+	}
+	out := make([]uint32, 0, len(fields))
+	for _, f := range fields {
+		v, err := strconv.ParseUint(f, 10, 32)
+		if err != nil {
+			return nil
+		}
+		out = append(out, uint32(v))
+	}
+	return out
 }
 
 // physicalCPUs selects one logical CPU per physical core from cpus.
@@ -323,11 +566,16 @@ func (r sysReader) readNodeCacheDomains(nodeCPUs, nodePhys []uint32) []*v1.Cache
 
 	domains := make([]*v1.CacheDomain, len(entries))
 	for i, entry := range entries {
+		phys := filterSet(entry.cpus, physSet)
 		domains[i] = &v1.CacheDomain{
-			Id:           uint32(i),
-			SizeBytes:    entry.sizeBytes,
-			Cpus:         entry.cpus,
-			PhysicalCpus: filterSet(entry.cpus, physSet),
+			Id:                uint32(i),
+			SizeBytes:         entry.sizeBytes,
+			Cpus:              entry.cpus,
+			PhysicalCpus:      phys,
+			CpusRange:         FormatList(entry.cpus),
+			PhysicalCpusRange: FormatList(phys),
+			CpuCount:          uint32(len(entry.cpus)),
+			PhysicalCpuCount:  uint32(len(phys)),
 		}
 	}
 	return domains

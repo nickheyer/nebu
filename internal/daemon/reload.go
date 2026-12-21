@@ -91,6 +91,9 @@ func restartOnlyChanges(cur, next *v1.Config) []string {
 	if !proto.Equal(cur.GetScheduler(), next.GetScheduler()) {
 		out = append(out, "scheduler")
 	}
+	if !proto.Equal(cur.GetBenchmarks(), next.GetBenchmarks()) {
+		out = append(out, "benchmarks")
+	}
 	return out
 }
 

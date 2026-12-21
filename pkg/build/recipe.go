@@ -322,35 +322,51 @@ func (s *Selection) patches() []recipes.Patch {
 	return append(append([]recipes.Patch(nil), s.Recipe.Patches()...), s.Extra...)
 }
 
-// Takes the request's own patches, each a diff given by its URL or its content under an id no other patch has
-func (s *Selection) addPatches(patches []*v1.Patch) error {
+// addPatches validates caller patches and returns the ids of opt-in recipe patches enabled by empty entries.
+func (s *Selection) addPatches(patches []*v1.Patch) (map[string]bool, error) {
 	taken := map[string]bool{}
+	optIn := map[string]bool{}
 	for _, p := range s.Recipe.Patches() {
+		if p.OptIn {
+			optIn[p.ID] = true
+			continue
+		}
 		taken[p.ID] = true
 	}
+	enabled := map[string]bool{}
 	for i, p := range patches {
 		id := strings.TrimSpace(p.GetId())
 		if id == "" {
 			id = fmt.Sprintf("request-%d", i+1)
 		}
+		url, content := strings.TrimSpace(p.GetUrl()), p.GetContent()
+		if optIn[id] {
+			if url != "" || strings.TrimSpace(content) != "" {
+				return nil, fmt.Errorf("%w: patch %q is built in and takes no url or content", ErrSelection, id)
+			}
+			if enabled[id] {
+				return nil, fmt.Errorf("%w: two patches are named %q", ErrSelection, id)
+			}
+			enabled[id] = true
+			continue
+		}
 		if taken[id] {
-			return fmt.Errorf("%w: two patches are named %q", ErrSelection, id)
+			return nil, fmt.Errorf("%w: two patches are named %q", ErrSelection, id)
 		}
 		taken[id] = true
-		url, content := strings.TrimSpace(p.GetUrl()), p.GetContent()
 		if (url == "") == (strings.TrimSpace(content) == "") {
-			return fmt.Errorf("%w: patch %s needs a url or its content, one of the two", ErrSelection, id)
+			return nil, fmt.Errorf("%w: patch %s needs a url or its content, one of the two", ErrSelection, id)
 		}
 		extra := recipes.Patch{ID: id, Description: p.GetDescription(), URL: url, Strip: int(p.GetStrip())}
 		if url == "" {
 			extra.Content = []byte(content)
 			if _, err := parseUnified(extra.Content); err != nil {
-				return fmt.Errorf("%w: patch %s: %v", ErrSelection, id, err)
+				return nil, fmt.Errorf("%w: patch %s: %v", ErrSelection, id, err)
 			}
 		}
 		s.Extra = append(s.Extra, extra)
 	}
-	return nil
+	return enabled, nil
 }
 
 // Evaluates variants, sandbox, tools, vars, and facts against the host
@@ -382,10 +398,11 @@ func Select(rc recipes.Recipe, profile *v1.HostProfile, opts Options) (*Selectio
 		sel.Ref = Latest
 	}
 	sel.resolveVars()
-	if err := sel.addPatches(opts.Patches); err != nil {
+	enabled, err := sel.addPatches(opts.Patches)
+	if err != nil {
 		return nil, err
 	}
-	if err := sel.pickPatches(opts.SkipPatches); err != nil {
+	if err := sel.pickPatches(opts.SkipPatches, enabled); err != nil {
 		return nil, err
 	}
 	if err := checkSteps(sel.Custom, sel.Env); err != nil {
@@ -438,8 +455,8 @@ func (s *Selection) resolveVars() {
 	}
 }
 
-// Keeps every recipe patch the caller did not leave out, refusing an id the recipe lacks
-func (s *Selection) pickPatches(skip []string) error {
+// pickPatches keeps default recipe patches not skipped, opt-in recipe patches explicitly enabled, and caller patches.
+func (s *Selection) pickPatches(skip []string, enabled map[string]bool) error {
 	left := map[string]bool{}
 	for _, id := range skip {
 		left[strings.TrimSpace(id)] = true
@@ -448,6 +465,9 @@ func (s *Selection) pickPatches(skip []string) error {
 	for _, p := range s.Recipe.Patches() {
 		if left[p.ID] {
 			delete(left, p.ID)
+			continue
+		}
+		if p.OptIn && !enabled[p.ID] {
 			continue
 		}
 		s.Patches = append(s.Patches, p.ID)

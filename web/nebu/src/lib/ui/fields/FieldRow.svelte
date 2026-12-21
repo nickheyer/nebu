@@ -17,7 +17,7 @@
 <style>
 	.fieldrow {
 		display: flex;
-		gap: 16px;
+		gap: var(--nebu-space-3) var(--nebu-space-5);
 		align-items: flex-start;
 		min-width: 0;
 	}

@@ -13,7 +13,9 @@ import (
 )
 
 // NVIDIA GPUs through nvidia-smi, which reports memory in MiB
-type nvidiaSMI struct{}
+type nvidiaSMI struct {
+	bin string
+}
 
 func (nvidiaSMI) ID() string          { return "nvidia-smi" }
 func (nvidiaSMI) Description() string { return "NVIDIA GPUs through nvidia-smi" }
@@ -23,14 +25,22 @@ func (nvidiaSMI) Runs(string, string) bool {
 
 const (
 	nvidiaBaseFields = "index,name,uuid,memory.total,memory.used,memory.free,compute_cap,driver_version,pci.bus_id"
-	nvidiaFullFields = nvidiaBaseFields + ",pcie.link.gen.current,pcie.link.width.current,pcie.link.gen.max,pcie.link.width.max"
+	nvidiaPCIeFields = nvidiaBaseFields + ",pcie.link.gen.current,pcie.link.width.current,pcie.link.gen.max,pcie.link.width.max"
+	nvidiaFullFields = nvidiaPCIeFields + ",pstate,utilization.gpu,utilization.memory"
 )
 
 func (p nvidiaSMI) Run(ctx context.Context) host.Result {
-	out, res, ok := command(ctx, 0, "nvidia-smi", "--query-gpu="+nvidiaFullFields, "--format=csv,noheader,nounits")
+	bin := p.bin
+	if bin == "" {
+		bin = "nvidia-smi"
+	}
+	out, res, ok := command(ctx, 0, bin, "--query-gpu="+nvidiaFullFields, "--format=csv,noheader,nounits")
 	if !ok && res.Status == v1.ProbeStatus_PROBE_STATUS_FAILED && ctx.Err() == nil {
-		// Older drivers can reject extended PCIe query fields; fall back to the core GPU fields.
-		out, res, ok = command(ctx, 0, "nvidia-smi", "--query-gpu="+nvidiaBaseFields, "--format=csv,noheader,nounits")
+		// Fall back progressively when a driver rejects power-state, utilization, or PCIe fields.
+		out, res, ok = command(ctx, 0, bin, "--query-gpu="+nvidiaPCIeFields, "--format=csv,noheader,nounits")
+	}
+	if !ok && res.Status == v1.ProbeStatus_PROBE_STATUS_FAILED && ctx.Err() == nil {
+		out, res, ok = command(ctx, 0, bin, "--query-gpu="+nvidiaBaseFields, "--format=csv,noheader,nounits")
 	}
 	if !ok {
 		return res
@@ -39,8 +49,8 @@ func (p nvidiaSMI) Run(ctx context.Context) host.Result {
 	if result.Status != v1.ProbeStatus_PROBE_STATUS_OK {
 		return result
 	}
-	attachPCINumaNodes(result.Devices)
-	apps, res, ok := command(ctx, 0, "nvidia-smi", "--query-compute-apps=pid,process_name,used_memory,gpu_uuid", "--format=csv,noheader,nounits")
+	result.GPUTopology = attachPCITopology(result.Devices)
+	apps, res, ok := command(ctx, 0, bin, "--query-compute-apps=pid,process_name,used_memory,gpu_uuid", "--format=csv,noheader,nounits")
 	if !ok {
 		result.Detail += ", processes unlisted: " + res.Detail
 		return result
@@ -150,6 +160,21 @@ func parseNvidiaSMI(out []byte) host.Result {
 				}
 			}
 		}
+		if len(rec) > 13 {
+			if val, ok := parseNvidiaPstate(rec[13]); ok {
+				facts["pstate"] = val
+			}
+		}
+		if len(rec) > 14 {
+			if val, ok := parseNvidiaPct(rec[14]); ok {
+				facts["gpu_util_pct"] = val
+			}
+		}
+		if len(rec) > 15 {
+			if val, ok := parseNvidiaPct(rec[15]); ok {
+				facts["mem_util_pct"] = val
+			}
+		}
 		devices = append(devices, &v1.Device{
 			Id:               uuid,
 			Kind:             v1.DeviceKind_DEVICE_KIND_GPU,
@@ -178,4 +203,27 @@ func parsePCIeMetric(raw string) (string, bool) {
 		return "", false
 	}
 	return strconv.Itoa(n), true
+}
+
+func parseNvidiaPstate(raw string) (string, bool) {
+	v := strings.ToUpper(strings.TrimSpace(raw))
+	if v == "" || strings.HasPrefix(v, "[") || v == "N/A" {
+		return "", false
+	}
+	return v, true
+}
+
+func parseNvidiaPct(raw string) (string, bool) {
+	v := strings.TrimSpace(raw)
+	if v == "" || strings.HasPrefix(v, "[") || strings.EqualFold(v, "N/A") {
+		return "", false
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 || f > 100 {
+		return "", false
+	}
+	if f == float64(int(f)) {
+		return strconv.Itoa(int(f)), true
+	}
+	return strconv.FormatFloat(f, 'f', 1, 64), true
 }

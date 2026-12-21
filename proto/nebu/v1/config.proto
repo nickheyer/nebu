@@ -248,6 +248,14 @@ message Scheduler {
   string listen = 1;
 }
 
+// Benchmark hardware telemetry tool overrides.
+message BenchmarksConfig {
+  // Explicit path to the Linux perf binary. Empty searches PATH and linux-tools directories before native perf_event_open.
+  string perf_bin = 1;
+  // Explicit path to nvidia-smi. Empty uses native NVML when available and falls back to nvidia-smi on PATH.
+  string nvidia_smi_bin = 2;
+}
+
 // Daemon and client configuration
 message Config {
   reserved 5, 14;
@@ -273,4 +281,5 @@ message Config {
   Telemetry telemetry = 22;
   Metrics metrics = 23;
   Scheduler scheduler = 24;
+  BenchmarksConfig benchmarks = 25;
 }

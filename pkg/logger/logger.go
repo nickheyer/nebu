@@ -11,6 +11,7 @@ import (
 
 	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 )
 
 // Host page log capacity.
@@ -21,10 +22,11 @@ func New(cfg *v1.Logging) (*slog.Logger, *launch.Log, *slog.LevelVar, io.Closer,
 	var w io.Writer = os.Stderr
 	var closer io.Closer = io.NopCloser(nil)
 	if cfg.GetFile() != "" {
-		f, err := os.OpenFile(cfg.GetFile(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		f, err := os.OpenFile(cfg.GetFile(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
+		_ = os.Chmod(cfg.GetFile(), 0o600)
 		w, closer = f, f
 	}
 	recent := launch.NewLog(recentLines)
@@ -38,7 +40,7 @@ func New(cfg *v1.Logging) (*slog.Logger, *launch.Log, *slog.LevelVar, io.Closer,
 	} else {
 		h = slog.NewTextHandler(w, opts)
 	}
-	return slog.New(h), recent, level, closer, nil
+	return slog.New(redact.NewHandler(h)), recent, level, closer, nil
 }
 
 // Buffers partial writes and adds complete lines to the ring.

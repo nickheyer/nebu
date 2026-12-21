@@ -149,4 +149,93 @@ func TestLlamaCppPolicyMoEAndCompute(t *testing.T) {
 	if !strings.Contains(w, "sliding window of 1024 tokens") || !strings.Contains(w, "n_ubatch=2048") {
 		t.Fatalf("expected combined warning, got %q", w)
 	}
+
+	// cpu_moe=true with fit=off keeps experts pinned to host instead of setting n_cpu_moe=0.
+	moeDesc := &v1.Descriptor{
+		Architecture: "nemotron_h_moe",
+		Family:       "default",
+		Params:       map[string]float64{"n_layer": 52, "n_head_kv": 8, "head_dim": 128, "head_dim_v": 128, "n_embd": 4096, "n_vocab": 32000, "n_ctx_train": 65536},
+		ExpertLayers: []int32{1, 3, 5, 41, 45, 51},
+	}
+	for i := int32(0); i < 52; i++ {
+		moeDesc.Groups = append(moeDesc.Groups, &v1.TensorGroup{Id: "layer", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: i, Bytes: 10 << 20})
+	}
+	for _, layer := range moeDesc.ExpertLayers {
+		moeDesc.Groups = append(moeDesc.Groups, &v1.TensorGroup{Id: "experts", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Layer: layer, Bytes: 500 << 20})
+	}
+	solveScope := &estimate.Scope{
+		Descriptor: moeDesc,
+		Model:      formats.ParamsOf(moeDesc.GetParams()),
+		Params:     estimate.Params{"fit": "off", "cpu_moe": true, "n_gpu_layers": estimate.Auto, "n_cpu_moe": estimate.Auto},
+	}
+	pol.Solve(solveScope)
+	if solveScope.Params.Int("n_cpu_moe") != 52 {
+		t.Fatalf("cpu_moe=true with fit=off set n_cpu_moe=%v, want 52", solveScope.Params["n_cpu_moe"])
+	}
+	if !llamaUnderPressure(&estimate.Scope{Descriptor: moeDesc, Params: estimate.Params{"cpu_moe": true}}) {
+		t.Fatal("cpu_moe=true with experts should report under pressure")
+	}
+	// When a plan is present, llamaUnderPressure uses actual host expert layers rather than raw n_cpu_moe.
+	if !llamaUnderPressure(&estimate.Scope{
+		Descriptor: moeDesc,
+		Params:     estimate.Params{"n_cpu_moe": int64(0)},
+		Plan:       &v1.MemoryPlan{Verdict: v1.FitVerdict_FIT_VERDICT_FITS, HostExpertLayers: []int32{1, 3}},
+	}) {
+		t.Fatal("plan with HostExpertLayers should report under pressure")
+	}
+	if llamaUnderPressure(&estimate.Scope{
+		Descriptor: moeDesc,
+		Params:     estimate.Params{"n_cpu_moe": int64(1)},
+		Plan:       &v1.MemoryPlan{Verdict: v1.FitVerdict_FIT_VERDICT_FITS, DeviceExpertLayers: []int32{1, 3, 5}},
+	}) {
+		t.Fatal("plan with zero host experts should not report under pressure despite n_cpu_moe=1")
+	}
+
+	// States uses actual max expert layer + 1 for n_cpu_moe slider max.
+	moeDescShort := &v1.Descriptor{ExpertLayers: []int32{2, 5, 19}}
+	states := pol.States(&estimate.Scope{
+		Descriptor: moeDescShort,
+		Model:      formats.Params{Layers: 40, ContextTrain: 8192},
+		Host:       &v1.HostProfile{},
+		Params:     estimate.Params{"n_ctx": int64(4096), "n_batch": int64(2048)},
+	})
+	var moeState *v1.ParamState
+	for _, st := range states {
+		if st.GetName() == "n_cpu_moe" {
+			moeState = st
+			break
+		}
+	}
+	if moeState == nil || moeState.GetMax() != 20 {
+		t.Fatalf("n_cpu_moe state = %+v, want max 20", moeState)
+	}
+
+	// Dense descriptors without expert layers omit n_cpu_moe from States.
+	denseDesc := &v1.Descriptor{
+		Architecture: "llama",
+		Family:       "default",
+		Groups:       []*v1.TensorGroup{{Id: "layer.0", Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Layer: 0, Bytes: 100 << 20}},
+	}
+	denseStates := pol.States(&estimate.Scope{
+		Descriptor: denseDesc,
+		Model:      formats.Params{Layers: 40, ContextTrain: 8192},
+		Host:       &v1.HostProfile{},
+		Params:     estimate.Params{"n_ctx": int64(4096), "n_batch": int64(2048)},
+	})
+	for _, st := range denseStates {
+		if st.GetName() == "n_cpu_moe" {
+			t.Fatalf("dense descriptor should omit n_cpu_moe from States, got %+v", st)
+		}
+	}
+
+	// override_tensor and n_cpu_ffn emit placement override warnings.
+	if w := llamaWarning(&estimate.Scope{Params: estimate.Params{"override_tensor": "blk.0.ffn_.*_exps=CPU"}}); !strings.Contains(w, "override_tensor") {
+		t.Fatalf("expected override_tensor warning, got %q", w)
+	}
+	if w := llamaWarning(&estimate.Scope{Params: estimate.Params{"n_cpu_ffn": int64(4)}}); !strings.Contains(w, "n_cpu_ffn") {
+		t.Fatalf("expected n_cpu_ffn warning, got %q", w)
+	}
+	if w := llamaWarning(&estimate.Scope{Params: estimate.Params{"override_tensor": "x=CPU", "n_cpu_ffn": int64(2)}}); !strings.Contains(w, "override_tensor") || !strings.Contains(w, "n_cpu_ffn") {
+		t.Fatalf("expected combined placement override warning, got %q", w)
+	}
 }

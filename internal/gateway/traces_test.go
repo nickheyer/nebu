@@ -285,3 +285,75 @@ func TestTraceRecordsLlamaCppTimings(t *testing.T) {
 		}
 	})
 }
+
+func TestTraceRedactsSecrets(t *testing.T) {
+	store := &flakyStore{tries: map[string]int{}, written: map[string]*v1.Trace{}}
+	rec := newRecorder(store, events.New(), slog.New(slog.DiscardHandler), SystemClock, 8)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rec.run(ctx, time.Hour)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	tr := &v1.Trace{
+		Id:        "secret-trace",
+		StartedAt: timestamppb.Now(),
+		Request: `{
+			"model": "claude",
+			"max_tokens": 256,
+			"mcp_servers": [{"name": "srv", "url": "https://mcp.example/sse?token=url-secret", "authorization_token": "anthro-auth-secret"}],
+			"tools": [{"type": "mcp", "server_url": "https://tools.example/mcp", "authorization": "Bearer openai-resp-secret", "headers": {"Authorization": "Bearer hdr-auth-secret", "X-Api-Key": "hdr-api-secret", "Accept": "application/json"}}]
+		}`,
+		UpstreamRequest: `{"model":"claude","messages":[{"role":"user","content":"use BSA1234567890abcdefghij"}]}`,
+		Response:        `The key is BSA9876543210abcdefghij and Bearer resp-bearer-tok`,
+		Reasoning:       `Considering api_key=reasoning-secret`,
+		Error:           `upstream Authorization: Bearer err-secret-tok`,
+		ToolCalls: []*v1.TraceToolCall{
+			{
+				Id:        "c1",
+				Name:      "web_search",
+				Arguments: `{"query":"test","api_key":"arg-secret"}`,
+				Result:    `Found token BSA5555555555abcdefghij and Bearer tool-res-secret`,
+			},
+		},
+		Fallbacks: []*v1.TraceFallback{
+			{PoolId: "p1", Reason: "Authorization: Bearer fb-secret"},
+		},
+	}
+	slot := rec.start(tr, "alice")
+	rec.finish(tr, "alice", slot)
+	waitFor(t, "persisted trace", func() bool { return store.stored("secret-trace") != nil })
+
+	ringTrace, ok, err := rec.Get(context.Background(), Viewer{Owner: "alice"}, "secret-trace")
+	if err != nil || !ok {
+		t.Fatalf("ring Get: ok=%v err=%v", ok, err)
+	}
+	persistedTrace := store.stored("secret-trace")
+
+	secrets := []string{
+		"url-secret", "anthro-auth-secret", "openai-resp-secret",
+		"hdr-auth-secret", "hdr-api-secret",
+		"BSA1234567890abcdefghij", "BSA9876543210abcdefghij",
+		"resp-bearer-tok", "reasoning-secret", "err-secret-tok",
+		"arg-secret", "BSA5555555555abcdefghij", "tool-res-secret", "fb-secret",
+	}
+	for where, got := range map[string]*v1.Trace{"ring": ringTrace, "store": persistedTrace} {
+		dump := fmt.Sprint(got)
+		for _, s := range secrets {
+			if strings.Contains(dump, s) {
+				t.Errorf("%s trace leaked %q:\n%s", where, s, dump)
+			}
+		}
+		if !strings.Contains(got.GetRequest(), `"max_tokens":256`) {
+			t.Errorf("%s trace lost max_tokens in request: %s", where, got.GetRequest())
+		}
+		if !strings.Contains(got.GetRequest(), `"Accept":"application/json"`) {
+			t.Errorf("%s trace lost non-secret header Accept: %s", where, got.GetRequest())
+		}
+	}
+}

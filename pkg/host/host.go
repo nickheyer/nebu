@@ -1,4 +1,3 @@
-// Package host probes the machine into a profile of devices, memory pools, storage, and facts
 package host
 
 import (
@@ -8,14 +7,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
 // Finds devices, memory pools, and host facts, a failed probe recorded without failing the profile
@@ -35,9 +36,20 @@ type Result struct {
 	Processes []*v1.ProcessUse
 	Facts     map[string]string
 	// NUMA topology and placement permissions, set by the NUMA probe
-	Numa   *v1.NumaTopology
-	Status v1.ProbeStatus
-	Detail string
+	Numa *v1.NumaTopology
+	// Physical memory subsystem capabilities, set by the memory hardware probe
+	Memory *v1.MemorySubsystem
+	// PCIe and NUMA locality entries for GPUs found by this probe
+	GPUTopology []*v1.GpuTopology
+	// Hardware telemetry capability checks, set by the telemetry probe
+	Telemetry *v1.TelemetryCapabilities
+	Status    v1.ProbeStatus
+	Detail    string
+}
+
+type pciePeak struct {
+	gen   uint32
+	width uint32
 }
 
 // Runs probes and caches the resulting profile
@@ -51,6 +63,8 @@ type Prober struct {
 	ttl      time.Duration
 	mu       sync.Mutex
 	cached   *v1.HostProfile
+	// Highest observed PCIe link generation and lane width per device ID across probes and workloads.
+	pciePeaks map[string]pciePeak
 	// Shares one running probe among every caller that needs a fresh profile
 	flight singleflight.Group
 }
@@ -87,13 +101,16 @@ func (p *Prober) Profile(ctx context.Context, refresh bool) (*v1.HostProfile, er
 		if err != nil {
 			return nil, err
 		}
+		// p.cached is immutable once published so concurrent readers and singleflight
+		// waiters can clone it safely while RecordPCIePeak swaps in updated copies.
+		published := proto.Clone(profile).(*v1.HostProfile)
 		p.mu.Lock()
-		p.cached = profile
+		p.cached = published
 		p.mu.Unlock()
 		if p.OnProbe != nil {
-			p.OnProbe(proto.Clone(profile).(*v1.HostProfile))
+			p.OnProbe(proto.Clone(published).(*v1.HostProfile))
 		}
-		return profile, nil
+		return published, nil
 	})
 	select {
 	case <-ctx.Done():
@@ -103,6 +120,41 @@ func (p *Prober) Profile(ctx context.Context, refresh bool) (*v1.HostProfile, er
 			return nil, r.Err
 		}
 		return proto.Clone(r.Val.(*v1.HostProfile)).(*v1.HostProfile), nil
+	}
+}
+
+// RecordPCIePeak updates the highest observed PCIe link generation and lane width for deviceID.
+// Active workloads and telemetry samplers call this so idle power-saving Gen1 states are not
+// mistaken for degraded hardware links.
+func (p *Prober) RecordPCIePeak(deviceID string, gen, width uint32) {
+	if p == nil || deviceID == "" || (gen == 0 && width == 0) {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pciePeaks == nil {
+		p.pciePeaks = map[string]pciePeak{}
+	}
+	cur := p.pciePeaks[deviceID]
+	changed := false
+	if gen > cur.gen {
+		cur.gen = gen
+		changed = true
+	}
+	if width > cur.width {
+		cur.width = width
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	p.pciePeaks[deviceID] = cur
+	if p.cached != nil && Device(p.cached, deviceID) != nil {
+		updated := proto.Clone(p.cached).(*v1.HostProfile)
+		if d := Device(updated, deviceID); d != nil {
+			stampPCIePeak(d, cur)
+		}
+		p.cached = updated
 	}
 }
 
@@ -140,6 +192,12 @@ func (p *Prober) probe(ctx context.Context) (*v1.HostProfile, error) {
 	for i, pr := range p.probes {
 		res := results[i]
 		profile.Probes = append(profile.Probes, &v1.ProbeResult{ProbeId: pr.ID(), Description: pr.Description(), Status: res.Status, Detail: res.Detail})
+		if res.Memory != nil && (profile.Memory == nil || (profile.Memory.GetPopulatedDimms() == 0 && res.Memory.GetPopulatedDimms() > 0)) {
+			profile.Memory = res.Memory
+		}
+		if res.Telemetry != nil {
+			profile.Telemetry = res.Telemetry
+		}
 		if res.Status != v1.ProbeStatus_PROBE_STATUS_OK {
 			continue
 		}
@@ -149,10 +207,14 @@ func (p *Prober) probe(ctx context.Context) (*v1.HostProfile, error) {
 		if res.Numa != nil {
 			profile.Numa = res.Numa
 		}
+		if len(res.GPUTopology) > 0 {
+			profile.GpuTopology = mergeGPUTopology(profile.GpuTopology, res.GPUTopology)
+		}
 		for k, v := range res.Facts {
 			profile.Facts[k] = v
 		}
 	}
+	p.applyPCIePeaks(profile)
 	byMount := map[string]*v1.Storage{}
 	keys := make([]string, len(p.uses))
 	for i, use := range p.uses {
@@ -180,6 +242,7 @@ func (p *Prober) probe(ctx context.Context) (*v1.HostProfile, error) {
 		}
 	}
 	linkPools(profile)
+	populatePeerLinks(profile.GpuTopology)
 	if p.Decorate != nil {
 		p.Decorate(profile)
 	}
@@ -246,6 +309,7 @@ func linkPools(p *v1.HostProfile) {
 	}
 	p.Devices = kept
 	p.Processes = slices.DeleteFunc(p.GetProcesses(), func(pu *v1.ProcessUse) bool { return dropped[pu.GetDeviceId()] })
+	p.GpuTopology = slices.DeleteFunc(p.GetGpuTopology(), func(g *v1.GpuTopology) bool { return dropped[g.GetDeviceId()] })
 }
 
 // The device pool holding an accelerator's own memory, empty when the profile lists none
@@ -309,6 +373,103 @@ func mergeProcesses(have, more []*v1.ProcessUse) []*v1.ProcessUse {
 	return have
 }
 
+func mergeGPUTopology(have, more []*v1.GpuTopology) []*v1.GpuTopology {
+	for _, g := range more {
+		i := slices.IndexFunc(have, func(h *v1.GpuTopology) bool { return h.GetDeviceId() == g.GetDeviceId() })
+		if i == -1 {
+			have = append(have, proto.Clone(g).(*v1.GpuTopology))
+			continue
+		}
+		h := have[i]
+		if h.PciBusId == "" {
+			h.PciBusId = g.GetPciBusId()
+		}
+		if h.LocalCpusRange == "" {
+			h.LocalCpusRange = g.GetLocalCpusRange()
+		}
+		if h.PcieRootComplex == "" {
+			h.PcieRootComplex = g.GetPcieRootComplex()
+		}
+		if h.PciePath == "" {
+			h.PciePath = g.GetPciePath()
+		}
+	}
+	return have
+}
+
+func populatePeerLinks(topo []*v1.GpuTopology) {
+	if len(topo) < 2 {
+		return
+	}
+	for i, a := range topo {
+		for j, b := range topo {
+			if i == j || b.GetDeviceId() == "" {
+				continue
+			}
+			link := "SYS"
+			switch {
+			case a.GetPcieRootComplex() != "" && a.GetPcieRootComplex() == b.GetPcieRootComplex():
+				link = "PHB"
+			case a.GetNumaNode() >= 0 && a.GetNumaNode() == b.GetNumaNode():
+				link = "NODE"
+			}
+			if a.PeerLinks == nil {
+				a.PeerLinks = map[string]string{}
+			}
+			if _, exists := a.PeerLinks[b.GetDeviceId()]; !exists {
+				a.PeerLinks[b.GetDeviceId()] = link
+			}
+		}
+	}
+}
+
+func (p *Prober) applyPCIePeaks(profile *v1.HostProfile) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pciePeaks == nil {
+		p.pciePeaks = map[string]pciePeak{}
+	}
+	for _, d := range profile.GetDevices() {
+		f := d.GetFacts()
+		curGen := parseUint32Fact(f["pcie_gen"])
+		curWidth := parseUint32Fact(f["pcie_width"])
+		peak := p.pciePeaks[d.GetId()]
+		if curGen > peak.gen {
+			peak.gen = curGen
+		}
+		if curWidth > peak.width {
+			peak.width = curWidth
+		}
+		if peak.gen > 0 || peak.width > 0 {
+			p.pciePeaks[d.GetId()] = peak
+			stampPCIePeak(d, peak)
+		}
+	}
+}
+
+func stampPCIePeak(d *v1.Device, peak pciePeak) {
+	if d == nil || (peak.gen == 0 && peak.width == 0) {
+		return
+	}
+	if d.Facts == nil {
+		d.Facts = map[string]string{}
+	}
+	if peak.gen > 0 {
+		d.Facts["pcie_peak_gen"] = strconv.FormatUint(uint64(peak.gen), 10)
+	}
+	if peak.width > 0 {
+		d.Facts["pcie_peak_width"] = strconv.FormatUint(uint64(peak.width), 10)
+	}
+}
+
+func parseUint32Fact(raw string) uint32 {
+	n, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 32)
+	if err != nil {
+		return 0
+	}
+	return uint32(n)
+}
+
 // Device memory the profile attributes to an instance's processes, summed over every device
 func InstanceBytes(p *v1.HostProfile, instanceID string) uint64 {
 	var total uint64
@@ -321,6 +482,37 @@ func InstanceBytes(p *v1.HostProfile, instanceID string) uint64 {
 		}
 	}
 	return total
+}
+
+// InstancePoolBytes returns device memory attributed to instanceID grouped by memory pool ID.
+func InstancePoolBytes(p *v1.HostProfile, instanceID string) map[string]uint64 {
+	if instanceID == "" {
+		return nil
+	}
+	poolByDev := map[string]string{}
+	for _, d := range p.GetDevices() {
+		if d.GetPoolId() != "" {
+			poolByDev[d.GetId()] = d.GetPoolId()
+		}
+	}
+	var out map[string]uint64
+	for _, pu := range p.GetProcesses() {
+		if pu.GetInstanceId() != instanceID || pu.GetBytes() == 0 {
+			continue
+		}
+		poolID := poolByDev[pu.GetDeviceId()]
+		if poolID == "" {
+			poolID = pu.GetDeviceId()
+		}
+		if poolID == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string]uint64{}
+		}
+		out[poolID] += pu.GetBytes()
+	}
+	return out
 }
 
 // Reads the filesystem holding a path, its mount and free bytes

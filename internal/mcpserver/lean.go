@@ -2,13 +2,26 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nickheyer/nebu/internal/bench"
+	"github.com/nickheyer/nebu/internal/formations"
+	"github.com/nickheyer/nebu/internal/installs"
 	"github.com/nickheyer/nebu/internal/instances"
+	"github.com/nickheyer/nebu/internal/settings"
+	"github.com/nickheyer/nebu/internal/slots"
+	"github.com/nickheyer/nebu/internal/tools"
+	"github.com/nickheyer/nebu/pkg/affinity"
+	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
+	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/nickheyer/nebu/pkg/sources"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -20,6 +33,12 @@ const (
 	leanValue = 200
 	// Characters a benchmark run's raw profiler JSON keeps in lean mode
 	leanProfile = 512
+	// Characters a benchmark failure diagnostic stdout/stderr keeps in lean mode
+	leanBenchDiagOutput = 2048
+	// Individual repetition samples a benchmark trial keeps in lean mode
+	leanBenchSamples = 20
+	// Characters a runtime diagnostic stdout/stderr stream keeps in lean mode
+	leanDiagnosticOutput = 16000
 	// Instances that have ended a list names before it counts the rest
 	leanEnded = 5
 	// Lines from the end of a log a tool answers with when a call names no count
@@ -34,6 +53,20 @@ func clip(s string, n int) string {
 	return fmt.Sprintf("%s… (%d more characters)", strings.ToValidUTF8(s[:n], ""), len(s)-n)
 }
 
+// A text cut to its last n bytes with earlier bytes counted, whole when no longer
+func clipTail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	omitted := len(s) - n
+	tail := s[omitted:]
+	for len(tail) > 0 && !utf8.RuneStart(tail[0]) {
+		tail = tail[1:]
+		omitted++
+	}
+	return fmt.Sprintf("… (%d earlier characters)%s", omitted, strings.ToValidUTF8(tail, ""))
+}
+
 // What a tool that trims its answer takes to answer whole
 type fullIn struct {
 	Full bool `json:"full,omitempty" jsonschema:"answer every field, which is long"`
@@ -45,11 +78,150 @@ func (n *nebu) as(full bool) func(proto.Message, error) (*mcp.CallToolResult, an
 		if err != nil {
 			return nil, nil, unwrap(err)
 		}
+		msg = sanitizeMessage(msg)
 		if !full {
 			msg = n.lean(msg)
 		}
 		return text(msg), nil, nil
 	}
+}
+
+// Returns a copy of msg with credentials and secrets sanitized before leaving MCP.
+func sanitizeMessage(msg proto.Message) proto.Message {
+	if msg == nil || !msg.ProtoReflect().IsValid() {
+		return msg
+	}
+	out := proto.Clone(msg)
+	sanitizeReflect(out.ProtoReflect())
+	return out
+}
+
+func sanitizeReflect(m protoreflect.Message) {
+	switch v := m.Interface().(type) {
+	case *v1.ToolServer:
+		replaceProto(v, tools.SanitizeToolServer(v))
+		return
+	case *v1.ToolServerStatus:
+		if v.Error != "" {
+			v.Error = redact.String(v.Error)
+		}
+		if v.Server != nil {
+			v.Server = tools.SanitizeToolServer(v.Server)
+		}
+		return
+	case *v1.Settings:
+		replaceProto(v, settings.Sanitize(v))
+		return
+	case *v1.Webhook:
+		if v.Url != "" {
+			v.UrlSet = true
+			v.Url = redact.URL(v.Url)
+		}
+		return
+	case *v1.Source:
+		replaceProto(v, sources.SanitizeSource(v, nil))
+		return
+	case *v1.Instance:
+		replaceProto(v, instances.Sanitize(v))
+		return
+	case *v1.Slot:
+		replaceProto(v, slots.Sanitize(v))
+		return
+	case *v1.Build:
+		replaceProto(v, installs.SanitizeBuild(v))
+		return
+	case *v1.PreviewBuildResponse:
+		replaceProto(v, installs.SanitizePreviewBuild(v))
+		return
+	case *v1.PreviewRunResponse:
+		if len(v.Command) > 0 {
+			v.Command = redact.Args(v.Command)
+		}
+		if len(v.Params) > 0 {
+			v.Params = redact.Params(v.Params)
+		}
+		if v.Plan != nil {
+			replaceProto(v.Plan, instances.SanitizePlan(v.Plan))
+		}
+		return
+	case *v1.Formation:
+		replaceProto(v, formations.Sanitize(v))
+		return
+	case *v1.FormationPlan:
+		replaceProto(v, formations.SanitizePlan(v))
+		return
+	case *v1.MemoryPlan:
+		replaceProto(v, instances.SanitizePlan(v))
+		return
+	case *v1.BenchmarkRun:
+		replaceProto(v, bench.Sanitize(v))
+		return
+	case *v1.BenchmarkComparison:
+		replaceProto(v, bench.SanitizeComparison(v))
+		return
+	case *v1.PreviewBenchmarkResponse:
+		replaceProto(v, bench.SanitizePreview(v))
+		return
+	case *v1.RankedBenchmarkConfig:
+		if len(v.Params) > 0 {
+			v.Params = redact.Params(v.Params)
+		}
+		return
+	case *v1.RunRequest:
+		replaceProto(v, instances.SanitizeRunRequest(v))
+		return
+	case *v1.LogsResponse:
+		for i, line := range v.Lines {
+			v.Lines[i] = redact.String(line)
+		}
+		return
+	case *v1.GetTaskResponse:
+		for i, line := range v.Logs {
+			v.Logs[i] = redact.String(line)
+		}
+		return
+	case *v1.InspectInstallResponse:
+		if v.Stdout != "" {
+			v.Stdout = redact.String(v.Stdout)
+		}
+		if v.Stderr != "" {
+			v.Stderr = redact.String(v.Stderr)
+		}
+		if len(v.Command) > 0 {
+			v.Command = redact.Args(v.Command)
+		}
+		if len(v.Facts) > 0 {
+			v.Facts = redact.Params(v.Facts)
+		}
+		return
+	}
+	m.Range(func(fd protoreflect.FieldDescriptor, val protoreflect.Value) bool {
+		switch {
+		case fd.IsMap():
+			if fd.MapValue().Message() != nil {
+				val.Map().Range(func(_ protoreflect.MapKey, item protoreflect.Value) bool {
+					sanitizeReflect(item.Message())
+					return true
+				})
+			}
+		case fd.Message() == nil:
+		case fd.IsList():
+			for i := range val.List().Len() {
+				sanitizeReflect(val.List().Get(i).Message())
+			}
+		default:
+			sanitizeReflect(val.Message())
+		}
+		return true
+	})
+}
+
+func replaceProto(dst, src proto.Message) {
+	if dst == nil || src == nil {
+		return
+	}
+	proto.Reset(dst)
+	proto.Merge(dst, src)
 }
 
 // A copy of a message without what its records repeat, derive, or hold for the UI: conditions, generations, the request a record was made from, a plan's untouched params, tensor tables, digests, and download addresses
@@ -63,6 +235,8 @@ func (n *nebu) trim(m protoreflect.Message) {
 	switch v := m.Interface().(type) {
 	case *v1.Instance:
 		n.trimInstance(v)
+	case *v1.PreviewRunResponse:
+		n.trimPlan(v.GetPlan(), n.runtimeForPlan(v.GetPlan()))
 	case *v1.FitRow:
 		n.trimPlan(v.GetPlan(), v.GetRuntimeId())
 		n.trimPlan(v.GetFree(), v.GetRuntimeId())
@@ -79,19 +253,69 @@ func (n *nebu) trim(m protoreflect.Message) {
 		v.Url, v.Sha256 = "", ""
 	case *v1.Install:
 		v.Status, v.Generation = nil, 0
+		delete(v.GetFacts(), runtimes.FactBenchCaps)
+	case *v1.InspectInstallResponse:
+		delete(v.GetFacts(), runtimes.FactBenchCaps)
+		if v.GetStdout() != "" {
+			v.Stdout = clip(v.GetStdout(), leanDiagnosticOutput)
+		}
+		if v.GetStderr() != "" {
+			v.Stderr = clip(v.GetStderr(), leanDiagnosticOutput)
+		}
 	case *v1.Runtime:
 		v.Params = nil
 	case *v1.Device:
 		delete(v.GetFacts(), "flags")
 	case *v1.HostProfile:
-		v.Probes = nil
+		replaceProto(v, host.CompactProfile(v))
+		return
+	case *v1.AffinityReport:
+		replaceProto(v, affinity.CompactReport(v))
+		return
+	case *v1.BenchmarkComparison:
+		replaceProto(v, bench.CompactComparison(v))
+		return
+	case *v1.ListBenchmarksResponse:
+		for i, run := range v.Benchmarks {
+			v.Benchmarks[i] = bench.CompactRunHeader(run)
+		}
+		return
 	case *v1.BenchmarkRun:
 		if v.GetRawProfileJson() != "" {
 			v.RawProfileJson = clip(v.GetRawProfileJson(), leanProfile)
 		}
+		if d := v.GetDiagnostics(); d != nil {
+			if d.GetStdout() != "" {
+				d.Stdout = clip(d.GetStdout(), leanBenchDiagOutput)
+			}
+			if d.GetStderr() != "" {
+				d.Stderr = clipTail(d.GetStderr(), leanBenchDiagOutput)
+			}
+		}
+		for _, tr := range v.GetTrials() {
+			if len(tr.SamplesTps) > leanBenchSamples {
+				tr.SamplesTps = tr.SamplesTps[:leanBenchSamples]
+			}
+			if len(tr.SamplesNs) > leanBenchSamples {
+				tr.SamplesNs = tr.SamplesNs[:leanBenchSamples]
+			}
+			if len(tr.PromptSamplesTps) > leanBenchSamples {
+				tr.PromptSamplesTps = tr.PromptSamplesTps[:leanBenchSamples]
+			}
+			if len(tr.TtftSamplesMs) > leanBenchSamples {
+				tr.TtftSamplesMs = tr.TtftSamplesMs[:leanBenchSamples]
+			}
+		}
 		for _, ms := range v.GetMeasurements() {
 			if !strings.HasSuffix(ms.GetKey(), ".failed") {
 				ms.Line = ""
+			}
+		}
+		for _, snap := range v.GetCandidateSnapshots() {
+			for _, ms := range snap.GetMeasurements() {
+				if !strings.HasSuffix(ms.GetKey(), ".failed") {
+					ms.Line = ""
+				}
 			}
 		}
 	}
@@ -131,19 +355,33 @@ func (n *nebu) trimInstance(in *v1.Instance) {
 	}
 }
 
-// A plan with the params it moved off the runtime's defaults alone, every param of the runtime otherwise riding along
+// A plan with the params it moved off the runtime's defaults alone, keeping requested and recommended keys intact
 func (n *nebu) trimPlan(p *v1.MemoryPlan, runtimeID string) {
 	if p == nil {
 		return
 	}
 	p.PlannedAt = nil
 	defaults := n.defaultsOf(runtimeID)
-	for name, value := range p.GetParams() {
-		standard := defaults[name]
-		if value == "" || value == standard || standard == "" && value == "false" {
-			delete(p.Params, name)
+	keep := func(name string) bool {
+		if _, ok := p.GetRequestedParams()[name]; ok {
+			return true
+		}
+		_, ok := p.GetRecommendedParams()[name]
+		return ok
+	}
+	trimMap := func(m map[string]string) {
+		for name, value := range m {
+			if keep(name) {
+				continue
+			}
+			standard := defaults[name]
+			if value == "" || value == standard || standard == "" && value == "false" {
+				delete(m, name)
+			}
 		}
 	}
+	trimMap(p.GetParams())
+	trimMap(p.GetEffectiveParams())
 }
 
 // The default of every param of a runtime by name, built once since a runtime's params are fixed
@@ -159,6 +397,62 @@ func (n *nebu) defaultsOf(runtimeID string) map[string]string {
 	}
 	n.defaults.Store(runtimeID, defaults)
 	return defaults
+}
+
+// previewRuntimeID resolves the runtime ID for a preview_run request so lean mode trims its untouched defaults.
+func (n *nebu) previewRuntimeID(ctx context.Context, run *v1.RunRequest) string {
+	if run == nil {
+		return ""
+	}
+	if id := run.GetRuntimeId(); id != "" {
+		return id
+	}
+	if id := run.GetInstallId(); id != "" && n.d.Installs != nil {
+		if inst, err := n.d.Installs.Get(ctx, id); err == nil && inst.GetRuntimeId() != "" {
+			return inst.GetRuntimeId()
+		}
+	}
+	if id := run.GetSlotId(); id != "" && n.d.Slots != nil {
+		if sl, _, err := n.d.Slots.Get(id); err == nil {
+			if rtID := sl.GetRequest().GetRuntimeId(); rtID != "" {
+				return rtID
+			}
+		}
+	}
+	return ""
+}
+
+// runtimeForPlan identifies the single registered runtime matching a plan's parameter keys, if unambiguous.
+func (n *nebu) runtimeForPlan(p *v1.MemoryPlan) string {
+	if p == nil || n.d.Runtimes == nil || len(p.GetParams()) == 0 {
+		return ""
+	}
+	var match string
+	for _, rt := range n.d.Runtimes.List() {
+		defs := n.defaultsOf(rt.ID())
+		if len(defs) == 0 {
+			continue
+		}
+		allKnown := true
+		matched := 0
+		for name := range p.GetParams() {
+			if strings.HasPrefix(name, "env.") {
+				continue
+			}
+			if _, ok := defs[name]; !ok {
+				allKnown = false
+				break
+			}
+			matched++
+		}
+		if allKnown && matched > 0 {
+			if match != "" {
+				return ""
+			}
+			match = rt.ID()
+		}
+	}
+	return match
 }
 
 // A stored model with its files by name, size, and place, or its directory and size alone past a handful of files

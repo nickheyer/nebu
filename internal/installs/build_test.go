@@ -469,3 +469,319 @@ func TestDifferentInstallsOfARuntimeRunSideBySide(t *testing.T) {
 		t.Fatalf("installs %v", list)
 	}
 }
+
+func TestSanitizeBuildAndPreviewAndLogMode(t *testing.T) {
+	const (
+		envSecret   = "hf_BuildSecretToken1234567890"
+		stepSecret  = "step-api-key-secret"
+		repoPass    = "git-repo-secret"
+		patchToken  = "patch-url-secret"
+		scriptToken = "BSAScriptSecret12345678901234"
+	)
+	raw := &v1.Build{
+		Id:    "b1",
+		Error: "failed with " + scriptToken,
+		Vars:  map[string]string{"API_KEY": envSecret, "greeting": "hi"},
+		Request: &v1.BuildRequest{
+			Repo: "https://user:" + repoPass + "@git.example.com/org/repo.git",
+			Env:  map[string]string{"HF_TOKEN": envSecret, "CC": "gcc"},
+			Vars: map[string]string{"TOKEN": envSecret, "greeting": "hi"},
+			Steps: []*v1.BuildStep{{
+				Name:    "compile",
+				Env:     map[string]string{"AUTH_TOKEN": stepSecret, "JOBS": "4"},
+				Command: []string{"make", "--api-key", stepSecret},
+				Script:  "curl -H 'Authorization: Bearer " + scriptToken + "' https://example.com",
+			}},
+			Patches: []*v1.Patch{{Id: "p1", Url: "https://example.com/p.diff?token=" + patchToken}},
+		},
+	}
+
+	got := SanitizeBuild(raw)
+	if got.GetVars()["API_KEY"] != "[REDACTED]" || got.GetVars()["greeting"] != "hi" {
+		t.Fatalf("Build.Vars = %v", got.GetVars())
+	}
+	if strings.Contains(got.GetError(), scriptToken) {
+		t.Fatalf("Build.Error leaked secret: %q", got.GetError())
+	}
+	req := got.GetRequest()
+	if req.GetEnv()["HF_TOKEN"] != "[REDACTED]" || req.GetEnv()["CC"] != "gcc" {
+		t.Fatalf("Request.Env = %v", req.GetEnv())
+	}
+	if strings.Contains(req.GetRepo(), repoPass) {
+		t.Fatalf("Request.Repo leaked secret: %q", req.GetRepo())
+	}
+	st := req.GetSteps()[0]
+	if st.GetEnv()["AUTH_TOKEN"] != "[REDACTED]" || st.GetEnv()["JOBS"] != "4" {
+		t.Fatalf("Step.Env = %v", st.GetEnv())
+	}
+	if strings.Contains(strings.Join(st.GetCommand(), " "), stepSecret) {
+		t.Fatalf("Step.Command leaked secret: %v", st.GetCommand())
+	}
+	if strings.Contains(st.GetScript(), scriptToken) {
+		t.Fatalf("Step.Script leaked secret: %q", st.GetScript())
+	}
+	if strings.Contains(req.GetPatches()[0].GetUrl(), patchToken) {
+		t.Fatalf("Patch.Url leaked secret: %q", req.GetPatches()[0].GetUrl())
+	}
+
+	prev := SanitizePreviewBuild(&v1.PreviewBuildResponse{
+		Build:  raw,
+		Steps:  raw.GetRequest().GetSteps(),
+		Source: "https://user:" + repoPass + "@git.example.com/org/repo.git",
+	})
+	if strings.Contains(prev.GetSource(), repoPass) || prev.GetSteps()[0].GetEnv()["AUTH_TOKEN"] != "[REDACTED]" {
+		t.Fatalf("SanitizePreviewBuild leaked secret: %+v", prev)
+	}
+
+	// Verify build.log is written with 0600 permissions.
+	m := buildManager(t)
+	ctx := context.Background()
+	b, task, err := m.Build(ctx, &v1.BuildRequest{RuntimeId: "fake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final, err := m.Tasks.Wait(ctx, task.GetId()); err != nil || final.GetState() != v1.TaskState_TASK_STATE_SUCCEEDED {
+		t.Fatalf("build task %v %v", final, err)
+	}
+	info, err := os.Stat(filepath.Join(b.GetDir(), buildLog))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("build.log mode = %#o, want 0600", mode)
+	}
+}
+
+type optInRecipe struct{ fakeRecipe }
+
+func (optInRecipe) ID() string { return "optin" }
+func (optInRecipe) Patches() []recipes.Patch {
+	return []recipes.Patch{
+		{ID: "motd", Description: "Default patch", Content: []byte("--- /dev/null\n+++ b/motd.txt\n@@ -0,0 +1 @@\n+hi\n")},
+		{ID: "extra", Description: "Opt-in patch", OptIn: true, Content: []byte("--- /dev/null\n+++ b/extra.txt\n@@ -0,0 +1 @@\n+extra\n")},
+	}
+}
+
+type optInRuntime struct{ fakeRuntime }
+
+func (optInRuntime) Methods() []runtimes.Method {
+	return []runtimes.Method{{ID: "source", Description: "Build from source", Kind: v1.InstallKind_INSTALL_KIND_BUILT, RecipeID: "optin"}}
+}
+
+func TestOptInPatchFieldAndPlan(t *testing.T) {
+	m := buildManager(t)
+	rts, err := runtimes.New([]runtimes.Runtime{optInRuntime{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := build.New([]recipes.Recipe{optInRecipe{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Runtimes = rts
+	m.Recipes = book
+
+	ctx := context.Background()
+	rt, _ := m.Runtimes.Get("fake")
+	profile, _ := m.Host.Profile(ctx, false)
+	opts, err := m.Options(ctx, rt, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	motd := fieldNamed(opts[0].GetFields(), "patch.motd")
+	extra := fieldNamed(opts[0].GetFields(), "patch.extra")
+	if motd == nil || motd.GetDefault() != "true" {
+		t.Fatalf("default patch field = %v, want default true", motd)
+	}
+	if extra == nil || extra.GetDefault() != "false" {
+		t.Fatalf("opt-in patch field = %v, want default false", extra)
+	}
+
+	pDefault, err := m.plan(ctx, rt, profile, "source", map[string]string{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pDefault.build.GetPatches()) != 0 || len(pDefault.build.GetSkipPatches()) != 0 {
+		t.Fatalf("default plan patches=%v skip=%v, want empty", pDefault.build.GetPatches(), pDefault.build.GetSkipPatches())
+	}
+
+	pOn, err := m.plan(ctx, rt, profile, "source", map[string]string{"patch.extra": "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pOn.build.GetPatches()) != 1 || pOn.build.GetPatches()[0].GetId() != "extra" || len(pOn.build.GetSkipPatches()) != 0 {
+		t.Fatalf("opt-in enabled plan patches=%v skip=%v", pOn.build.GetPatches(), pOn.build.GetSkipPatches())
+	}
+	selOn, bOn, err := m.resolveBuild(ctx, pOn.build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(selOn.Patches, ","); got != "motd,extra" || strings.Join(bOn.GetPatches(), ",") != "motd,extra" {
+		t.Fatalf("resolved patches with opt-in on = sel:%v build:%v", selOn.Patches, bOn.GetPatches())
+	}
+
+	pOff, err := m.plan(ctx, rt, profile, "source", map[string]string{"patch.extra": "false", "patch.motd": "false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pOff.build.GetPatches()) != 0 || strings.Join(pOff.build.GetSkipPatches(), ",") != "motd" {
+		t.Fatalf("disabled plan patches=%v skip=%v", pOff.build.GetPatches(), pOff.build.GetSkipPatches())
+	}
+	selOff, _, err := m.resolveBuild(ctx, pOff.build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selOff.Patches) != 0 {
+		t.Fatalf("resolved patches with both off = %v, want empty", selOff.Patches)
+	}
+}
+
+type llamaFakeRuntime struct{ fakeRuntime }
+
+func (llamaFakeRuntime) ID() string { return "llamacpp" }
+func (llamaFakeRuntime) Methods() []runtimes.Method {
+	return []runtimes.Method{{ID: "source", Description: "Build from source", Kind: v1.InstallKind_INSTALL_KIND_BUILT, RecipeID: "llama-fake"}}
+}
+
+type llamaFakeRecipe struct{ fakeRecipe }
+
+func (llamaFakeRecipe) ID() string        { return "llama-fake" }
+func (llamaFakeRecipe) RuntimeID() string { return "llamacpp" }
+func (llamaFakeRecipe) Vars() []recipes.Var {
+	return []recipes.Var{
+		{Name: "greeting", Default: "hello"},
+		{Name: "portable", Default: "false", Choices: []string{"false", "true"}},
+	}
+}
+func (llamaFakeRecipe) Patches() []recipes.Patch { return nil }
+
+func TestVerifyBuildISAAndCompat(t *testing.T) {
+	newMgr := func(t *testing.T, fn func(context.Context, string, string, bool) (*build.ISAReport, error)) *Manager {
+		t.Helper()
+		m := buildManager(t)
+		rts, err := runtimes.New([]runtimes.Runtime{llamaFakeRuntime{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		book, err := build.New([]recipes.Recipe{llamaFakeRecipe{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Runtimes = rts
+		m.Recipes = book
+		m.verifyISA = fn
+		return m
+	}
+
+	violationReport := &build.ISAReport{
+		Checked: 1,
+		Violations: map[string][]build.ISAViolation{
+			"llama-server": {
+				{Category: "AVX512-ZMM", Function: "ggml_vec_dot", Line: "100: vfmadd231ps %zmm0,%zmm1,%zmm2"},
+				{Category: "GFNI", Function: "ggml_gfni", Line: "120: vgf2p8affineqb $0,%ymm0,%ymm1,%ymm2"},
+			},
+		},
+	}
+
+	ctx := context.Background()
+
+	// Clean scan records "portable".
+	mClean := newMgr(t, func(_ context.Context, _ string, _ string, requireGGMLCPU bool) (*build.ISAReport, error) {
+		if requireGGMLCPU {
+			t.Fatal("expected requireGGMLCPU=false")
+		}
+		return &build.ISAReport{Checked: 1, Violations: map[string][]build.ISAViolation{}}, nil
+	})
+	bClean, taskClean, err := mClean.Build(ctx, &v1.BuildRequest{RuntimeId: "llamacpp", Vars: map[string]string{"greeting": "clean"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final, err := mClean.Tasks.Wait(ctx, taskClean.GetId()); err != nil || final.GetState() != v1.TaskState_TASK_STATE_SUCCEEDED {
+		t.Fatalf("clean build failed: %v %v", final, err)
+	}
+	doneClean, _ := mClean.GetBuild(ctx, bClean.GetId())
+	inClean, _ := mClean.Get(ctx, doneClean.GetInstallId())
+	if got := inClean.GetFacts()["isa_flags"]; got != "portable" {
+		t.Fatalf("clean isa_flags = %q, want portable", got)
+	}
+
+	// Non-portable build with violations succeeds, logs required flags, and records isa_flags.
+	mNative := newMgr(t, func(context.Context, string, string, bool) (*build.ISAReport, error) {
+		return violationReport, nil
+	})
+	bNative, taskNative, err := mNative.Build(ctx, &v1.BuildRequest{RuntimeId: "llamacpp", Vars: map[string]string{"portable": "false"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final, err := mNative.Tasks.Wait(ctx, taskNative.GetId()); err != nil || final.GetState() != v1.TaskState_TASK_STATE_SUCCEEDED {
+		t.Fatalf("native build failed: %v %v", final, err)
+	}
+	_, nativeLogs, _ := mNative.Tasks.Get(taskNative.GetId())
+	if !strings.Contains(strings.Join(nativeLogs, "\n"), "isa: binary requires CPU flags avx512f,gfni") {
+		t.Fatalf("expected isa log line, got %v", nativeLogs)
+	}
+	doneNative, _ := mNative.GetBuild(ctx, bNative.GetId())
+	inNative, _ := mNative.Get(ctx, doneNative.GetInstallId())
+	if got := inNative.GetFacts()["isa_flags"]; got != "avx512f,gfni" {
+		t.Fatalf("native isa_flags = %q, want avx512f,gfni", got)
+	}
+
+	// Portable build with violations fails loudly naming category, function, and instruction.
+	mPort := newMgr(t, func(context.Context, string, string, bool) (*build.ISAReport, error) {
+		return violationReport, nil
+	})
+	_, taskPort, err := mPort.Build(ctx, &v1.BuildRequest{RuntimeId: "llamacpp", Vars: map[string]string{"portable": "true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finalPort, err := mPort.Tasks.Wait(ctx, taskPort.GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finalPort.GetState() != v1.TaskState_TASK_STATE_FAILED {
+		t.Fatalf("portable build with violations should fail, got %v", finalPort.GetState())
+	}
+	for _, want := range []string{"llama-server", "ggml_vec_dot", "AVX512-ZMM", "vfmadd231ps", "avx512f,gfni"} {
+		if !strings.Contains(finalPort.GetError(), want) {
+			t.Fatalf("portable error %q missing %q", finalPort.GetError(), want)
+		}
+	}
+
+	// Missing objdump skips non-fatally and logs why.
+	mSkip := newMgr(t, func(context.Context, string, string, bool) (*build.ISAReport, error) {
+		return nil, exec.ErrNotFound
+	})
+	bSkip, taskSkip, err := mSkip.Build(ctx, &v1.BuildRequest{RuntimeId: "llamacpp", Vars: map[string]string{"portable": "true"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final, err := mSkip.Tasks.Wait(ctx, taskSkip.GetId()); err != nil || final.GetState() != v1.TaskState_TASK_STATE_SUCCEEDED {
+		t.Fatalf("missing objdump should not fail build: %v %v", final, err)
+	}
+	_, skipLogs, _ := mSkip.Tasks.Get(taskSkip.GetId())
+	if !strings.Contains(strings.Join(skipLogs, "\n"), "isa check skipped:") {
+		t.Fatalf("expected isa check skipped log, got %v", skipLogs)
+	}
+	doneSkip, _ := mSkip.GetBuild(ctx, bSkip.GetId())
+	inSkip, _ := mSkip.Get(ctx, doneSkip.GetInstallId())
+	if _, ok := inSkip.GetFacts()["isa_flags"]; ok {
+		t.Fatalf("skipped scan should not record isa_flags, got %v", inSkip.GetFacts())
+	}
+
+	// CheckISACompat checks CPU flags only when non-portable llamacpp isa_flags and host flags exist.
+	compatHost := &v1.HostProfile{Devices: []*v1.Device{{Kind: v1.DeviceKind_DEVICE_KIND_CPU, Facts: map[string]string{"flags": "avx2 fma avx512f gfni"}}}}
+	incompatHost := &v1.HostProfile{Devices: []*v1.Device{{Kind: v1.DeviceKind_DEVICE_KIND_CPU, Facts: map[string]string{"flags": "avx2 fma"}}}}
+	unprobedHost := &v1.HostProfile{Devices: []*v1.Device{{Kind: v1.DeviceKind_DEVICE_KIND_CPU}}}
+	if err := CheckISACompat(inNative, compatHost); err != nil {
+		t.Fatalf("compatible host rejected: %v", err)
+	}
+	if err := CheckISACompat(inNative, unprobedHost); err != nil {
+		t.Fatalf("unprobed host rejected: %v", err)
+	}
+	if err := CheckISACompat(inClean, incompatHost); err != nil {
+		t.Fatalf("portable install rejected: %v", err)
+	}
+	if err := CheckISACompat(inNative, incompatHost); err == nil || !strings.Contains(err.Error(), "avx512f") || !strings.Contains(err.Error(), "gfni") {
+		t.Fatalf("incompatible host error = %v, want avx512f and gfni", err)
+	}
+}

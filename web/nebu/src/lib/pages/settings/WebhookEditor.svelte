@@ -24,9 +24,10 @@
 	let w = $state(draft ? clone(WebhookSchema, draft) : create(WebhookSchema, { enabled: true, format: WebhookFormat.EVENT, events: [NotifyEvent.MODEL_FAILED, NotifyEvent.TASK_FAILED] }));
 	const baseline = untrack(() => clone(WebhookSchema, w));
 	const dirty = $derived(!editing || !equals(WebhookSchema, w, baseline));
+	const hasUrl = $derived(w.url.trim() !== '' || w.urlSet);
 	// What the webhook still needs, the first thing missing
-	const missing = $derived(w.name.trim() === '' ? 'Name the webhook' : w.url.trim() === '' ? 'Give it a URL' : w.events.length === 0 ? 'Pick at least one event' : '');
-	const reachable = $derived(/^https?:\/\/[^\s/]/i.test(w.url.trim()));
+	const missing = $derived(w.name.trim() === '' ? 'Name the webhook' : !hasUrl ? 'Give it a URL' : w.events.length === 0 ? 'Pick at least one event' : '');
+	const reachable = $derived(w.url.trim() !== '' ? /^https?:\/\/[^\s/]/i.test(w.url.trim()) : w.urlSet && editing);
 	// What a sample posts, an answer standing only while the form still reads the same
 	const sample = $derived(`${w.format} ${w.events[0] ?? 0} ${w.url.trim()}`);
 	let saving = $state(false);
@@ -81,7 +82,7 @@
 		<Select bind:value={w.format} options={webhookFormats} label="Format" />
 	</FieldRow>
 	<Stack gap={8}>
-		<Text bind:value={w.url} label="URL" type="url" mono required />
+		<Text bind:value={w.url} label="URL" type="url" mono required={!w.urlSet} unset={w.urlSet ? 'Stored URL kept' : undefined} />
 		<div class="test">
 			<NeoButton elevation={2} loading={testing} disabled={!reachable} onclick={test}>{#snippet icon()}<PaperPlaneTiltIcon size={16} />{/snippet}Send a test message</NeoButton>
 			{#if shown}

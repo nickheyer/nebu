@@ -1,6 +1,7 @@
 package runtimes
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -408,6 +409,7 @@ func TestLlamaCppLoadMode(t *testing.T) {
 	}
 	modern := map[string]string{factLoadMode: "--load-mode"}
 	legacy := map[string]string{factLoadMode: "--direct-io", factNoMmap: "--no-mmap", factMlock: "--mlock"}
+	legacyNoDIO := map[string]string{factNoMmap: "--no-mmap", factMlock: "--mlock"}
 	for _, c := range []struct {
 		mode  string
 		facts map[string]string
@@ -420,9 +422,68 @@ func TestLlamaCppLoadMode(t *testing.T) {
 		{"none", legacy, " --no-mmap"},
 		{"mlock", legacy, " --no-mmap --mlock"},
 		{"mmap+mlock", legacy, " --mlock"},
+		{"none", legacyNoDIO, " --no-mmap"},
+		{"mlock", legacyNoDIO, " --no-mmap --mlock"},
+		{"mmap+mlock", legacyNoDIO, " --mlock"},
 	} {
-		if line := launch(c.mode, c.facts); !strings.HasSuffix(line, c.want) {
+		line := launch(c.mode, c.facts)
+		if !strings.HasSuffix(line, c.want) {
 			t.Errorf("%s on %v: %s, want the suffix %q", c.mode, c.facts, line, c.want)
+		}
+		if strings.Contains(c.want, "--load-mode") && strings.Count(line, "--load-mode") != 1 {
+			t.Errorf("%s on %v emitted --load-mode %d times: %s", c.mode, c.facts, strings.Count(line, "--load-mode"), line)
+		}
+		if !strings.Contains(c.want, "--load-mode") && strings.Contains(line, "--load-mode") {
+			t.Errorf("legacy %s on %v must not emit --load-mode: %s", c.mode, c.facts, line)
+		}
+	}
+	// Param metadata declares --load-mode and ParamsForInstall reflects legacy flags.
+	var loadParam *v1.Param
+	for _, p := range rt.Params() {
+		if p.GetName() == "load_mode" {
+			loadParam = p
+			break
+		}
+	}
+	if loadParam == nil || loadParam.GetFlag() != "--load-mode" {
+		t.Fatalf("load_mode param = %v, want Flag --load-mode", loadParam)
+	}
+	for _, tc := range []struct {
+		name  string
+		facts map[string]string
+		want  string
+	}{
+		{"modern", modern, "--load-mode"},
+		{"legacy with dio", legacy, "--no-mmap / --mlock / --direct-io"},
+		{"legacy without dio", legacyNoDIO, "--no-mmap / --mlock"},
+	} {
+		var foundParam *v1.Param
+		for _, p := range ParamsForInstall(rt, recorded(tc.facts)) {
+			if p.GetName() == "load_mode" {
+				foundParam = p
+				break
+			}
+		}
+		if foundParam == nil || foundParam.GetFlag() != tc.want {
+			t.Errorf("ParamsForInstall(%s) load_mode flag = %q, want %q", tc.name, foundParam.GetFlag(), tc.want)
+		}
+		if tc.name == "legacy without dio" && slices.Contains(foundParam.GetChoices(), "dio") {
+			t.Errorf("ParamsForInstall(%s) must omit dio from load_mode choices: %v", tc.name, foundParam.GetChoices())
+		}
+	}
+	// Legacy install without --direct-io rejects dio cleanly.
+	if p, err := Resolve(rt, map[string]string{"load_mode": "dio"}); err != nil {
+		t.Fatal(err)
+	} else if _, err := rt.Launch(Launch{Name: "m", Params: p, Artifacts: map[string]string{"weights": "/w.gguf"}, Host: "127.0.0.1", Port: 9, Install: Install{Path: "/bin/llama-server"}, InstallRecord: recorded(legacyNoDIO)}); !errors.Is(err, ErrParam) {
+		t.Fatalf("legacyNoDIO + dio err = %v, want ErrParam", err)
+	}
+	// Unrecognized load_mode passed directly to Launch is rejected cleanly.
+	if p, err := Resolve(rt, nil); err != nil {
+		t.Fatal(err)
+	} else {
+		p["load_mode"] = "bogus"
+		if _, err := rt.Launch(Launch{Name: "m", Params: p, Artifacts: map[string]string{"weights": "/w.gguf"}, Host: "127.0.0.1", Port: 9, Install: Install{Path: "/bin/llama-server"}, InstallRecord: recorded(legacy)}); !errors.Is(err, ErrParam) {
+			t.Fatalf("bogus load_mode err = %v, want ErrParam", err)
 		}
 	}
 	for _, mode := range []string{"auto", "mmap"} {
@@ -467,16 +528,18 @@ func TestLlamaCppShapesAndProbes(t *testing.T) {
 	if got := shapes(map[string]string{factRPCFlag: "--rpc", factDraftDevice: "--spec-draft-device", factDraftModel: "--spec-draft-model"}); got != "solo,replicas,chain,draft" {
 		t.Fatalf("no rpc server, still a head: %s", got)
 	}
-	var files, bench, help, features Probe
+	var files, bench, benchCaps, help, features Probe
 	for _, p := range rt.Probes() {
 		switch {
 		case p.Key == factRPC:
 			files = p
 		case p.Key == FactBench:
 			bench = p
+		case p.Key == FactBenchCaps:
+			benchCaps = p
 		case p.Key == FactFeatures:
 			features = p
-		case p.Facts != nil:
+		case p.Command == nil && p.Facts != nil:
 			help = p
 		}
 	}
@@ -489,6 +552,13 @@ func TestLlamaCppShapesAndProbes(t *testing.T) {
 	if bench.Files == nil || bench.Parse != nil {
 		t.Fatal("llama-bench is a file probe")
 	}
+	if benchCaps.Command == nil || benchCaps.Facts == nil || !slices.Equal(benchCaps.Args, []string{"--help"}) || !slices.Equal(benchCaps.Keys, []string{FactBenchCaps, FactBenchLoadMode}) {
+		t.Fatalf("bench capabilities probe %+v", benchCaps)
+	}
+	bf := benchCaps.Facts("  -m, --model <filename>\n  -lm, --load-mode <auto|none|mmap|dio> (default: auto)\n")
+	if bf[FactBenchCaps] == "" || bf[FactBenchLoadMode] != "--load-mode:auto,none,mmap,dio" {
+		t.Fatalf("bench capability probe facts = %v", bf)
+	}
 	if features.Parse == nil || len(features.Args) != 1 || features.Args[0] != "--version" {
 		t.Fatalf("features probe %+v", features)
 	}
@@ -496,9 +566,9 @@ func TestLlamaCppShapesAndProbes(t *testing.T) {
 	if rt.Probes()[0].Key != "version" {
 		t.Fatalf("first probe key %q, want version", rt.Probes()[0].Key)
 	}
-	// One reading of the help records every renamed flag's spelling and --spec-type choices
-	if help.Facts == nil || len(help.Keys) != len(llamaFlags)+1 || !slices.Contains(help.Keys, FactSpecTypes) || !slices.Contains(help.Keys, factMoeCache) || help.Args[0] != "--help" {
-		t.Fatalf("the help probe reads every flag and spec_types at once: %+v", help)
+	// One reading of the help records every renamed flag's spelling, --spec-type choices, and chonk capabilities
+	if help.Facts == nil || len(help.Keys) != len(llamaFlags)+2 || !slices.Contains(help.Keys, FactSpecTypes) || !slices.Contains(help.Keys, FactChonkCaps) || !slices.Contains(help.Keys, factMoeCache) || help.Args[0] != "--help" {
+		t.Fatalf("the help probe reads every flag, spec_types, and chonk_caps at once: %+v", help)
 	}
 	facts := help.Facts("  -lm, --load-mode MODE   model loading mode\n- dio: use DirectIO if available\n--moe-cache-mib N\n--spec-draft-device DEV\n--draft-max N (removed)\n--spec-draft-n-max N\n--spec-ngram-mod-n-max N\n--rpc SERVERS\n--spec-draft-ngl N\n--spec-type TYPE  speculative decoding (values: none, draft-simple, draft-mtp)")
 	for key, want := range map[string]string{
@@ -534,8 +604,17 @@ func TestLlamaCppBenchToolAndCandidates(t *testing.T) {
 		wantName += ".exe"
 	}
 	got := benchCandidates(Install{Path: "/b/abc/out/llama-server", Dir: "/b/abc/out"})
-	if len(got) != 2 || got[0] != filepath.FromSlash("/b/abc/out/"+wantName) || got[1] != filepath.FromSlash("/b/abc/src/build/bin/"+wantName) {
+	if len(got) != 1 || got[0] != filepath.FromSlash("/b/abc/out/"+wantName) {
 		t.Fatalf("bench candidates %v", got)
+	}
+	split := benchCandidates(Install{Path: "/b/abc/out/bin/llama-server", Dir: "/b/abc/out"})
+	if len(split) != 2 || split[0] != filepath.FromSlash("/b/abc/out/bin/"+wantName) || split[1] != filepath.FromSlash("/b/abc/out/"+wantName) {
+		t.Fatalf("split bench candidates %v", split)
+	}
+	for _, cand := range append(got, split...) {
+		if strings.Contains(filepath.ToSlash(cand), "/src/build/bin/") {
+			t.Fatalf("bench candidate must not reference build source tree: %s", cand)
+		}
 	}
 	rt := LlamaCpp{}
 	if tool := rt.BenchTool(recorded(map[string]string{FactBench: " /x/llama-bench "})); tool != "/x/llama-bench" {

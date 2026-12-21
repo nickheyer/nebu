@@ -42,6 +42,31 @@ message Measurement {
   string line = 3;
 }
 
+// Estimated versus measured allocation for one memory category or pool.
+message AllocationDelta {
+  string key = 1;
+  uint64 estimated_bytes = 2;
+  uint64 measured_bytes = 3;
+  // Signed difference: measured_bytes - estimated_bytes.
+  int64 delta_bytes = 4;
+  // Signed percentage error relative to estimated_bytes, zero when estimated_bytes is zero.
+  double error_percent = 5;
+}
+
+// Comparison between planned and measured allocations at readiness.
+message AllocationComparison {
+  AllocationDelta device_total = 1;
+  AllocationDelta host_total = 2;
+  AllocationDelta device_weights = 3;
+  AllocationDelta host_weights = 4;
+  AllocationDelta device_cache = 5;
+  AllocationDelta host_cache = 6;
+  AllocationDelta device_compute = 7;
+  repeated AllocationDelta details = 8;
+  string summary = 9;
+  bool weights_mismatch = 10;
+}
+
 // How a runtime takes tool definitions
 enum ToolSupport {
   // No template was loaded. Tool definitions pass through unchanged.
@@ -208,6 +233,8 @@ message Instance {
   bool adapters = 35;
   // Process CPU and NUMA placement outcome measured after launch.
   AffinityReport affinity = 36;
+  // Estimated versus measured memory allocation comparison recorded at readiness.
+  AllocationComparison allocation = 37;
 }
 
 // Data parallel rank running in a separate process on its own port.
@@ -277,10 +304,11 @@ message PreviewRunRequest {
   RunRequest run = 1;
 }
 
-// The rendered command and the parameters it resolved
+// The rendered command, resolved parameters, and memory plan
 message PreviewRunResponse {
   repeated string command = 1;
   map<string, string> params = 2;
+  MemoryPlan plan = 3;
 }
 
 // Lists instances matching every query word in their name, repository, runtime, or error.

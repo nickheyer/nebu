@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -254,5 +255,83 @@ func TestRotateAndReadTail(t *testing.T) {
 	}
 	if _, err := ReadTail(filepath.Join(t.TempDir(), "missing"), 5); err == nil {
 		t.Fatal("missing file should error")
+	}
+}
+
+func TestLaunchSetsLibraryPathWithoutDuplicateEnvKeys(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX dynamic library search path does not apply on Windows")
+	}
+	libVar := "LD_LIBRARY_PATH"
+	if runtime.GOOS == "darwin" {
+		libVar = "DYLD_LIBRARY_PATH"
+	}
+
+	root := t.TempDir()
+	workDir := filepath.Join(root, "out")
+	binDir := filepath.Join(workDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath := filepath.Join(binDir, "print-env")
+	script := "#!/bin/sh\nenv\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify launchEnv merges overrides and library dirs without duplicate env keys.
+	merged := launchEnv(
+		[]string{"PATH=/usr/bin", libVar + "=/host/lib", "FOO=old"},
+		map[string]string{libVar: "/custom/lib", "FOO": "new"},
+		workDir,
+		scriptPath,
+	)
+	libCount := 0
+	fooCount := 0
+	var gotLib, gotFoo string
+	for _, kv := range merged {
+		k, v, _ := strings.Cut(kv, "=")
+		switch k {
+		case libVar:
+			libCount++
+			gotLib = v
+		case "FOO":
+			fooCount++
+			gotFoo = v
+		}
+	}
+	wantLib := binDir + string(os.PathListSeparator) + workDir + string(os.PathListSeparator) + "/custom/lib"
+	if libCount != 1 || gotLib != wantLib {
+		t.Fatalf("%s count=%d val=%q, want count=1 val=%q", libVar, libCount, gotLib, wantLib)
+	}
+	if fooCount != 1 || gotFoo != "new" {
+		t.Fatalf("FOO count=%d val=%q, want count=1 val=new", fooCount, gotFoo)
+	}
+
+	// Verify ProcessLauncher.Launch propagates the merged library path to the child process.
+	t.Setenv(libVar, "/host/lib")
+	p, err := launcher().Launch(context.Background(), Spec{
+		Command: scriptPath,
+		Dir:     workDir,
+		Env:     map[string]string{libVar: "/custom/lib"},
+		LogPath: logPath(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-p.Done()
+	if p.Err() != nil {
+		t.Fatalf("process exit error: %v", p.Err())
+	}
+	matches := 0
+	var childLib string
+	for _, line := range p.Log().Tail(0) {
+		if val, ok := strings.CutPrefix(line, libVar+"="); ok {
+			matches++
+			childLib = val
+		}
+	}
+	if matches != 1 || childLib != wantLib {
+		t.Fatalf("child %s matches=%d val=%q, want 1 and %q", libVar, matches, childLib, wantLib)
 	}
 }

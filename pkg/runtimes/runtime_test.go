@@ -415,13 +415,32 @@ func TestLlamaCppMeasuresFailedAllocationsAndBreakdown(t *testing.T) {
 	if got["device.total"].GetBytes() != 12534<<20 || got["device.free"].GetBytes() != 2260<<20 || got["device.unaccounted"].GetBytes() != 3010<<20 {
 		t.Fatalf("breakdown %v %v %v", got["device.total"], got["device.free"], got["device.unaccounted"])
 	}
+	if got["device.self"].GetBytes() != 7262<<20 || got["device.weights"].GetBytes() != 4812<<20 || got["device.cache"].GetBytes() != 2226<<20 || got["device.compute"].GetBytes() != 224<<20 {
+		t.Fatalf("device breakdown fallback: self=%v weights=%v cache=%v compute=%v", got["device.self"], got["device.weights"], got["device.cache"], got["device.compute"])
+	}
+	if got["host.self"].GetBytes() != 689<<20 || got["host.weights"].GetBytes() != 545<<20 || got["host.compute"].GetBytes() != 144<<20 {
+		t.Fatalf("host breakdown fallback: self=%v weights=%v compute=%v", got["host.self"], got["host.weights"], got["host.compute"])
+	}
 	if !strings.Contains(got["device.free"].GetLine(), "0.49.208.248") {
 		t.Fatalf("the latest print stands: %v", got["device.free"])
 	}
-	for _, key := range []string{"host.total", "host.free", "host.failed", "device.weights"} {
+	for _, key := range []string{"host.total", "host.free", "host.failed", "host.cache"} {
 		if _, ok := got[key]; ok {
 			t.Fatalf("%s is not in these lines: %v", key, got[key])
 		}
+	}
+	// Explicit buffer lines take precedence over integer-rounded breakdown values, while breakdown fills missing ones and multi-GPU devices sum.
+	withBuffers := (LlamaCpp{}).Measure([]string{
+		"load_tensors: CUDA0 model buffer size = 4812.50 MiB",
+		"0.10.000.000 I common_memory_breakdown_print: |   - CUDA0 (RTX 5090) | 32607 = 20000 + (12000 = 4812 + 2000 + 500) + 607 |",
+		"0.10.000.001 I common_memory_breakdown_print: |   - CUDA1 (RTX 5090) | 32607 = 21000 + (11000 = 4000 + 1500 + 400) + 607 |",
+	})
+	byKey := map[string]uint64{}
+	for _, ms := range withBuffers {
+		byKey[ms.GetKey()] = ms.GetBytes()
+	}
+	if byKey["device.weights"] != uint64(4812.50*mib) || byKey["device.cache"] != (2000+1500)<<20 || byKey["device.compute"] != (500+400)<<20 || byKey["device.self"] != (12000+11000)<<20 {
+		t.Fatalf("buffer precedence and multi-GPU sum: %v", byKey)
 	}
 	// One refused allocation the backend and the allocator both log counts once
 	once := (LlamaCpp{}).Measure([]string{
@@ -431,7 +450,125 @@ func TestLlamaCppMeasuresFailedAllocationsAndBreakdown(t *testing.T) {
 	if len(once) != 1 || once[0].GetKey() != "device.failed" || once[0].GetBytes() != uint64(301196.26*mib) {
 		t.Fatalf("one refused allocation logged twice: %v", once)
 	}
-	if len(got) != 6 {
-		t.Fatalf("measurements %v", got)
+	if len(got) != 13 {
+		t.Fatalf("measurements %d: %v", len(got), got)
+	}
+	// breakdownRow rejects non-integer hyphen tokens like "---" while clamping negative integers to zero.
+	if _, ok := breakdownRow("0.10.000.000 I common_memory_breakdown_print: |   - CUDA0 | 32607 = 20000 + (12000 = 4812 + 2000 + ---) + 607 |"); ok {
+		t.Fatal("breakdownRow must reject non-integer hyphen placeholder token")
+	}
+	if row, ok := breakdownRow("0.10.000.000 I common_memory_breakdown_print: |   - CUDA0 | 32607 = 20000 + (12000 = 4812 + 2000 + 500) + -12 |"); !ok || row.unaccounted != 0 {
+		t.Fatalf("breakdownRow should clamp negative integer to 0: row=%+v ok=%v", row, ok)
+	}
+}
+
+func TestLlamaCPUMoELogReadback(t *testing.T) {
+	cases := []struct {
+		name  string
+		lines []string
+		want  string
+		ok    bool
+	}{
+		{
+			name:  "direct n_cpu_moe fit line",
+			lines: []string{"llama_params_fit_impl: setting n_cpu_moe = 36"},
+			want:  "36",
+			ok:    true,
+		},
+		{
+			name:  "flag spelling in fit output",
+			lines: []string{"llama_params_fit: using --n-cpu-moe 41"},
+			want:  "41",
+			ok:    true,
+		},
+		{
+			name: "tensor overrides to CPU derive max layer + 1",
+			lines: []string{
+				"load_tensors: tensor blk.12.ffn_gate_exps.weight buffer type overriden to CPU",
+				"load_tensors: tensor blk.39.ffn_up_exps.weight buffer type overriden to CPU",
+				"load_tensors: tensor blk.41.ffn_gate_exps.weight assigned to CUDA0",
+			},
+			want: "40",
+			ok:   true,
+		},
+		{
+			name:  "regex pattern override line",
+			lines: []string{`llama_params_fit_impl: -ot "blk\.(0|1|35)\.ffn_.*_exps\.=CPU"`},
+			want:  "36",
+			ok:    true,
+		},
+		{
+			name:  "escaped single-layer override pattern",
+			lines: []string{`llama_params_fit_impl: -ot "blk\.41\.ffn_.*_exps\.=CPU"`},
+			want:  "42",
+			ok:    true,
+		},
+		{
+			name:  "character class regex override pattern",
+			lines: []string{`llama_params_fit_impl: -ot "blk\.([0-9]|[12][0-9]|3[0-5])\.ffn_.*_exps\.=CPU"`},
+			want:  "36",
+			ok:    true,
+		},
+		{
+			name:  "non-capturing group with digit ranges",
+			lines: []string{`llama_params_fit_impl: -ot "blk\.(?:[0-9]|1[0-9]|2[0-5])\.ffn_.*_exps\.=CPU"`},
+			want:  "26",
+			ok:    true,
+		},
+		{
+			name: "debug trial lines do not clobber non-debug final override",
+			lines: []string{
+				`0.10.000.000 D llama_params_fit_impl: trial -ot "blk\.(0|1|50)\.ffn_.*_exps\.=CPU"`,
+				`0.10.000.001 I llama_params_fit_impl: final -ot "blk\.([0-9]|1[0-9]|2[0-5])\.ffn_.*_exps\.=CPU"`,
+			},
+			want: "26",
+			ok:   true,
+		},
+		{
+			name: "debug trial override used only as fallback when no non-debug line exists",
+			lines: []string{
+				`0.10.000.000 D llama_params_fit_impl: trial -ot "blk\.([0-9]|1[0-4])\.ffn_.*_exps\.=CPU"`,
+			},
+			want: "15",
+			ok:   true,
+		},
+		{
+			name:  "ignores unrelated lines",
+			lines: []string{"llama_model_load: loaded 52 layers"},
+			ok:    false,
+		},
+	}
+	reader := (LlamaCpp{}).Policy().Stated["n_cpu_moe"]
+	if reader == nil {
+		t.Fatal("LlamaCpp.Policy().Stated missing n_cpu_moe reader")
+	}
+	for _, c := range cases {
+		got, ok := reader(c.lines)
+		if ok != c.ok || got != c.want {
+			t.Errorf("%s: got (%q, %v), want (%q, %v)", c.name, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestParamDescriptionsAreConciseAndDemoted(t *testing.T) {
+	demoted := map[string]map[string]bool{
+		"llamacpp":     {"slot_prompt_similarity": true, "cache_ram": true, "alias": true, "fit": true},
+		"vllm":         {"served_model_name": true},
+		"sglang":       {"served_model_name": true},
+		"audiocpp":     {"served_model_name": true},
+		"nemo":         {"served_model_name": true},
+		"vllm-omni":    {"served_model_name": true},
+		"sglang-omni":  {"served_model_name": true},
+	}
+	for _, rt := range registry(t).List() {
+		wantAdv := demoted[rt.ID()]
+		for _, p := range rt.Params() {
+			if words := len(strings.Fields(p.GetDescription())); words > 10 {
+				t.Errorf("%s param %s description has %d words (>10): %q", rt.ID(), p.GetName(), words, p.GetDescription())
+			}
+			if wantAdv[p.GetName()] && !p.GetAdvanced() {
+				t.Errorf("%s param %s should be Advanced", rt.ID(), p.GetName())
+			}
+		}
 	}
 }

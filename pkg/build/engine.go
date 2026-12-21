@@ -16,6 +16,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/build/sandbox"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/recipes"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/sources"
 	"github.com/nickheyer/nebu/pkg/text"
 	"github.com/nickheyer/nebu/pkg/transfer"
@@ -111,8 +112,15 @@ func (e *Engine) Resolve(ctx context.Context, s *Selection, b *v1.Build) error {
 		b.Image = s.Image
 	}
 	b.Patches = s.Patches
+	selected := map[string]bool{}
+	for _, id := range b.Patches {
+		selected[id] = true
+	}
 	contents := map[string][]byte{}
 	for _, p := range s.patches() {
+		if !selected[p.ID] {
+			continue
+		}
 		if len(p.Content) > 0 {
 			contents[p.ID] = p.Content
 		} else {
@@ -149,7 +157,7 @@ func (e *Engine) Run(ctx context.Context, s *Selection, b *v1.Build, out io.Writ
 		return err
 	}
 	fmt.Fprintf(out, "build %s recipe %s variant %s ref %s sandbox %s\n", b.GetId(), rc.ID(), b.GetVariant(), b.GetRef(), text.Enum(b.GetSandbox()))
-	for _, kv := range sortedPairs(b.GetVars()) {
+	for _, kv := range sortedPairs(redact.Env(b.GetVars())) {
 		fmt.Fprintf(out, "var %s\n", kv)
 	}
 	runner, err := e.runner(s, b)
@@ -181,7 +189,7 @@ func (e *Engine) Run(ctx context.Context, s *Selection, b *v1.Build, out io.Writ
 	if err != nil {
 		return err
 	}
-	for _, kv := range sortedPairs(shared) {
+	for _, kv := range sortedPairs(redact.Env(shared)) {
 		fmt.Fprintf(out, "env %s\n", kv)
 	}
 	for i, st := range steps {
@@ -203,7 +211,7 @@ func (e *Engine) Run(ctx context.Context, s *Selection, b *v1.Build, out io.Writ
 			maps.Copy(env, shared)
 			maps.Copy(env, st.Env)
 		}
-		fmt.Fprintf(out, "--- %s: %s\n", name, strings.Join(st.Command, " "))
+		fmt.Fprintf(out, "--- %s: %s\n", name, strings.Join(redact.Args(st.Command), " "))
 		started := time.Now()
 		if err := runner.Run(ctx, sandbox.Step{Name: name, Command: st.Command, Env: env, Dir: dir}, out); err != nil {
 			if ctx.Err() != nil {
@@ -335,6 +343,7 @@ func sourceName(b *v1.Build) string {
 func (e *Engine) collect(s *Selection, b *v1.Build, out io.Writer) error {
 	tree := filepath.Join(b.GetDir(), srcDir)
 	dest := filepath.Join(b.GetDir(), outDir)
+	copied := map[string]string{}
 	for _, pattern := range s.Outputs() {
 		pattern = strings.TrimSpace(pattern)
 		matches, err := filepath.Glob(filepath.Join(tree, filepath.FromSlash(pattern)))
@@ -345,7 +354,21 @@ func (e *Engine) collect(s *Selection, b *v1.Build, out io.Writer) error {
 			return fmt.Errorf("output %s not produced", pattern)
 		}
 		for _, m := range matches {
-			if err := copyEntry(m, filepath.Join(dest, filepath.Base(m))); err != nil {
+			dst := filepath.Join(dest, filepath.Base(m))
+			if err := copyEntry(m, dst); err != nil {
+				return err
+			}
+			copied[dst] = m
+		}
+	}
+	// Dereference any preserved relative symlink whose sibling target was not collected into out.
+	for dst, src := range copied {
+		info, err := os.Lstat(dst)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		if _, err := os.Stat(dst); err != nil {
+			if err := copyDereferenced(src, dst); err != nil {
 				return err
 			}
 		}
@@ -363,7 +386,8 @@ func (e *Engine) collect(s *Selection, b *v1.Build, out io.Writer) error {
 	return nil
 }
 
-// Copies a file or directory tree, preserving symlinks and modes
+// Copies a file or directory tree into dst, dereferencing absolute or out-of-directory symlinks
+// while preserving intra-directory relative symlinks such as shared library soname chains.
 func copyEntry(src, dst string) error {
 	info, err := os.Lstat(src)
 	if err != nil {
@@ -375,27 +399,80 @@ func copyEntry(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		os.Remove(dst)
-		return os.Symlink(target, dst)
+		if symlinkStaysInParent(src, target) {
+			os.Remove(dst)
+			return os.Symlink(filepath.Clean(target), dst)
+		}
+		return copyDereferenced(src, dst)
 	case info.IsDir():
-		if err := os.MkdirAll(dst, 0o755); err != nil {
-			return err
-		}
-		entries, err := os.ReadDir(src)
-		if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if err := copyEntry(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+		return copyDir(src, dst)
+	}
+	return copyFile(src, dst, info.Mode().Perm())
+}
+
+// Reports whether a symlink at src with raw link target stays strictly inside src's parent directory.
+func symlinkStaysInParent(src, target string) bool {
+	if filepath.IsAbs(target) {
+		return false
+	}
+	clean := filepath.Clean(target)
+	if clean == "." || clean == ".." || filepath.Dir(clean) != "." {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return false
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(src))
+	if err != nil {
+		parent = filepath.Clean(filepath.Dir(src))
+	}
+	return filepath.Clean(filepath.Dir(resolved)) == filepath.Clean(parent)
+}
+
+func copyDereferenced(src, dst string) error {
+	resolved, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	if resolved.IsDir() {
+		if linfo, err := os.Lstat(dst); err == nil && !linfo.IsDir() {
+			if err := os.Remove(dst); err != nil {
 				return err
 			}
 		}
-		return nil
+		return copyDir(src, dst)
 	}
+	return copyFile(src, dst, resolved.Mode().Perm())
+}
+
+func copyDir(src, dst string) error {
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := copyEntry(filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func copyFile(src, dst string, mode os.FileMode) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	return archive.WriteFile(dst, in, info.Mode().Perm())
+	if err := archive.WriteFile(dst, in, mode); err != nil {
+		return err
+	}
+	if mode != 0 {
+		return os.Chmod(dst, mode)
+	}
+	return nil
 }

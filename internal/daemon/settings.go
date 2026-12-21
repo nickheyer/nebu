@@ -12,6 +12,7 @@ import (
 	"github.com/nickheyer/nebu/internal/auth"
 	"github.com/nickheyer/nebu/pkg/logger"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/transfer"
 	"google.golang.org/protobuf/proto"
 )
@@ -40,7 +41,7 @@ func fileWebhooks(urls []string) []*v1.Webhook {
 	var out []*v1.Webhook
 	names := map[string]int{}
 	for _, raw := range urls {
-		name := raw
+		name := redact.URL(raw)
 		if u, err := url.Parse(raw); err == nil && u.Host != "" {
 			name = u.Host
 		}

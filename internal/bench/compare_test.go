@@ -105,14 +105,28 @@ func TestCompareRunsFullDiff(t *testing.T) {
 
 	cmp := CompareRuns(baseline, candidate)
 
-	if !almostEqual(cmp.GetDecodeSpeedup(), 1.25, 1e-6) {
-		t.Fatalf("decode_speedup = %v, want 1.25", cmp.GetDecodeSpeedup())
+	// Headline deltas are computed strictly over the 2 matched comparable trials (decode-128 & prefill-1024),
+	// excluding baseline-only and candidate-only rather than comparing raw run-level aggregates.
+	wantDecodeSpeedup := ((50.0 + 45.0) / 2.0) / ((40.0 + 30.0) / 2.0)
+	if !almostEqual(cmp.GetDecodeSpeedup(), wantDecodeSpeedup, 1e-6) {
+		t.Fatalf("decode_speedup = %v, want %v", cmp.GetDecodeSpeedup(), wantDecodeSpeedup)
 	}
-	if !almostEqual(cmp.GetMsPerTokenDelta(), -5.0, 1e-6) {
-		t.Fatalf("ms_per_token_delta = %v, want -5.0", cmp.GetMsPerTokenDelta())
+	wantMsDelta := ((20.0 + 1000.0/45.0) / 2.0) - ((25.0 + 1000.0/30.0) / 2.0)
+	if !almostEqual(cmp.GetMsPerTokenDelta(), wantMsDelta, 1e-6) {
+		t.Fatalf("ms_per_token_delta = %v, want %v", cmp.GetMsPerTokenDelta(), wantMsDelta)
 	}
-	if !almostEqual(cmp.GetPromptSpeedup(), 1.5, 1e-6) {
-		t.Fatalf("prompt_speedup = %v, want 1.5", cmp.GetPromptSpeedup())
+	wantPromptSpeedup := ((1000.0 + 1800.0) / 2.0) / ((800.0 + 1200.0) / 2.0)
+	if !almostEqual(cmp.GetPromptSpeedup(), wantPromptSpeedup, 1e-6) {
+		t.Fatalf("prompt_speedup = %v, want %v", cmp.GetPromptSpeedup(), wantPromptSpeedup)
+	}
+	if !cmp.GetComparable() || cmp.GetMatchedTrialCount() != 2 {
+		t.Fatalf("comparable=%v matched=%d, want true / 2", cmp.GetComparable(), cmp.GetMatchedTrialCount())
+	}
+	if len(cmp.GetUnmatchedBaselineTrials()) != 1 || cmp.GetUnmatchedBaselineTrials()[0] != "baseline-only" {
+		t.Fatalf("unmatched_baseline_trials = %v", cmp.GetUnmatchedBaselineTrials())
+	}
+	if len(cmp.GetUnmatchedCandidateTrials()) != 1 || cmp.GetUnmatchedCandidateTrials()[0] != "candidate-only" {
+		t.Fatalf("unmatched_candidate_trials = %v", cmp.GetUnmatchedCandidateTrials())
 	}
 	if wantVRAM := int64(2 << 30); cmp.GetDeviceVramDeltaBytes() != wantVRAM {
 		t.Fatalf("device_vram_delta_bytes = %d, want %d", cmp.GetDeviceVramDeltaBytes(), wantVRAM)

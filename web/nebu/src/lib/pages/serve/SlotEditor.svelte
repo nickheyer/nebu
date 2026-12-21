@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { clone, create, toJsonString } from '@bufbuild/protobuf';
-	import { onMount, untrack } from 'svelte';
+	import { untrack } from 'svelte';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { reason, rpc } from '#lib/api/transport.js';
 	import { enumLabel } from '#lib/format.js';
@@ -9,30 +9,14 @@
 	import { Placement } from '#lib/proto/nebu/v1/estimate_pb.js';
 	import { PolicySchema, ProfileSchema } from '#lib/proto/nebu/v1/gateway_pb.js';
 	import { PoolKind, type HostProfile } from '#lib/proto/nebu/v1/host_pb.js';
-	import type { RuntimeStatus } from '#lib/proto/nebu/v1/runtime_pb.js';
 	import { SlotAliasSchema, SlotStateSchema, type Slot } from '#lib/proto/nebu/v1/slot_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 	import Confirm from '#lib/ui/Confirm.svelte';
 	import NameConfirm from '#lib/ui/NameConfirm.svelte';
-	import FieldLabel from '#lib/ui/fields/FieldLabel.svelte';
-	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
-	import FormSection from '#lib/ui/fields/FormSection.svelte';
-	import KeyValues from '#lib/ui/fields/KeyValues.svelte';
-	import PoolMemory from '#lib/ui/fields/PoolMemory.svelte';
 	import SaveBar from '#lib/ui/fields/SaveBar.svelte';
-	import Select from '#lib/ui/fields/Select.svelte';
-	import Text from '#lib/ui/fields/Text.svelte';
 	import PanelHeader from '#lib/ui/layout/PanelHeader.svelte';
-	import Row from '#lib/ui/layout/Row.svelte';
-	import Stack from '#lib/ui/layout/Stack.svelte';
 	import { slotLamp, slotShape } from '#lib/ui/status.js';
-	import AffinityFields from '#lib/pages/serve/AffinityFields.svelte';
-	import ParamsForm from '#lib/pages/serve/ParamsForm.svelte';
-	import PolicyFields from '#lib/pages/serve/PolicyFields.svelte';
-	import RuntimeFields from '#lib/pages/serve/RuntimeFields.svelte';
-	import { isEnvParam, paramsEnv, withEnv } from '#lib/pages/serve/serve.js';
-	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
-	import XIcon from 'phosphor-svelte/lib/XIcon';
+	import ServeConfigForm from '#lib/pages/serve/ServeConfigForm.svelte';
 
 	let { slot, onclose }: { slot?: Slot; onclose: () => void } = $props();
 
@@ -41,7 +25,6 @@
 	let name = $state(draft?.name ?? '');
 	let description = $state(draft?.description ?? '');
 	let runtimeId = $state(draft?.runtimeId ?? '');
-	// The install the slot launches, the runtime's newest when empty
 	let installId = $state(draft?.installId ?? '');
 	let params = $state<Record<string, string>>({ ...(draft?.params ?? {}) });
 	let policy = $state(draft?.policy ? clone(PolicySchema, draft.policy) : create(PolicySchema));
@@ -55,27 +38,6 @@
 	let saving = $state(false);
 	let error = $state<string | undefined>(undefined);
 	let deleteOpen = $state(false);
-	let runtimes = $state<RuntimeStatus[] | undefined>(undefined);
-
-	const activeDeviceIds = $derived.by((): string[] => {
-		if (!live.host || !limits) return draft?.deviceIds ?? [];
-		return resources(live.host, limits).deviceIds;
-	});
-
-	function snapshot(): string {
-		return JSON.stringify([name, description, runtimeId, installId, params, toJsonString(PolicySchema, policy), toJsonString(ProfileSchema, profile), toJsonString(AffinitySchema, affinity), aliases.map((a) => toJsonString(SlotAliasSchema, a)), args]);
-	}
-	const initial = untrack(snapshot);
-	const dirty = $derived(snapshot() !== initial || (limits !== undefined && JSON.stringify(limits) !== limitsAtOpen));
-
-	onMount(async () => {
-		try {
-			runtimes = (await rpc.runtimes.listRuntimes({})).runtimes;
-		} catch (err) {
-			runtimes = [];
-			toast.error('Could not load runtimes', reason(err));
-		}
-	});
 
 	const selfId = $derived([...live.nodes.values()].find((n) => n.self)?.id ?? '');
 
@@ -135,36 +97,29 @@
 		return { placement, deviceIds, poolBytes, memoryBytes: 0n };
 	}
 
-	const closed = $derived(limits !== undefined && Object.values(limits).every((n) => n <= 0));
-	const runtimeParams = $derived(runtimes?.find((r) => r.runtime?.id === runtimeId)?.runtime?.params ?? []);
-
-	// Parameters of another runtime leave with it, the environment staying, so the slot never launches one runtime with another's
-	let paramsOf = untrack(() => runtimeId);
-	$effect(() => {
-		const known = new Set(runtimeParams.map((p) => p.name));
-		if (runtimeId === paramsOf || !runtimes?.length) return;
-		paramsOf = runtimeId;
-		untrack(() => (params = Object.fromEntries(Object.entries(params).filter(([k]) => known.has(k) || isEnvParam(k)))));
+	const activeDeviceIds = $derived.by((): string[] => {
+		if (!live.host || !limits) return draft?.deviceIds ?? [];
+		return resources(live.host, limits).deviceIds;
 	});
-
-	// Takes the environment editor's variables back into the params as env.NAME, the params left alone when nothing changed
-	function setEnv(env: Record<string, string>) {
-		untrack(() => {
-			if (JSON.stringify(env) !== JSON.stringify(paramsEnv(params))) params = withEnv(params, env);
-		});
-	}
-
+	const closed = $derived(limits !== undefined && Object.values(limits).every((n) => n <= 0));
 	const occupied = $derived(slot !== undefined && slot.instanceId !== '');
-	const others = $derived(
-		[...live.slots.values()]
-			.filter((s) => s.id !== draft?.id)
-			.sort((a, b) => a.position - b.position || a.name.localeCompare(b.name))
-			.map((s) => ({ value: s.id, label: s.name }))
-	);
 
-	function addAlias() {
-		aliases = [...aliases, create(SlotAliasSchema)];
+	function snapshot(): string {
+		return JSON.stringify([
+			name,
+			description,
+			runtimeId,
+			installId,
+			params,
+			toJsonString(PolicySchema, policy),
+			toJsonString(ProfileSchema, profile),
+			toJsonString(AffinitySchema, affinity),
+			aliases.map((a) => toJsonString(SlotAliasSchema, a)),
+			args
+		]);
 	}
+	const initial = untrack(snapshot);
+	const dirty = $derived(snapshot() !== initial || (limits !== undefined && JSON.stringify(limits) !== limitsAtOpen));
 
 	function affinityPayload() {
 		const node = affinity.numaNode.trim();
@@ -193,8 +148,25 @@
 		saving = true;
 		error = undefined;
 		try {
-			const held = { placement: draft?.placement ?? Placement.UNSPECIFIED, deviceIds: draft?.deviceIds ?? [], poolBytes: draft?.poolBytes ?? {}, memoryBytes: draft?.memoryBytes ?? 0n };
-			const common = { description, runtimeId, installId, params, policy, profile, affinity: affinityPayload(), aliases, args, position: draft?.position ?? 0, ...(live.host && limits ? resources(live.host, limits) : held) };
+			const held = {
+				placement: draft?.placement ?? Placement.UNSPECIFIED,
+				deviceIds: draft?.deviceIds ?? [],
+				poolBytes: draft?.poolBytes ?? {},
+				memoryBytes: draft?.memoryBytes ?? 0n
+			};
+			const common = {
+				description,
+				runtimeId,
+				installId,
+				params,
+				policy,
+				profile,
+				affinity: affinityPayload(),
+				aliases,
+				args,
+				position: draft?.position ?? 0,
+				...(live.host && limits ? resources(live.host, limits) : held)
+			};
 			if (editing && slot) await rpc.slots.updateSlot({ id: slot.id, name: name === slot.name ? '' : name, ...common });
 			else await rpc.slots.createSlot({ name, ...common });
 			toast.success(editing ? `Saved ${name}` : `Created ${name}`);
@@ -206,7 +178,6 @@
 		}
 	}
 
-	// Deletes the slot the editor opened on, which the stream drops from the live mirror before the call returns
 	async function remove() {
 		if (!draft) return;
 		try {
@@ -229,84 +200,49 @@
 	{/if}
 {/snippet}
 
-<PanelHeader title={editing ? (slot?.name ?? '') : 'New slot'} lamp={slot ? slotLamp(slot.state) : undefined} shape={slot ? slotShape(slot.state) : undefined} state={slot ? enumLabel(SlotStateSchema, slot.state) : undefined} {onclose} />
-<Stack gap={24}>
-	<FormSection>
-		<FieldRow>
-			<Text bind:value={name} label="Name" max={64} required />
-			<Text bind:value={description} label="Description" max={140} />
-		</FieldRow>
-	</FormSection>
-	<FormSection title="Launch settings" info="Settings for models launched in this slot. Launching or swapping a model replaces these with the new launch settings.">
-		<RuntimeFields {runtimes} bind:runtimeId bind:installId optional />
-		<Text bind:value={args} label="Extra arguments" max={512} mono />
-		<KeyValues bind:value={() => paramsEnv(params), (env) => setEnv(env)} label="Environment" info="Server environment variables" keyLabel="Name" addLabel="Variable" />
-	</FormSection>
-	{#if runtimeParams.length}
-		<FormSection title="Parameters">
-			<ParamsForm params={runtimeParams} bind:values={params} />
-		</FormSection>
-	{/if}
-	{#if limits}
-		<FormSection title="Memory limit">
-			<p class="secondary">Maximum memory per device for models in this slot</p>
-			<PoolMemory bind:value={limits} profile={live.host} />
-			{#if closed}<p class="error-text secondary">A slot needs memory on at least one device</p>{/if}
-		</FormSection>
-	{/if}
-	<FormSection title="Process affinity" info="Runtime-independent CPU affinity, L3/CCD cache domain targeting, and NUMA memory placement applied before launching the server process.">
-		<AffinityFields bind:affinity deviceIds={activeDeviceIds} />
-	</FormSection>
-	<PolicyFields bind:policy bind:profile />
-	<FormSection title="Aliases">
-		{#if aliases.length}
-			<div class="alias-grid" class:with-inherit={others.length > 0}>
-				<FieldLabel label="Alias" />
-				{#if others.length}
-					<FieldLabel label="Inherits from" info="Inherit tools and policies from selected slot" />
-				{/if}
-				<span aria-hidden="true"></span>
-				{#each aliases as alias, i (i)}
-					<Text bind:value={alias.name} aria="Alias" max={64} />
-					{#if others.length}
-						<Select bind:value={() => alias.inheritSlotId || undefined, (v) => (alias.inheritSlotId = v ?? '')} options={others} unset={name.trim() ? `${name.trim()}, this slot` : 'this slot'} clearable />
-					{/if}
-					<span class="alias-remove">
-						<NeoButton text aria-label="Remove alias" onclick={() => (aliases = aliases.filter((_, j) => j !== i))}>
-							{#snippet icon()}<XIcon size={20} />{/snippet}
-						</NeoButton>
-					</span>
-				{/each}
-			</div>
-		{/if}
-		<Row>
-			<NeoButton text onclick={addAlias}>
-				{#snippet icon()}<PlusIcon size={16} />{/snippet}
-				Alias
-			</NeoButton>
-		</Row>
-	</FormSection>
-</Stack>
-<SaveBar always={!editing} {dirty} {saving} {error} label={editing ? 'Save' : 'Create'} needs={!name.trim() ? 'Name the slot' : closed ? 'Allocate slot memory on at least one device' : ''} leading={editing ? deleteButton : undefined} onsave={save} ondiscard={onclose} />
+<PanelHeader
+	title={editing ? (slot?.name ?? '') : 'New slot'}
+	lamp={slot ? slotLamp(slot.state) : undefined}
+	shape={slot ? slotShape(slot.state) : undefined}
+	state={slot ? enumLabel(SlotStateSchema, slot.state) : undefined}
+	{onclose}
+/>
+<div class="editor-body">
+	<ServeConfigForm
+		mode="slot"
+		slot={draft}
+		bind:name
+		bind:description
+		bind:runtimeId
+		bind:installId
+		bind:params
+		bind:args
+		bind:policy
+		bind:routeProfile={profile}
+		bind:limits
+		limitsClosed={closed}
+		{activeDeviceIds}
+		bind:affinity
+		bind:aliases
+	/>
+</div>
+<SaveBar
+	always={!editing}
+	{dirty}
+	{saving}
+	{error}
+	label={editing ? 'Save' : 'Create'}
+	needs={!name.trim() ? 'Name the slot' : closed ? 'Allocate slot memory on at least one device' : ''}
+	leading={editing ? deleteButton : undefined}
+	onsave={save}
+	ondiscard={onclose}
+/>
 {#if slot && occupied}
 	<NameConfirm bind:open={deleteOpen} title="Delete slot" name={slot.name} message="Stops the model running in it" onconfirm={remove} />
 {/if}
 
 <style>
-	.alias-grid {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
-		gap: 8px;
-		align-items: start;
-		min-width: 0;
-	}
-	.alias-grid.with-inherit {
-		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
-	}
-	.alias-remove {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		min-height: var(--nebu-input-height);
+	.editor-body {
+		margin-top: var(--nebu-space-3);
 	}
 </style>

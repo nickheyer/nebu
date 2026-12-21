@@ -20,8 +20,8 @@ import (
 // Metadata key naming the builder revision that made a descriptor
 const RevisionKey = "nebu.descriptor_revision"
 
-// Builder revision, raised whenever a descriptor from an older builder lacks what planning reads
-const Revision = "7"
+// Revision is the current descriptor builder revision.
+const Revision = "8"
 
 // Whether the current builder revision made the descriptor
 func Current(d *v1.Descriptor) bool { return d.GetMetadata()[RevisionKey] == Revision }
@@ -93,6 +93,7 @@ func (b *Builder) Build(raw *v1.RawModel) (*v1.Descriptor, error) {
 	}
 	params.Derive(float64(maxLayer + 1))
 	d.Params = params.Map()
+	d.ExpertLayers = expertLayersOf(d.Groups, params, draftFrom)
 	if family := b.Archs.Pick(d.Architecture, params); family != nil {
 		d.Family = family.ID()
 	}
@@ -178,6 +179,61 @@ func (b *Builder) precision(w formats.Words, measured float64) *v1.Precision {
 	if len(w.Notes) > 0 {
 		note := strings.Join(w.Notes, ", ")
 		out.Blurb = strings.TrimSpace(out.Blurb + " " + strings.ToUpper(note[:1]) + note[1:] + ".")
+	}
+	return out
+}
+
+// expertLayersOf returns sorted unique expert-bearing layer indices from indexed expert groups,
+// falling back to header metadata when expert groups are unindexed or absent.
+func expertLayersOf(groups []*v1.TensorGroup, p formats.Params, draftFrom int32) []int32 {
+	seen := map[int32]bool{}
+	var indexed []int32
+	for _, g := range groups {
+		if g.GetKind() == v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS && g.GetLayer() >= 0 {
+			if !seen[g.GetLayer()] {
+				seen[g.GetLayer()] = true
+				indexed = append(indexed, g.GetLayer())
+			}
+		}
+	}
+	if len(indexed) > 0 {
+		sort.Slice(indexed, func(i, j int) bool { return indexed[i] < indexed[j] })
+		return indexed
+	}
+	return expertLayersFromMeta(p, draftFrom)
+}
+
+func expertLayersFromMeta(p formats.Params, draftFrom int32) []int32 {
+	n := int(p.Layers)
+	if draftFrom >= 0 && int(draftFrom) < n {
+		n = int(draftFrom)
+	}
+	if n <= 0 || p.Experts <= 0 {
+		return nil
+	}
+	leading := int(max(p.LeadingDenseBlocks, 0))
+	freq := int(p.MoeLayerFreq)
+	step := int(p.MoeLayerStep)
+	mlpOnly := make(map[int32]bool, len(p.MLPOnlyLayers))
+	for _, l := range p.MLPOnlyLayers {
+		mlpOnly[l] = true
+	}
+	hasFF := len(p.FeedForwardLayers) >= n
+	var out []int32
+	for i := 0; i < n; i++ {
+		if i < leading || mlpOnly[int32(i)] {
+			continue
+		}
+		if hasFF && p.FeedForwardLayers[i] <= 0 {
+			continue
+		}
+		if freq > 1 && i%freq != 0 {
+			continue
+		}
+		if step > 1 && (i+1)%step != 0 {
+			continue
+		}
+		out = append(out, int32(i))
 	}
 	return out
 }

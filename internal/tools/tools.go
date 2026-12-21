@@ -14,6 +14,7 @@ import (
 
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -249,7 +250,7 @@ func (r *Registry) settle(e *entry, s Server, err error) {
 
 func (r *Registry) settleLocked(e *entry, s Server, err error) {
 	if err != nil {
-		e.state, e.err = v1.ToolServerState_TOOL_SERVER_STATE_FAILED, err.Error()
+		e.state, e.err = v1.ToolServerState_TOOL_SERVER_STATE_FAILED, redact.String(err.Error())
 		if e.cancel != nil {
 			e.state = v1.ToolServerState_TOOL_SERVER_STATE_CONNECTING
 		}
@@ -297,11 +298,62 @@ func (r *Registry) Status() []*v1.ToolServerStatus {
 
 // The server's state as statuses and events carry it
 func (r *Registry) statusLocked(e *entry) *v1.ToolServerStatus {
-	st := &v1.ToolServerStatus{Server: proto.Clone(e.spec).(*v1.ToolServer), State: e.state, Error: e.err, Ref: e.spec.GetName()}
+	st := &v1.ToolServerStatus{Server: SanitizeToolServer(e.spec), State: e.state, Error: redact.String(e.err), Ref: e.spec.GetName()}
 	if e.server != nil && e.state == v1.ToolServerState_TOOL_SERVER_STATE_READY {
 		st.Tools = Infos(e.server.Tools())
 	}
 	return st
+}
+
+// SanitizeToolServer returns a copy of s with secret fields omitted, status
+// indicators populated, and URLs and arguments redacted.
+func SanitizeToolServer(s *v1.ToolServer) *v1.ToolServer {
+	if s == nil {
+		return nil
+	}
+	out := proto.Clone(s).(*v1.ToolServer)
+	out.BraveKeySet = out.GetBraveKey() != "" || out.GetBraveKeySet()
+	out.BraveKey = ""
+	out.EnvKeysSet = mergedKeys(out.GetEnv(), out.GetEnvKeysSet())
+	out.Env = nil
+	out.HeaderKeysSet = mergedKeys(out.GetHeaders(), out.GetHeaderKeysSet())
+	out.Headers = nil
+	if out.SearxngUrl != "" {
+		out.SearxngUrl = redact.URL(out.SearxngUrl)
+	}
+	if out.Url != "" {
+		out.Url = redact.URL(out.Url)
+	}
+	if len(out.Args) > 0 {
+		out.Args = redact.Args(out.Args)
+	}
+	return out
+}
+
+func mergedKeys(values map[string]string, existing []string) []string {
+	if len(values) == 0 && len(existing) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(values)+len(existing))
+	for k := range values {
+		if k != "" {
+			seen[k] = true
+		}
+	}
+	for _, k := range existing {
+		if k != "" {
+			seen[k] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Tools as the API lists them

@@ -1,13 +1,16 @@
 package logger
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 )
 
 func TestNewKeepsRecentLines(t *testing.T) {
@@ -59,5 +62,53 @@ func TestLineWriterSplitsOnNewlines(t *testing.T) {
 	w.Write([]byte("\n"))
 	if got := ring.Tail(0); len(got) != 3 || got[2] != "three" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestNewRedactsSecretsAndRestrictsFileMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nebu.log")
+	// Pre-create with permissive mode 0644 to verify logger.New tightens existing log files to 0600.
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(path, 0o644)
+	}
+	log, recent, _, closer, err := New(&v1.Logging{File: path, Level: "debug"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Warn(
+		"tool failed with BSA1234567890abcdefghij",
+		"brave_key", "secret-brave-val",
+		"url", "https://discord.com/api/webhooks/42/SuperSecretWebhookToken",
+		"err", errors.New("Authorization: Bearer topsecret123"),
+	)
+	closer.Close()
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("log file mode = %#o, want 0600", mode)
+		}
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ringText := strings.Join(recent.Tail(0), "\n")
+	for where, text := range map[string]string{"file": string(data), "ring": ringText} {
+		for _, secret := range []string{"BSA1234567890abcdefghij", "secret-brave-val", "SuperSecretWebhookToken", "topsecret123"} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s leaked %q:\n%s", where, secret, text)
+			}
+		}
+		if !strings.Contains(text, redact.Placeholder) {
+			t.Errorf("%s missing redaction placeholder:\n%s", where, text)
+		}
 	}
 }

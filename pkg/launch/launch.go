@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,10 +86,11 @@ func (l *ProcessLauncher) Launch(ctx context.Context, spec Spec) (Handle, error)
 	if err := os.MkdirAll(filepath.Dir(spec.LogPath), 0o755); err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND|os.O_TRUNC, 0o644)
+	f, err := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err
 	}
+	_ = os.Chmod(spec.LogPath, 0o600)
 	log := NewLog(logCapacity)
 	tail, err := newTailer(spec.LogPath, log)
 	if err != nil {
@@ -96,10 +99,7 @@ func (l *ProcessLauncher) Launch(ctx context.Context, spec Spec) (Handle, error)
 	}
 	cmd := exec.Command(spec.Command, spec.Args...)
 	cmd.Dir = spec.Dir
-	cmd.Env = proc.Environ()
-	for k, v := range spec.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = launchEnv(proc.Environ(), spec.Env, spec.Dir, spec.Command)
 	cmd.SysProcAttr = proc.Attr()
 	cmd.Stdout, cmd.Stderr = f, f
 	applied, err := affinity.Start(cmd, spec.Affinity)
@@ -458,4 +458,50 @@ func exitDetail(err error) string {
 		return "exit status 0"
 	}
 	return err.Error()
+}
+
+func launchEnv(base []string, overrides map[string]string, workDir, command string) []string {
+	out := make([]string, 0, len(base)+len(overrides)+1)
+	for _, kv := range base {
+		if len(overrides) > 0 {
+			if name, _, ok := strings.Cut(kv, "="); ok {
+				if _, replaced := overrides[name]; replaced {
+					continue
+				}
+			}
+		}
+		out = append(out, kv)
+	}
+	if len(overrides) > 0 {
+		keys := make([]string, 0, len(overrides))
+		for k := range overrides {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			out = append(out, k+"="+overrides[k])
+		}
+	}
+	if d := strings.TrimSpace(workDir); d != "" {
+		out = proc.WithLibraryDir(out, d)
+	}
+	if cmdDir := commandDir(workDir, command); cmdDir != "" {
+		out = proc.WithLibraryDir(out, cmdDir)
+	}
+	return out
+}
+
+func commandDir(workDir, command string) string {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return ""
+	}
+	d := filepath.Dir(command)
+	if d == "" || d == "." {
+		return ""
+	}
+	if !filepath.IsAbs(d) && strings.TrimSpace(workDir) != "" {
+		return filepath.Join(workDir, d)
+	}
+	return d
 }

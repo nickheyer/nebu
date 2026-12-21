@@ -85,7 +85,12 @@ func (s *MeshService) Rotate(ctx context.Context, req *connect.Request[v1.Rotate
 }
 
 func (s *MeshService) GetMesh(ctx context.Context, req *connect.Request[v1.GetMeshRequest]) (*connect.Response[v1.GetMeshResponse], error) {
-	out := &v1.GetMeshResponse{Nodes: s.mesh.Nodes(), Formations: s.formations.List(false)}
+	raw := s.formations.List(false)
+	sanitized := make([]*v1.Formation, len(raw))
+	for i, f := range raw {
+		sanitized[i] = formations.Sanitize(f)
+	}
+	out := &v1.GetMeshResponse{Nodes: s.mesh.Nodes(), Formations: sanitized}
 	if m, err := s.mesh.Mesh(); err == nil {
 		out.Mesh = m
 	}
@@ -161,16 +166,20 @@ func (s *MeshService) DeleteDeviceProfile(ctx context.Context, req *connect.Requ
 
 func (s *MeshService) PlanFormation(ctx context.Context, req *connect.Request[v1.PlanFormationRequest]) (*connect.Response[v1.PlanFormationResponse], error) {
 	plan, d, err := s.formations.Plan(ctx, req.Msg.GetRun())
-	return reply(&v1.PlanFormationResponse{Plan: plan, Descriptor_: d}, err)
+	return reply(&v1.PlanFormationResponse{Plan: formations.SanitizePlan(plan), Descriptor_: d}, err)
 }
 
 func (s *MeshService) RunFormation(ctx context.Context, req *connect.Request[v1.RunFormationRequest]) (*connect.Response[v1.RunFormationResponse], error) {
 	f, task, err := s.formations.Run(ctx, req.Msg.GetRun())
-	return reply(&v1.RunFormationResponse{Formation: f, Task: task}, err)
+	return reply(&v1.RunFormationResponse{Formation: formations.Sanitize(f), Task: task}, err)
 }
 
 func (s *MeshService) ListFormations(ctx context.Context, req *connect.Request[v1.ListFormationsRequest]) (*connect.Response[v1.ListFormationsResponse], error) {
-	list := s.formations.List(req.Msg.GetRunningOnly())
+	raw := s.formations.List(req.Msg.GetRunningOnly())
+	list := make([]*v1.Formation, len(raw))
+	for i, f := range raw {
+		list[i] = formations.Sanitize(f)
+	}
 	if state := req.Msg.GetState(); state != v1.FormationState_FORMATION_STATE_UNSPECIFIED {
 		list = keep(list, func(f *v1.Formation) bool { return f.GetState() == state })
 	}
@@ -183,22 +192,22 @@ func (s *MeshService) ListFormations(ctx context.Context, req *connect.Request[v
 
 func (s *MeshService) GetFormation(ctx context.Context, req *connect.Request[v1.GetFormationRequest]) (*connect.Response[v1.GetFormationResponse], error) {
 	f, err := s.formations.Get(req.Msg.GetId())
-	return reply(&v1.GetFormationResponse{Formation: f}, err)
+	return reply(&v1.GetFormationResponse{Formation: formations.Sanitize(f)}, err)
 }
 
 func (s *MeshService) StopFormation(ctx context.Context, req *connect.Request[v1.StopFormationRequest]) (*connect.Response[v1.StopFormationResponse], error) {
 	f, err := s.formations.Stop(ctx, req.Msg.GetId())
-	return reply(&v1.StopFormationResponse{Formation: f}, err)
+	return reply(&v1.StopFormationResponse{Formation: formations.Sanitize(f)}, err)
 }
 
 func (s *MeshService) DeleteFormation(ctx context.Context, req *connect.Request[v1.DeleteFormationRequest]) (*connect.Response[v1.DeleteFormationResponse], error) {
 	f, err := s.formations.Delete(ctx, req.Msg.GetId())
-	return reply(&v1.DeleteFormationResponse{Formation: f}, err)
+	return reply(&v1.DeleteFormationResponse{Formation: formations.Sanitize(f)}, err)
 }
 
 func (s *MeshService) FormationLogs(ctx context.Context, req *connect.Request[v1.FormationLogsRequest], stream *connect.ServerStream[v1.FormationLogsResponse]) error {
 	return wrap(s.formations.Logs(ctx, req.Msg.GetId(), req.Msg.GetNodeId(), req.Msg.GetRole(), req.Msg.GetFollow(), int(req.Msg.GetTail()), func(node, role string, lines []string) error {
-		return stream.Send(&v1.FormationLogsResponse{Lines: lines, NodeId: node, Role: role})
+		return stream.Send(&v1.FormationLogsResponse{Lines: redactLines(lines), NodeId: node, Role: role})
 	}))
 }
 

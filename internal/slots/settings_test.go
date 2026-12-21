@@ -8,6 +8,7 @@ import (
 
 	"github.com/nickheyer/nebu/internal/instances/fake"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -177,5 +178,108 @@ func TestLoadMovesRequestSettingsOntoTheSlot(t *testing.T) {
 	}
 	if got := n.slot(t, "old"); got.GetMeta().GetGeneration() != 4 || got.GetArgs() != "--slot 1 --run 1" {
 		t.Fatalf("a second load changes nothing: %v", got)
+	}
+}
+
+func TestSlotSecretsSanitizedAndPreservedOnUpdate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSlotNode(t, ctx)
+	const (
+		hfToken = "hf_SlotSecretToken1234567890"
+		apiKey  = "slot-cli-secret-key"
+	)
+	created, err := n.slots.Create(ctx, &v1.CreateSlotRequest{
+		Name:      "secret-slot",
+		RuntimeId: fake.RuntimeID,
+		Params: map[string]string{
+			"env.HF_TOKEN":    hfToken,
+			fake.ParamMaxSeqs: "2",
+		},
+		Args: `--api-key ` + apiKey + ` --token "quoted secret" --extra 1`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sanitized := Sanitize(created)
+	if sanitized.GetParams()["env.HF_TOKEN"] != redact.Placeholder {
+		t.Fatalf("Sanitize did not mask env.HF_TOKEN: %v", sanitized.GetParams())
+	}
+	if sanitized.GetParams()[fake.ParamMaxSeqs] != "2" {
+		t.Fatalf("Sanitize altered non-secret param: %v", sanitized.GetParams())
+	}
+	if sanitized.GetArgs() != `--api-key [REDACTED] --token "[REDACTED]" --extra 1` {
+		t.Fatalf("Sanitize args = %q", sanitized.GetArgs())
+	}
+
+	// Editing an unrelated arg while keeping redacted secret placeholders preserves both raw secrets and quoting.
+	updated, err := n.slots.Update(ctx, &v1.UpdateSlotRequest{
+		Id:          created.GetId(),
+		Name:        sanitized.GetName(),
+		Description: "edited",
+		RuntimeId:   sanitized.GetRuntimeId(),
+		Params:      sanitized.GetParams(),
+		Args:        `--api-key [REDACTED] --token "[REDACTED]" --extra 2 --jinja`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.GetParams()["env.HF_TOKEN"] != hfToken {
+		t.Fatalf("Update lost stored env.HF_TOKEN: got %q", updated.GetParams()["env.HF_TOKEN"])
+	}
+	if updated.GetArgs() != `--api-key `+apiKey+` --token "quoted secret" --extra 2 --jinja` {
+		t.Fatalf("Update lost stored args on partial edit: got %q", updated.GetArgs())
+	}
+
+	// Replacing with a new secret overwrites cleanly.
+	const newToken = "hf_RotatedToken987654321098"
+	rotated, err := n.slots.Update(ctx, &v1.UpdateSlotRequest{
+		Id:        created.GetId(),
+		Name:      sanitized.GetName(),
+		RuntimeId: sanitized.GetRuntimeId(),
+		Params: map[string]string{
+			"env.HF_TOKEN":    newToken,
+			fake.ParamMaxSeqs: "2",
+		},
+		Args: "--extra 2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.GetParams()["env.HF_TOKEN"] != newToken || rotated.GetArgs() != "--extra 2" {
+		t.Fatalf("Update did not replace secret: params=%v args=%q", rotated.GetParams(), rotated.GetArgs())
+	}
+
+	// Verify preserveSlotArgs handles inline = flags, chained secret flags, and non-secret flags with inline secrets.
+	for _, tc := range []struct {
+		name     string
+		existing string
+		incoming string
+		want     string
+	}{
+		{
+			name:     "inline equals flag followed by another flag",
+			existing: `--token=mysecret --verbose`,
+			incoming: `--token=[REDACTED] --debug`,
+			want:     `--token=mysecret --debug`,
+		},
+		{
+			name:     "inline url flag followed by space-separated secret flag",
+			existing: `--url=https://user:pass@host --api-key mysecret`,
+			incoming: `--url=https://user:[REDACTED]@host --api-key [REDACTED] --debug`,
+			want:     `--url=https://user:pass@host --api-key mysecret --debug`,
+		},
+		{
+			name:     "non-secret flag with inline secret value",
+			existing: `--proxy https://user:pass@host --header "Authorization: Bearer tok123" --extra "Authorization: Bearer tok456" --verbose`,
+			incoming: `--proxy https://user:[REDACTED]@host --header "[REDACTED]" --extra "Authorization: Bearer [REDACTED]" --debug`,
+			want:     `--proxy https://user:pass@host --header "Authorization: Bearer tok123" --extra "Authorization: Bearer tok456" --debug`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := preserveSlotArgs(tc.incoming, tc.existing); got != tc.want {
+				t.Fatalf("preserveSlotArgs(%q, %q) = %q, want %q", tc.incoming, tc.existing, got, tc.want)
+			}
+		})
 	}
 }

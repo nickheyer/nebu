@@ -1,0 +1,1050 @@
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 0c71d1a..50dd016 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2625,8 +2625,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+         }
+     }
+ 
++    const bool defer_after_lookup = bool(after_lookup) && arch != LLM_ARCH_NEMOCHONK;
++
+     // compute the expert input before the slot lookup, so that the scheduler prefetches it for the CPU part (the router can read a different tensor)
+-    if (!after_lookup) {
++    if (!after_lookup || defer_after_lookup) {
+         ggml_build_forward_expand(gf, cur);
+     }
+ 
+@@ -2636,7 +2638,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+ 
+     // Build independent work between the device cache fills and their first consumer.
+     // This is synchronous graph construction, never a CUDA host callback.
+-    if (after_lookup) {
++    if (after_lookup && !defer_after_lookup) {
+         after_lookup();
+         ggml_build_forward_expand(gf, cur);
+     }
+@@ -2806,7 +2808,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+         moe_cache->build_experts(*this, cache, cur, selected_experts,
+                 [](ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached, void * user_data) {
+                     return (*static_cast<decltype(build_experts) *>(user_data))(cur, ids, mm_ids, cached);
+-                }, &build_experts);
++                }, &build_experts, defer_after_lookup ? after_lookup : std::function<void()>{});
+ 
+     if (down_exps_b) {
+         experts = ggml_add_id(ctx0, experts, down_exps_b, selected_experts);
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 914bab2..f9c3386 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1120,6 +1120,13 @@ struct llama_moe_cache::impl {
+         return env && strcmp(env, "1") == 0;
+     }
+ 
++    static bool prefetch_enabled() {
++        if (const char * env = getenv("LLAMA_CHONK_MOE_PREFETCH")) {
++            return strcmp(env, "1") == 0;
++        }
++        return enabled("LLAMA_NEMOCHONK_MOE_PREFETCH");
++    }
++
+     struct prefill_stats {
+         size_t batches = 0, staged = 0, h2d = 0, d2d = 0, reused = 0, misses = 0, leased = 0, fallback = 0;
+         size_t selected = 0, skipped = 0;
+@@ -1221,7 +1228,7 @@ struct llama_moe_cache::impl {
+ #endif
+ 
+     const bool json_stats = enabled("LLAMA_MOE_CACHE_STATS");
+-    const bool prefetch   = enabled("LLAMA_NEMOCHONK_MOE_PREFETCH");
++    const bool prefetch   = prefetch_enabled();
+     size_t tokens = 0;
+ 
+     struct token_input : public llm_graph_input_i {
+@@ -1300,7 +1307,10 @@ struct llama_moe_cache::impl {
+             }
+             char * end = nullptr;
+             const long val = std::strtol(env, &end, 10);
+-            return (end != env && *end == '\0') ? std::clamp<int64_t>(val, max_in_graph, max_batch) : max_in_graph;
++            if (end != env && *end == '\0' && val > 0) {
++                return std::clamp<int64_t>(val, 1, max_batch);
++            }
++            return max_in_graph;
+         }();
+         return limit;
+     }
+@@ -2260,7 +2270,13 @@ struct llama_moe_cache::impl {
+         group & g = groups[ig];
+         const int64_t n_expert = g.ref[0]->ne[2];
+         const int64_t n_layer  = layers.size();
+-        const int64_t cap      = !hp.ok && cpu_share == 0.0f ? configured_max_in_graph() : max_in_graph;
++        int64_t cap = !hp.ok && cpu_share == 0.0f ? configured_max_in_graph() : max_in_graph;
++        if (is_borrowed(ig) && borrow_n_tokens > 0) {
++            cap = std::min<int64_t>(cap, borrow_n_tokens);
++        }
++        if (g.n_slots < n_expert && n_expert_used > 0) {
++            cap = std::max<int64_t>(1, std::min<int64_t>(cap, g.n_slots / n_expert_used));
++        }
+         const int64_t n_log    = std::min<int64_t>(cap*n_expert_used, n_expert); // selected experts of a lookup
+         ggml_context * ctx = (g.dev.ctx = init_ctx(7)).get();
+         g.dev.map      = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_expert, n_layer);
+@@ -3720,7 +3736,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
+ }
+ 
+ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const llama_moe_cache_lookup & lookup,
+-        ggml_tensor * cur, ggml_tensor * selected_experts, llama_moe_cache_build_experts_t build, void * user_data) const {
++        ggml_tensor * cur, ggml_tensor * selected_experts, llama_moe_cache_build_experts_t build, void * user_data,
++        const std::function<void()> & between_passes) const {
+     GGML_ASSERT(lookup.slots != nullptr);
+ 
+     // the misses that a lookup within the graph leaves to the host: the call comes before the experts of the device,
+@@ -3746,6 +3763,9 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const
+     if (lookup.slots_miss != nullptr) {
+         // the cached experts first, so that they are computed while the missing ones are copied, each pass gives zero for the other experts
+         ggml_build_forward_expand(g.gf, experts);
++        if (between_passes) {
++            between_passes();
++        }
+         experts = ggml_add(g.ctx0, experts, build(cur, selected_experts, lookup.slots_miss, true, user_data));
+         g.cb(experts, "ffn_moe_down_merged", lookup.il);
+     }
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index df47830..29e0f08 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -2,6 +2,7 @@
+ 
+ #include "ggml-backend.h"
+ 
++#include <functional>
+ #include <map>
+ #include <memory>
+ #include <vector>
+@@ -84,8 +85,10 @@ public:
+ 
+     // 2. the experts of a layer with slots, from the cache and from the host experts: [n_embd, n_expert_used, n_tokens]
+     // calls build synchronously; does not retain user_data
++    // when two passes are built, optional between_passes runs after the cached-hit pass and before the miss pass
+     ggml_tensor * build_experts(const llm_graph_context & g, const llama_moe_cache_lookup & lookup,
+-            ggml_tensor * cur, ggml_tensor * selected_experts, llama_moe_cache_build_experts_t build, void * user_data) const;
++            ggml_tensor * cur, ggml_tensor * selected_experts, llama_moe_cache_build_experts_t build, void * user_data,
++            const std::function<void()> & between_passes = {}) const;
+ 
+     // weight or input scales of w on the cache device: in cache-slot order, or a copy of the per-tensor scale
+     ggml_tensor * get_scales(const ggml_tensor * w, llama_moe_cache_scale kind, int32_t il) const;
+diff --git a/src/models/deepseek.cpp b/src/models/deepseek.cpp
+index 8b7865f..00d6b7b 100644
+--- a/src/models/deepseek.cpp
++++ b/src/models/deepseek.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-moe-cache.h"
+ 
+ void llama_model_deepseek::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
+@@ -136,6 +137,26 @@ llama_model_deepseek::graph::graph(const llm_graph_params & params) :
+             cb(cur, "ffn_out", il);
+         } else {
+             // MoE branch
++            auto build_shared = [&]() -> ggml_tensor * {
++                ggml_tensor * ffn_shexp =
++                    build_ffn(cur,
++                        model.layers[il].ffn_up_shexp, NULL,
++                        model.layers[il].ffn_gate_shexp, NULL,
++                        model.layers[il].ffn_down_shexp, NULL,
++                        NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
++                cb(ffn_shexp, "ffn_shexp", il);
++                return ffn_shexp;
++            };
++
++            ggml_tensor * ffn_shexp = nullptr;
++            std::function<void()> after_lookup;
++            if (model.layers[il].ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++                after_lookup = [&]() {
++                    ffn_shexp = build_shared();
++                    ggml_build_forward_expand(gf, ffn_shexp);
++                };
++            }
++
+             ggml_tensor * moe_out = build_moe_ffn(cur,
+                 model.layers[il].ffn_gate_inp,
+                 model.layers[il].ffn_up_exps,
+@@ -146,18 +167,15 @@ llama_model_deepseek::graph::graph(const llm_graph_params & params) :
+                 LLM_FFN_SILU, false,
+                 hparams.expert_weights_scale,
+                 LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX,
+-                il);
++                il,
++                nullptr, nullptr, nullptr, nullptr, 1e-5f, after_lookup);
+             cb(moe_out, "ffn_moe_out", il);
+ 
+             // FFN shared expert
+             {
+-                ggml_tensor * ffn_shexp =
+-                    build_ffn(cur,
+-                        model.layers[il].ffn_up_shexp, NULL,
+-                        model.layers[il].ffn_gate_shexp, NULL,
+-                        model.layers[il].ffn_down_shexp, NULL,
+-                        NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+-                cb(ffn_shexp, "ffn_shexp", il);
++                if (!ffn_shexp) {
++                    ffn_shexp = build_shared();
++                }
+ 
+                 cur = ggml_add(ctx0, moe_out, ffn_shexp);
+                 cb(cur, "ffn_out", il);
+diff --git a/src/models/deepseek2.cpp b/src/models/deepseek2.cpp
+index dff61a9..52a7ccd 100644
+--- a/src/models/deepseek2.cpp
++++ b/src/models/deepseek2.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-moe-cache.h"
+ 
+ float llama_model_deepseek2::get_yarn_attn_factor(const llama_cparams & cparams) const {
+     // [TAG_DEEPSEEK2_YARN_LOG_MUL_FIX]
+@@ -356,6 +357,25 @@ llama_model_deepseek2::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     cur = build_norm(ffn_inp, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
+     cb(cur, "mtp_ffn_norm", il);
+ 
++    auto build_shared = [&]() -> ggml_tensor * {
++        ggml_tensor * ffn_shexp = build_ffn(cur,
++                layer.ffn_up_shexp, nullptr,
++                layer.ffn_gate_shexp, nullptr,
++                layer.ffn_down_shexp, nullptr,
++                nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
++        cb(ffn_shexp, "mtp_ffn_shexp", il);
++        return ffn_shexp;
++    };
++
++    ggml_tensor * ffn_shexp = nullptr;
++    std::function<void()> after_lookup;
++    if (layer.ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++        after_lookup = [&]() {
++            ffn_shexp = build_shared();
++            ggml_build_forward_expand(gf, ffn_shexp);
++        };
++    }
++
+     ggml_tensor * moe_out = build_moe_ffn(cur,
+             layer.ffn_gate_inp,
+             layer.ffn_up_exps,
+@@ -368,15 +388,13 @@ llama_model_deepseek2::graph_mtp::graph_mtp(const llm_graph_params & params) :
+             (llama_expert_gating_func_type) hparams.expert_gating_func,
+             il,
+             nullptr,
+-            layer.ffn_gate_up_exps);
++            layer.ffn_gate_up_exps,
++            nullptr, nullptr, 1e-5f, after_lookup);
+     cb(moe_out, "mtp_ffn_moe_out", il);
+ 
+-    ggml_tensor * ffn_shexp = build_ffn(cur,
+-            layer.ffn_up_shexp, nullptr,
+-            layer.ffn_gate_shexp, nullptr,
+-            layer.ffn_down_shexp, nullptr,
+-            nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+-    cb(ffn_shexp, "mtp_ffn_shexp", il);
++    if (!ffn_shexp) {
++        ffn_shexp = build_shared();
++    }
+ 
+     cur = ggml_add(ctx0, moe_out, ffn_shexp);
+     cb(cur, "mtp_ffn_out", il);
+@@ -644,6 +662,26 @@ llama_model_deepseek2::graph::graph(const llm_graph_params & params) :
+             cb(cur, "ffn_out", il);
+         } else {
+             // MoE branch
++            auto build_shared = [&]() -> ggml_tensor * {
++                ggml_tensor * ffn_shexp =
++                    build_ffn(cur,
++                        model.layers[il].ffn_up_shexp, NULL,
++                        model.layers[il].ffn_gate_shexp, NULL,
++                        model.layers[il].ffn_down_shexp, NULL,
++                        NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
++                cb(ffn_shexp, "ffn_shexp", il);
++                return ffn_shexp;
++            };
++
++            ggml_tensor * ffn_shexp = nullptr;
++            std::function<void()> after_lookup;
++            if (model.layers[il].ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++                after_lookup = [&]() {
++                    ffn_shexp = build_shared();
++                    ggml_build_forward_expand(gf, ffn_shexp);
++                };
++            }
++
+             ggml_tensor * moe_out = build_moe_ffn(cur,
+                 model.layers[il].ffn_gate_inp,
+                 model.layers[il].ffn_up_exps,
+@@ -656,18 +694,15 @@ llama_model_deepseek2::graph::graph(const llm_graph_params & params) :
+                 (llama_expert_gating_func_type) hparams.expert_gating_func,
+                 il,
+                 nullptr,
+-                model.layers[il].ffn_gate_up_exps);
++                model.layers[il].ffn_gate_up_exps,
++                nullptr, nullptr, 1e-5f, after_lookup);
+             cb(moe_out, "ffn_moe_out", il);
+ 
+             // FFN shared expert
+             {
+-                ggml_tensor * ffn_shexp =
+-                    build_ffn(cur,
+-                        model.layers[il].ffn_up_shexp, NULL,
+-                        model.layers[il].ffn_gate_shexp, NULL,
+-                        model.layers[il].ffn_down_shexp, NULL,
+-                        NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+-                cb(ffn_shexp, "ffn_shexp", il);
++                if (!ffn_shexp) {
++                    ffn_shexp = build_shared();
++                }
+ 
+                 cur = ggml_add(ctx0, moe_out, ffn_shexp);
+                 cb(cur, "ffn_out", il);
+diff --git a/src/models/deepseek32.cpp b/src/models/deepseek32.cpp
+index 0f22161..72e577b 100644
+--- a/src/models/deepseek32.cpp
++++ b/src/models/deepseek32.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-moe-cache.h"
+ 
+ #include "llama-kv-cache.h"
+ #include "llama-kv-cache-dsa.h"
+@@ -371,6 +372,26 @@ llama_model_deepseek32::graph::graph(const llm_graph_params & params) :
+             cb(cur, "ffn_out", il);
+         } else {
+             // MoE branch
++            auto build_shared = [&]() -> ggml_tensor * {
++                ggml_tensor * ffn_shexp =
++                    build_ffn(cur,
++                        model.layers[il].ffn_up_shexp, NULL,
++                        model.layers[il].ffn_gate_shexp, NULL,
++                        model.layers[il].ffn_down_shexp, NULL,
++                        NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
++                cb(ffn_shexp, "ffn_shexp", il);
++                return ffn_shexp;
++            };
++
++            ggml_tensor * ffn_shexp = nullptr;
++            std::function<void()> after_lookup;
++            if (model.layers[il].ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++                after_lookup = [&]() {
++                    ffn_shexp = build_shared();
++                    ggml_build_forward_expand(gf, ffn_shexp);
++                };
++            }
++
+             ggml_tensor * moe_out = build_moe_ffn(cur,
+                 model.layers[il].ffn_gate_inp,
+                 model.layers[il].ffn_up_exps,
+@@ -383,18 +404,15 @@ llama_model_deepseek32::graph::graph(const llm_graph_params & params) :
+                 (llama_expert_gating_func_type) hparams.expert_gating_func,
+                 il,
+                 nullptr,
+-                model.layers[il].ffn_gate_up_exps);
++                model.layers[il].ffn_gate_up_exps,
++                nullptr, nullptr, 1e-5f, after_lookup);
+             cb(moe_out, "ffn_moe_out", il);
+ 
+             // FFN shared expert
+             {
+-                ggml_tensor * ffn_shexp =
+-                    build_ffn(cur,
+-                        model.layers[il].ffn_up_shexp, NULL,
+-                        model.layers[il].ffn_gate_shexp, NULL,
+-                        model.layers[il].ffn_down_shexp, NULL,
+-                        NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+-                cb(ffn_shexp, "ffn_shexp", il);
++                if (!ffn_shexp) {
++                    ffn_shexp = build_shared();
++                }
+ 
+                 cur = ggml_add(ctx0, moe_out, ffn_shexp);
+                 cb(cur, "ffn_out", il);
+@@ -609,6 +627,26 @@ llama_model_deepseek32::graph_mtp::graph_mtp(const llm_graph_params & params)
+     cb(cur, "mtp_ffn_norm", il);
+ 
+     // MoE FFN with shared expert - same construction as the deepseek2 trunk graph
++    auto build_shared = [&]() -> ggml_tensor * {
++        ggml_tensor * ffn_shexp =
++            build_ffn(cur,
++                layer.ffn_up_shexp, NULL,
++                layer.ffn_gate_shexp, NULL,
++                layer.ffn_down_shexp, NULL,
++                NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
++        cb(ffn_shexp, "mtp_ffn_shexp", il);
++        return ffn_shexp;
++    };
++
++    ggml_tensor * ffn_shexp = nullptr;
++    std::function<void()> after_lookup;
++    if (layer.ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++        after_lookup = [&]() {
++            ffn_shexp = build_shared();
++            ggml_build_forward_expand(gf, ffn_shexp);
++        };
++    }
++
+     ggml_tensor * moe_out = build_moe_ffn(cur,
+         layer.ffn_gate_inp,
+         layer.ffn_up_exps,
+@@ -621,17 +659,14 @@ llama_model_deepseek32::graph_mtp::graph_mtp(const llm_graph_params & params)
+         (llama_expert_gating_func_type) hparams.expert_gating_func,
+         il,
+         nullptr,
+-        layer.ffn_gate_up_exps);
++        layer.ffn_gate_up_exps,
++        nullptr, nullptr, 1e-5f, after_lookup);
+     cb(moe_out, "mtp_ffn_moe_out", il);
+ 
+     // FFN shared expert
+-    ggml_tensor * ffn_shexp =
+-        build_ffn(cur,
+-            layer.ffn_up_shexp, NULL,
+-            layer.ffn_gate_shexp, NULL,
+-            layer.ffn_down_shexp, NULL,
+-            NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+-    cb(ffn_shexp, "mtp_ffn_shexp", il);
++    if (!ffn_shexp) {
++        ffn_shexp = build_shared();
++    }
+ 
+     cur = ggml_add(ctx0, moe_out, ffn_shexp);
+     cb(cur, "mtp_ffn_out", il);
+diff --git a/src/models/deepseek4.cpp b/src/models/deepseek4.cpp
+index 00cb596..4b158d1 100644
+--- a/src/models/deepseek4.cpp
++++ b/src/models/deepseek4.cpp
+@@ -1,4 +1,5 @@
+ #include "llama-hparams.h"
++#include "llama-moe-cache.h"
+ #include "models.h"
+ 
+ #include "llama-kv-cache-dsv4.h"
+@@ -1271,6 +1272,25 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
+             exp_probs_b = nullptr;
+         }
+ 
++        auto build_shared = [&]() -> ggml_tensor * {
++            ggml_tensor * ffn_shexp = build_ffn(cur,
++                    layer.ffn_up_shexp, nullptr,
++                    layer.ffn_gate_shexp, nullptr,
++                    layer.ffn_down_shexp, nullptr,
++                    nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
++            cb(ffn_shexp, "ffn_shexp", il);
++            return ffn_shexp;
++        };
++
++        ggml_tensor * ffn_shexp = nullptr;
++        std::function<void()> after_lookup;
++        if (layer.ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++            after_lookup = [&]() {
++                ffn_shexp = build_shared();
++                ggml_build_forward_expand(gf, ffn_shexp);
++            };
++        }
++
+         ggml_tensor * moe_out = build_moe_ffn(cur,
+                 layer.ffn_gate_inp,
+                 layer.ffn_up_exps,
+@@ -1284,15 +1304,13 @@ llama_model_deepseek4::graph::graph(const llm_graph_params & params) :
+                 il,
+                 nullptr,
+                 nullptr,
+-                selected_experts);
++                selected_experts,
++                nullptr, 1e-5f, after_lookup);
+         cb(moe_out, "ffn_moe_out", il);
+ 
+-        ggml_tensor * ffn_shexp = build_ffn(cur,
+-                layer.ffn_up_shexp, nullptr,
+-                layer.ffn_gate_shexp, nullptr,
+-                layer.ffn_down_shexp, nullptr,
+-                nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+-        cb(ffn_shexp, "ffn_shexp", il);
++        if (!ffn_shexp) {
++            ffn_shexp = build_shared();
++        }
+ 
+         cur = ggml_add(ctx0, moe_out, ffn_shexp);
+         cb(cur, "ffn_out", il);
+@@ -1424,6 +1442,25 @@ llama_model_deepseek4::graph_mtp::graph_mtp(const llm_graph_params & params) :
+     cb(cur, "mtp_ffn_norm", il);
+ 
+     GGML_ASSERT((uint32_t) il >= hparams.dsv4_hash_layer_count && "DEEPSEEK4 MTP does not support hash-routed MTP blocks");
++    auto build_shared = [&]() -> ggml_tensor * {
++        ggml_tensor * ffn_shexp = build_ffn(cur,
++                layer.ffn_up_shexp, nullptr,
++                layer.ffn_gate_shexp, nullptr,
++                layer.ffn_down_shexp, nullptr,
++                nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
++        cb(ffn_shexp, "mtp_ffn_shexp", il);
++        return ffn_shexp;
++    };
++
++    ggml_tensor * ffn_shexp = nullptr;
++    std::function<void()> after_lookup;
++    if (layer.ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++        after_lookup = [&]() {
++            ffn_shexp = build_shared();
++            ggml_build_forward_expand(gf, ffn_shexp);
++        };
++    }
++
+     ggml_tensor * moe_out = build_moe_ffn(cur,
+             layer.ffn_gate_inp,
+             layer.ffn_up_exps,
+@@ -1434,15 +1471,13 @@ llama_model_deepseek4::graph_mtp::graph_mtp(const llm_graph_params & params) :
+             LLM_FFN_SILU, hparams.expert_weights_norm,
+             hparams.expert_weights_scale,
+             (llama_expert_gating_func_type) hparams.expert_gating_func,
+-            il);
++            il,
++            nullptr, nullptr, nullptr, nullptr, 1e-5f, after_lookup);
+     cb(moe_out, "mtp_ffn_moe_out", il);
+ 
+-    ggml_tensor * ffn_shexp = build_ffn(cur,
+-            layer.ffn_up_shexp, nullptr,
+-            layer.ffn_gate_shexp, nullptr,
+-            layer.ffn_down_shexp, nullptr,
+-            nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+-    cb(ffn_shexp, "mtp_ffn_shexp", il);
++    if (!ffn_shexp) {
++        ffn_shexp = build_shared();
++    }
+ 
+     cur = ggml_add(ctx0, moe_out, ffn_shexp);
+     cb(cur, "mtp_ffn_out", il);
+diff --git a/src/models/deepseek41.cpp b/src/models/deepseek41.cpp
+index 8011859..a4df853 100644
+--- a/src/models/deepseek41.cpp
++++ b/src/models/deepseek41.cpp
+@@ -1,5 +1,6 @@
+ #include "models.h"
+ #include "llama-impl.h"
++#include "llama-moe-cache.h"
+ 
+ #include "llama-kv-cache-dsv4.h"
+ 
+@@ -1197,6 +1198,25 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
+         }
+ 
+         // the reference normalizes only when it routes to more than one expert
++        auto build_shared = [&]() -> ggml_tensor * {
++            ggml_tensor * ffn_shexp = build_ffn(cur,
++                    layer.ffn_up_shexp, nullptr,
++                    layer.ffn_gate_shexp, nullptr,
++                    layer.ffn_down_shexp, nullptr,
++                    nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
++            cb(ffn_shexp, "ffn_shexp", il);
++            return ffn_shexp;
++        };
++
++        ggml_tensor * ffn_shexp = nullptr;
++        std::function<void()> after_lookup;
++        if (layer.ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++            after_lookup = [&]() {
++                ffn_shexp = build_shared();
++                ggml_build_forward_expand(gf, ffn_shexp);
++            };
++        }
++
+         ggml_tensor * moe_out = build_moe_ffn(cur,
+                 layer.ffn_gate_inp,
+                 layer.ffn_up_exps,
+@@ -1207,15 +1227,13 @@ llama_model_deepseek41::graph::graph(const llm_graph_params & params) :
+                 LLM_FFN_SILU, hparams.expert_weights_norm && hparams.n_expert_used() > 1,
+                 hparams.expert_weights_scale,
+                 (llama_expert_gating_func_type) hparams.expert_gating_func,
+-                il, logits);
++                il, logits,
++                nullptr, nullptr, nullptr, 1e-5f, after_lookup);
+         cb(moe_out, "ffn_moe_out", il);
+ 
+-        ggml_tensor * ffn_shexp = build_ffn(cur,
+-                layer.ffn_up_shexp, nullptr,
+-                layer.ffn_gate_shexp, nullptr,
+-                layer.ffn_down_shexp, nullptr,
+-                nullptr, LLM_FFN_SILU, LLM_FFN_PAR, il);
+-        cb(ffn_shexp, "ffn_shexp", il);
++        if (!ffn_shexp) {
++            ffn_shexp = build_shared();
++        }
+ 
+         cur = ggml_add(ctx0, moe_out, ffn_shexp);
+         cb(cur, "ffn_out", il);
+diff --git a/src/models/mistral-large4.cpp b/src/models/mistral-large4.cpp
+index 9523138..a09504a 100644
+--- a/src/models/mistral-large4.cpp
++++ b/src/models/mistral-large4.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-moe-cache.h"
+ 
+ #include "llama-kv-cache.h"
+ #include "llama-kv-cache-dsa.h"
+@@ -408,6 +409,25 @@ llama_model_mistral_large4::graph::graph(const llm_graph_params & params) :
+                 NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+             cb(cur, "ffn_out", il);
+         } else {
++            auto build_shared = [&]() -> ggml_tensor * {
++                ggml_tensor * ffn_shexp = build_ffn(cur,
++                    layer.ffn_up_shexp,   NULL,
++                    layer.ffn_gate_shexp, NULL,
++                    layer.ffn_down_shexp, NULL,
++                    NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
++                cb(ffn_shexp, "ffn_shexp", il);
++                return ffn_shexp;
++            };
++
++            ggml_tensor * ffn_shexp = nullptr;
++            std::function<void()> after_lookup;
++            if (layer.ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++                after_lookup = [&]() {
++                    ffn_shexp = build_shared();
++                    ggml_build_forward_expand(gf, ffn_shexp);
++                };
++            }
++
+             ggml_tensor * moe_out = build_moe_ffn(cur,
+                 layer.ffn_gate_inp,
+                 layer.ffn_up_exps,
+@@ -420,15 +440,13 @@ llama_model_mistral_large4::graph::graph(const llm_graph_params & params) :
+                 (llama_expert_gating_func_type) hparams.expert_gating_func,
+                 il,
+                 nullptr,
+-                layer.ffn_gate_up_exps);
++                layer.ffn_gate_up_exps,
++                nullptr, nullptr, 1e-5f, after_lookup);
+             cb(moe_out, "ffn_moe_out", il);
+ 
+-            ggml_tensor * ffn_shexp = build_ffn(cur,
+-                layer.ffn_up_shexp,   NULL,
+-                layer.ffn_gate_shexp, NULL,
+-                layer.ffn_down_shexp, NULL,
+-                NULL, LLM_FFN_SILU, LLM_FFN_PAR, il);
+-            cb(ffn_shexp, "ffn_shexp", il);
++            if (!ffn_shexp) {
++                ffn_shexp = build_shared();
++            }
+ 
+             cur = ggml_add(ctx0, moe_out, ffn_shexp);
+             cb(cur, "ffn_out", il);
+diff --git a/src/models/qwen2moe.cpp b/src/models/qwen2moe.cpp
+index abb2f5a..dced946 100644
+--- a/src/models/qwen2moe.cpp
++++ b/src/models/qwen2moe.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-moe-cache.h"
+ 
+ void llama_model_qwen2moe::load_arch_hparams(llama_model_loader & ml) {
+     ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all, false);
+@@ -119,22 +120,7 @@ llama_model_qwen2moe::graph::graph(const llm_graph_params & params) : llm_graph_
+                 LLM_NORM_RMS, il);
+         cb(cur, "ffn_norm", il);
+ 
+-        ggml_tensor * moe_out =
+-            build_moe_ffn(cur,
+-                    model.layers[il].ffn_gate_inp,
+-                    model.layers[il].ffn_up_exps,
+-                    model.layers[il].ffn_gate_exps,
+-                    model.layers[il].ffn_down_exps,
+-                    nullptr,
+-                    n_expert, n_expert_used,
+-                    LLM_FFN_SILU, false,
+-                    hparams.expert_weights_scale,
+-                    LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX,
+-                    il);
+-        cb(moe_out, "ffn_moe_out", il);
+-
+-        // FFN shared expert
+-        {
++        auto build_shared = [&]() -> ggml_tensor * {
+             ggml_tensor * cur_gate_inp = build_lora_mm(model.layers[il].ffn_gate_inp_shexp, cur);
+             cb(cur_gate_inp, "ffn_shexp_gate_inp", il);
+ 
+@@ -152,6 +138,38 @@ llama_model_qwen2moe::graph::graph(const llm_graph_params & params) : llm_graph_
+ 
+             ggml_tensor * ffn_shexp_out = ggml_mul(ctx0, cur_ffn, cur_gate);
+             cb(ffn_shexp_out, "ffn_shexp_out", il);
++            return ffn_shexp_out;
++        };
++
++        ggml_tensor * ffn_shexp_out = nullptr;
++        std::function<void()> after_lookup;
++        if (model.layers[il].ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++            after_lookup = [&]() {
++                ffn_shexp_out = build_shared();
++                ggml_build_forward_expand(gf, ffn_shexp_out);
++            };
++        }
++
++        ggml_tensor * moe_out =
++            build_moe_ffn(cur,
++                    model.layers[il].ffn_gate_inp,
++                    model.layers[il].ffn_up_exps,
++                    model.layers[il].ffn_gate_exps,
++                    model.layers[il].ffn_down_exps,
++                    nullptr,
++                    n_expert, n_expert_used,
++                    LLM_FFN_SILU, false,
++                    hparams.expert_weights_scale,
++                    LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX,
++                    il,
++                    nullptr, nullptr, nullptr, nullptr, 1e-5f, after_lookup);
++        cb(moe_out, "ffn_moe_out", il);
++
++        // FFN shared expert
++        {
++            if (!ffn_shexp_out) {
++                ffn_shexp_out = build_shared();
++            }
+ 
+             moe_out = ggml_add(ctx0, moe_out, ffn_shexp_out);
+             cb(moe_out, "ffn_out", il);
+diff --git a/src/models/qwen35moe.cpp b/src/models/qwen35moe.cpp
+index 74f9459..a38668e 100644
+--- a/src/models/qwen35moe.cpp
++++ b/src/models/qwen35moe.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-moe-cache.h"
+ #include "llama-memory-recurrent.h"
+ 
+ void llama_model_qwen35moe::load_arch_hparams(llama_model_loader & ml) {
+@@ -523,22 +524,7 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_ffn(ggml_tensor * cur, c
+     // Check if this is an MoE layer
+     GGML_ASSERT(model.layers[il].ffn_gate_inp != nullptr);
+ 
+-    ggml_tensor * moe_out =
+-        build_moe_ffn(cur,
+-            model.layers[il].ffn_gate_inp,
+-            model.layers[il].ffn_up_exps,
+-            model.layers[il].ffn_gate_exps,
+-            model.layers[il].ffn_down_exps,
+-            nullptr,
+-            n_expert, n_expert_used,
+-            LLM_FFN_SILU, true,
+-            hparams.expert_weights_scale,
+-            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+-            nullptr, model.layers[il].ffn_gate_up_exps);
+-    cb(moe_out, "ffn_moe_out", il);
+-
+-    // Add shared experts if present - following Qwen3Next reference implementation
+-    if (model.layers[il].ffn_up_shexp != nullptr) {
++    auto build_shared = [&]() -> ggml_tensor * {
+         ggml_tensor * ffn_shexp =
+             build_ffn(cur,
+                 model.layers[il].ffn_up_shexp, NULL,
+@@ -558,10 +544,41 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_ffn(ggml_tensor * cur, c
+         shared_gate = ggml_sigmoid(ctx0, shared_gate);
+         cb(shared_gate, "shared_expert_gate_sigmoid", il);
+ 
+-
+         // Apply the gate to the shared expert output
+         ffn_shexp = ggml_mul(ctx0, ffn_shexp, shared_gate);
+         cb(ffn_shexp, "ffn_shexp_gated", il);
++        return ffn_shexp;
++    };
++
++    ggml_tensor * ffn_shexp = nullptr;
++    std::function<void()> after_lookup;
++    if (model.layers[il].ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++        after_lookup = [&]() {
++            ffn_shexp = build_shared();
++            ggml_build_forward_expand(gf, ffn_shexp);
++        };
++    }
++
++    ggml_tensor * moe_out =
++        build_moe_ffn(cur,
++            model.layers[il].ffn_gate_inp,
++            model.layers[il].ffn_up_exps,
++            model.layers[il].ffn_gate_exps,
++            model.layers[il].ffn_down_exps,
++            nullptr,
++            n_expert, n_expert_used,
++            LLM_FFN_SILU, true,
++            hparams.expert_weights_scale,
++            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
++            nullptr, model.layers[il].ffn_gate_up_exps,
++            nullptr, nullptr, 1e-5f, after_lookup);
++    cb(moe_out, "ffn_moe_out", il);
++
++    // Add shared experts if present - following Qwen3Next reference implementation
++    if (model.layers[il].ffn_up_shexp != nullptr) {
++        if (!ffn_shexp) {
++            ffn_shexp = build_shared();
++        }
+ 
+         cur = ggml_add(ctx0, moe_out, ffn_shexp);
+         cb(cur, "ffn_out", il);
+@@ -692,21 +709,7 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
+     cb(cur, "mtp_attn_post_norm", il);
+ 
+     // MoE FFN — routed experts plus gated shared expert (mirrors qwen35moe).
+-    ggml_tensor * moe_out =
+-        build_moe_ffn(cur,
+-            layer.ffn_gate_inp,
+-            layer.ffn_up_exps,
+-            layer.ffn_gate_exps,
+-            layer.ffn_down_exps,
+-            nullptr,
+-            n_expert, n_expert_used,
+-            LLM_FFN_SILU, true,
+-            hparams.expert_weights_scale,
+-            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+-            nullptr, layer.ffn_gate_up_exps);
+-    cb(moe_out, "mtp_ffn_moe_out", il);
+-
+-    if (layer.ffn_up_shexp != nullptr) {
++    auto build_shared = [&]() -> ggml_tensor * {
+         ggml_tensor * ffn_shexp =
+             build_ffn(cur,
+                 layer.ffn_up_shexp,   nullptr,
+@@ -722,6 +725,37 @@ llama_model_qwen35moe::graph_mtp::graph_mtp(const llm_graph_params & params)
+ 
+         ffn_shexp = ggml_mul(ctx0, ffn_shexp, shared_gate);
+         cb(ffn_shexp, "mtp_ffn_shexp_gated", il);
++        return ffn_shexp;
++    };
++
++    ggml_tensor * ffn_shexp = nullptr;
++    std::function<void()> after_lookup;
++    if (layer.ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++        after_lookup = [&]() {
++            ffn_shexp = build_shared();
++            ggml_build_forward_expand(gf, ffn_shexp);
++        };
++    }
++
++    ggml_tensor * moe_out =
++        build_moe_ffn(cur,
++            layer.ffn_gate_inp,
++            layer.ffn_up_exps,
++            layer.ffn_gate_exps,
++            layer.ffn_down_exps,
++            nullptr,
++            n_expert, n_expert_used,
++            LLM_FFN_SILU, true,
++            hparams.expert_weights_scale,
++            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
++            nullptr, layer.ffn_gate_up_exps,
++            nullptr, nullptr, 1e-5f, after_lookup);
++    cb(moe_out, "mtp_ffn_moe_out", il);
++
++    if (layer.ffn_up_shexp != nullptr) {
++        if (!ffn_shexp) {
++            ffn_shexp = build_shared();
++        }
+ 
+         cur = ggml_add(ctx0, moe_out, ffn_shexp);
+     } else {
+diff --git a/src/models/qwen3next.cpp b/src/models/qwen3next.cpp
+index 2c093cd..8e9c14b 100644
+--- a/src/models/qwen3next.cpp
++++ b/src/models/qwen3next.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "llama-moe-cache.h"
+ #include "llama-memory-recurrent.h"
+ 
+ void llama_model_qwen3next::load_arch_hparams(llama_model_loader & ml) {
+@@ -550,22 +551,7 @@ ggml_tensor * llama_model_qwen3next::graph::build_layer_ffn(ggml_tensor * cur, c
+     // Check if this is an MoE layer
+     if (model.layers[il].ffn_gate_inp != nullptr) {
+         // MoE branch
+-        ggml_tensor * moe_out =
+-            build_moe_ffn(cur,
+-                model.layers[il].ffn_gate_inp,
+-                model.layers[il].ffn_up_exps,
+-                model.layers[il].ffn_gate_exps,
+-                model.layers[il].ffn_down_exps,
+-                nullptr,
+-                n_expert, n_expert_used,
+-                LLM_FFN_SILU, true,
+-                hparams.expert_weights_scale,
+-                LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+-                nullptr, model.layers[il].ffn_gate_up_exps);
+-        cb(moe_out, "ffn_moe_out", il);
+-
+-        // Add shared experts if present - following Qwen3Next reference implementation
+-        if (model.layers[il].ffn_up_shexp != nullptr) {
++        auto build_shared = [&]() -> ggml_tensor * {
+             ggml_tensor * ffn_shexp =
+                 build_ffn(cur,
+                     model.layers[il].ffn_up_shexp,   NULL,
+@@ -586,6 +572,38 @@ ggml_tensor * llama_model_qwen3next::graph::build_layer_ffn(ggml_tensor * cur, c
+ 
+             ffn_shexp = ggml_mul(ctx0, ffn_shexp, shared_gate);
+             cb(ffn_shexp, "ffn_shexp_gated", il);
++            return ffn_shexp;
++        };
++
++        ggml_tensor * ffn_shexp = nullptr;
++        std::function<void()> after_lookup;
++        if (model.layers[il].ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++            after_lookup = [&]() {
++                ffn_shexp = build_shared();
++                ggml_build_forward_expand(gf, ffn_shexp);
++            };
++        }
++
++        ggml_tensor * moe_out =
++            build_moe_ffn(cur,
++                model.layers[il].ffn_gate_inp,
++                model.layers[il].ffn_up_exps,
++                model.layers[il].ffn_gate_exps,
++                model.layers[il].ffn_down_exps,
++                nullptr,
++                n_expert, n_expert_used,
++                LLM_FFN_SILU, true,
++                hparams.expert_weights_scale,
++                LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
++                nullptr, model.layers[il].ffn_gate_up_exps,
++                nullptr, nullptr, 1e-5f, after_lookup);
++        cb(moe_out, "ffn_moe_out", il);
++
++        // Add shared experts if present - following Qwen3Next reference implementation
++        if (model.layers[il].ffn_up_shexp != nullptr) {
++            if (!ffn_shexp) {
++                ffn_shexp = build_shared();
++            }
+ 
+             cur = ggml_add(ctx0, moe_out, ffn_shexp);
+             cb(cur, "ffn_out", il);
+@@ -734,21 +752,7 @@ llama_model_qwen3next::graph_mtp::graph_mtp(const llm_graph_params & params)
+     cb(cur, "mtp_attn_post_norm", il);
+ 
+     // MoE FFN — routed experts plus gated shared expert (mirrors the trunk).
+-    ggml_tensor * moe_out =
+-        build_moe_ffn(cur,
+-            layer.ffn_gate_inp,
+-            layer.ffn_up_exps,
+-            layer.ffn_gate_exps,
+-            layer.ffn_down_exps,
+-            nullptr,
+-            n_expert, n_expert_used,
+-            LLM_FFN_SILU, true,
+-            hparams.expert_weights_scale,
+-            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+-            nullptr, layer.ffn_gate_up_exps);
+-    cb(moe_out, "mtp_ffn_moe_out", il);
+-
+-    if (layer.ffn_up_shexp != nullptr) {
++    auto build_shared = [&]() -> ggml_tensor * {
+         ggml_tensor * ffn_shexp =
+             build_ffn(cur,
+                 layer.ffn_up_shexp,   nullptr,
+@@ -764,6 +768,37 @@ llama_model_qwen3next::graph_mtp::graph_mtp(const llm_graph_params & params)
+ 
+         ffn_shexp = ggml_mul(ctx0, ffn_shexp, shared_gate);
+         cb(ffn_shexp, "mtp_ffn_shexp_gated", il);
++        return ffn_shexp;
++    };
++
++    ggml_tensor * ffn_shexp = nullptr;
++    std::function<void()> after_lookup;
++    if (layer.ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++        after_lookup = [&]() {
++            ffn_shexp = build_shared();
++            ggml_build_forward_expand(gf, ffn_shexp);
++        };
++    }
++
++    ggml_tensor * moe_out =
++        build_moe_ffn(cur,
++            layer.ffn_gate_inp,
++            layer.ffn_up_exps,
++            layer.ffn_gate_exps,
++            layer.ffn_down_exps,
++            nullptr,
++            n_expert, n_expert_used,
++            LLM_FFN_SILU, true,
++            hparams.expert_weights_scale,
++            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
++            nullptr, layer.ffn_gate_up_exps,
++            nullptr, nullptr, 1e-5f, after_lookup);
++    cb(moe_out, "mtp_ffn_moe_out", il);
++
++    if (layer.ffn_up_shexp != nullptr) {
++        if (!ffn_shexp) {
++            ffn_shexp = build_shared();
++        }
+ 
+         cur = ggml_add(ctx0, moe_out, ffn_shexp);
+     } else {
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+index c907e0f..43a137b 100644
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1,5 +1,6 @@
+ #include "models.h"
+ #include "llama-impl.h"
++#include "llama-moe-cache.h"
+ #include "llama-memory-hybrid-idx.h"
+ #include "llama-memory-recurrent.h"
+ 
+@@ -1521,22 +1522,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+         return cur;
+     }
+ 
+-    ggml_tensor * moe_out =
+-        build_moe_ffn(cur,
+-            model.layers[il].ffn_gate_inp,
+-            model.layers[il].ffn_up_exps,
+-            model.layers[il].ffn_gate_exps,
+-            model.layers[il].ffn_down_exps,
+-            nullptr,
+-            n_expert, n_expert_used,
+-            LLM_FFN_SILU, true,
+-            hparams.expert_weights_scale,
+-            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+-            nullptr, model.layers[il].ffn_gate_up_exps);
+-    cb(moe_out, "ffn_moe_out", il);
+-
+-    // shared experts, as in the Qwen3Next reference
+-    if (model.layers[il].ffn_up_shexp != nullptr) {
++    auto build_shared = [&]() -> ggml_tensor * {
+         ggml_tensor * ffn_shexp =
+             build_ffn(cur,
+                 model.layers[il].ffn_up_shexp, NULL,
+@@ -1555,6 +1541,38 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
+ 
+         ffn_shexp = ggml_mul(ctx0, ffn_shexp, shared_gate);
+         cb(ffn_shexp, "ffn_shexp_gated", il);
++        return ffn_shexp;
++    };
++
++    ggml_tensor * ffn_shexp = nullptr;
++    std::function<void()> after_lookup;
++    if (model.layers[il].ffn_up_shexp != nullptr && moe_cache && moe_cache->can_prefetch(*this, il)) {
++        after_lookup = [&]() {
++            ffn_shexp = build_shared();
++            ggml_build_forward_expand(gf, ffn_shexp);
++        };
++    }
++
++    ggml_tensor * moe_out =
++        build_moe_ffn(cur,
++            model.layers[il].ffn_gate_inp,
++            model.layers[il].ffn_up_exps,
++            model.layers[il].ffn_gate_exps,
++            model.layers[il].ffn_down_exps,
++            nullptr,
++            n_expert, n_expert_used,
++            LLM_FFN_SILU, true,
++            hparams.expert_weights_scale,
++            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
++            nullptr, model.layers[il].ffn_gate_up_exps,
++            nullptr, nullptr, 1e-5f, after_lookup);
++    cb(moe_out, "ffn_moe_out", il);
++
++    // shared experts, as in the Qwen3Next reference
++    if (model.layers[il].ffn_up_shexp != nullptr) {
++        if (!ffn_shexp) {
++            ffn_shexp = build_shared();
++        }
+ 
+         cur = ggml_add(ctx0, moe_out, ffn_shexp);
+         cb(cur, "ffn_out", il);

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -355,5 +356,63 @@ func TestParseBudgetAndBalance(t *testing.T) {
 	}
 	if _, err := balanceOf("sideways"); err == nil {
 		t.Fatal("an unknown balance parsed")
+	}
+}
+
+func TestRenderPlanDetailsAndAllocation(t *testing.T) {
+	var b strings.Builder
+	in := &v1.Instance{
+		Id: "i1", Name: "nemotron", RuntimeId: "llamacpp", State: v1.InstanceState_INSTANCE_STATE_READY,
+		Plan: &v1.MemoryPlan{
+			Verdict:            v1.FitVerdict_FIT_VERDICT_PARTIAL,
+			Params:             map[string]string{"n_cpu_moe": "41", "n_gpu_layers": "53", "kv_offload": "off", "moe_cache_mib": "2048"},
+			RequestedParams:    map[string]string{"n_cpu_moe": "41", "kv_offload": "off", "moe_cache_mib": "2048"},
+			EffectiveParams:    map[string]string{"n_cpu_moe": "41", "n_gpu_layers": "53", "kv_offload": "off", "moe_cache_mib": "2048"},
+			RecommendedParams:  map[string]string{"n_cpu_moe": "36", "n_gpu_layers": "53"},
+			DeviceExpertLayers: []int32{41, 43, 45, 47, 49, 51},
+			HostExpertLayers:   []int32{1, 2, 3, 5, 6, 7},
+		},
+		Allocation: &v1.AllocationComparison{
+			DeviceTotal:     &v1.AllocationDelta{Key: "device.used", EstimatedBytes: 16 << 30, MeasuredBytes: 18 << 30, DeltaBytes: 2 << 30, ErrorPercent: 12.5},
+			HostTotal:       &v1.AllocationDelta{Key: "host.used", EstimatedBytes: 20 << 30, MeasuredBytes: 18 << 30, DeltaBytes: -2 << 30, ErrorPercent: -10.0},
+			Summary:         "device 18.0 GB vs 16.0 GB est (+2.0 GB, +12.5%); weights placement mismatch",
+			WeightsMismatch: true,
+		},
+		Command: []string{"llama-server", "--n-cpu-moe", "41"},
+	}
+	renderInstance(&b, in, nil)
+	out := b.String()
+	for _, want := range []string{
+		"device expert layers",
+		"41,43,45,47,49,51 (6)",
+		"host expert layers",
+		"1-3,5-7 (6)",
+		"PLACEMENT PARAM",
+		"n_cpu_moe",
+		"kv_offload",
+		"moe_cache_mib",
+		"41",
+		"36",
+		"allocation",
+		"+12.5%",
+		"-10.0%",
+		"measured weight allocation diverges",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("renderInstance output missing %q:\n%s", want, out)
+		}
+	}
+
+	b.Reset()
+	renderPreviewRun(&b, &v1.PreviewRunResponse{
+		Command: []string{"llama-server", "--n-cpu-moe", "41"},
+		Params:  map[string]string{"n_cpu_moe": "41"},
+		Plan:    in.Plan,
+	})
+	prevOut := b.String()
+	for _, want := range []string{"PLAN", "41,43,45,47,49,51 (6)", "PLACEMENT PARAM", "llama-server --n-cpu-moe 41"} {
+		if !strings.Contains(prevOut, want) {
+			t.Fatalf("renderPreviewRun output missing %q:\n%s", want, prevOut)
+		}
 	}
 }

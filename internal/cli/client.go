@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -198,6 +199,7 @@ func (e *env) clients() (*clients, error) {
 		if err != nil {
 			return nil, err
 		}
+		slog.SetDefault(log)
 		e.closers = append(e.closers, closer)
 		d, err := daemon.New(e.cfg, log, level, recent)
 		if err != nil {

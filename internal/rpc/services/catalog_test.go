@@ -2,16 +2,33 @@ package services
 
 import (
 	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
+	"github.com/nickheyer/nebu/internal/formations"
+	"github.com/nickheyer/nebu/internal/installs"
+	"github.com/nickheyer/nebu/internal/instances"
+	"github.com/nickheyer/nebu/internal/mesh"
+	"github.com/nickheyer/nebu/internal/notify"
+	"github.com/nickheyer/nebu/internal/pools"
+	"github.com/nickheyer/nebu/internal/settings"
+	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/formats/all"
+	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/nickheyer/nebu/pkg/store"
 )
 
 // A provider that lists fixed hits by offset and applies no filter, as catalogs without format or
@@ -150,5 +167,172 @@ func TestSearchFillsPagesForRuntime(t *testing.T) {
 	}
 	if _, err := svc.Search(context.Background(), connect.NewRequest(&v1.SearchRequest{SourceId: "hub", Filters: map[string]string{sources.FacetKind: "audio"}})); err == nil {
 		t.Fatal("an unknown kind is refused")
+	}
+}
+
+func TestSettingsTestWebhookResolvesStoredURL(t *testing.T) {
+	ctx := context.Background()
+	var hits atomic.Int32
+	var gotPath atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		gotPath.Store(r.URL.RequestURI())
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	rawURL := srv.URL + "/hook?token=secret-webhook-token"
+	redactedURL := redact.URL(rawURL)
+	if redactedURL == rawURL {
+		t.Fatalf("expected redacted URL to differ from raw URL")
+	}
+
+	database := openDB(t)
+	mgr := &settings.Manager{DB: database, Events: events.New()}
+	if err := mgr.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Update(ctx, &v1.Settings{
+		Notifications: &v1.Notifications{
+			Webhooks: []*v1.Webhook{{
+				Id:      "wh-1",
+				Name:    "alerts",
+				Url:     rawURL,
+				Enabled: true,
+				Events:  []v1.NotifyEvent{v1.NotifyEvent_NOTIFY_EVENT_MODEL_FAILED},
+			}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	notifier := &notify.Notifier{Log: slog.New(slog.DiscardHandler)}
+	svc := NewSettingsService(mgr, notifier)
+
+	// Empty URL with stored webhook ID resolves stored raw URL.
+	if _, err := svc.TestWebhook(ctx, connect.NewRequest(&v1.TestWebhookRequest{
+		Webhook: &v1.Webhook{Id: "wh-1", Name: "alerts", UrlSet: true},
+	})); err != nil {
+		t.Fatalf("TestWebhook with empty URL failed: %v", err)
+	}
+	if got := gotPath.Load(); got != "/hook?token=secret-webhook-token" {
+		t.Fatalf("TestWebhook empty URL hit %v", got)
+	}
+
+	// Redacted URL echoed back from GetSettings also resolves stored raw URL.
+	if _, err := svc.TestWebhook(ctx, connect.NewRequest(&v1.TestWebhookRequest{
+		Webhook: &v1.Webhook{Id: "wh-1", Name: "alerts", Url: redactedURL, UrlSet: true},
+	})); err != nil {
+		t.Fatalf("TestWebhook with redacted URL failed: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 webhook deliveries, got %d", hits.Load())
+	}
+}
+
+func TestMeshServiceGetMeshAndInstanceSanitize(t *testing.T) {
+	ctx := context.Background()
+	database := openDB(t)
+	const (
+		hfTok  = "hf_GetMeshSecretToken123456789"
+		apiKey = "mesh-formation-api-key"
+	)
+	f := &v1.Formation{
+		Id:    "f-secret",
+		Name:  "mesh-llm",
+		State: v1.FormationState_FORMATION_STATE_STOPPED,
+		Error: "Authorization: Bearer " + hfTok,
+		Request: &v1.RunRequest{
+			Params: map[string]string{"env.HF_TOKEN": hfTok, "n_ctx": "4096"},
+			Args:   "--api-key " + apiKey,
+		},
+		Seats: []*v1.Seat{{
+			NodeId: "n1",
+			Role:   "head",
+			Error:  "Authorization: Bearer " + hfTok,
+			Memory: &v1.MemoryPlan{Params: map[string]string{"env.HF_TOKEN": hfTok}},
+			Ranks:  []*v1.InstanceRank{{Rank: 0, Command: []string{"llama-server", "--api-key", apiKey}}},
+		}},
+		Plan: &v1.FormationPlan{
+			Memory: &v1.MemoryPlan{Params: map[string]string{"env.HF_TOKEN": hfTok}},
+		},
+	}
+	if err := database.PutFormation(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	bus := events.New()
+	log := slog.New(slog.DiscardHandler)
+	pm, err := pools.New(ctx, pools.Options{DB: database, Events: bus, NodeID: "n1", Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pm.Close() })
+	blobs, err := store.Open(filepath.Join(t.TempDir(), "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mm := &mesh.Manager{
+		DB:        database,
+		Host:      host.New(nil, nil, time.Minute),
+		Installs:  &installs.Manager{DB: database},
+		Store:     blobs,
+		Pools:     pm,
+		Registrar: pm,
+		Events:    bus,
+		Log:       log,
+	}
+	if err := mm.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fm := &formations.Manager{DB: database, Mesh: mm, Events: bus, Log: log}
+	if err := fm.Open(ctx); err != nil {
+		t.Fatal(err)
+	}
+	msvc := NewMeshService(mm, fm, nil, nil, nil, nil, nil, nil)
+	resp, err := msvc.GetMesh(ctx, connect.NewRequest(&v1.GetMeshRequest{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Msg.GetFormations()) != 1 {
+		t.Fatalf("expected 1 formation, got %d", len(resp.Msg.GetFormations()))
+	}
+	got := resp.Msg.GetFormations()[0]
+	if got.GetRequest().GetParams()["env.HF_TOKEN"] != redact.Placeholder ||
+		strings.Contains(got.GetRequest().GetArgs(), apiKey) ||
+		strings.Contains(got.GetError(), hfTok) ||
+		got.GetPlan().GetMemory().GetParams()["env.HF_TOKEN"] != redact.Placeholder ||
+		len(got.GetSeats()) != 1 ||
+		got.GetSeats()[0].GetMemory().GetParams()["env.HF_TOKEN"] != redact.Placeholder ||
+		strings.Contains(got.GetSeats()[0].GetError(), hfTok) ||
+		strings.Contains(strings.Join(got.GetSeats()[0].GetRanks()[0].GetCommand(), " "), apiKey) {
+		t.Fatalf("GetMesh leaked formation secret: %+v", got)
+	}
+
+	// Verify instances.Sanitize redacts every instance secret surface, including all MemoryPlan param maps.
+	in := instances.Sanitize(&v1.Instance{
+		Id:      "i1",
+		Params:  map[string]string{"env.HF_TOKEN": hfTok, "n_ctx": "4096"},
+		Command: []string{"llama-server", "--api-key", apiKey},
+		Error:   "failed with " + hfTok,
+		Request: &v1.RunRequest{Params: map[string]string{"env.HF_TOKEN": hfTok}, Args: "--api-key " + apiKey},
+		Plan: &v1.MemoryPlan{
+			Params:            map[string]string{"env.HF_TOKEN": hfTok},
+			RequestedParams:   map[string]string{"env.HF_TOKEN": hfTok},
+			RecommendedParams: map[string]string{"env.HF_TOKEN": hfTok},
+			EffectiveParams:   map[string]string{"env.HF_TOKEN": hfTok},
+		},
+		Ranks: []*v1.InstanceRank{{Rank: 0, Command: []string{"llama-server", "--token", apiKey}}},
+	})
+	if in.GetParams()["env.HF_TOKEN"] != redact.Placeholder ||
+		strings.Contains(strings.Join(in.GetCommand(), " "), apiKey) ||
+		strings.Contains(in.GetError(), hfTok) ||
+		in.GetRequest().GetParams()["env.HF_TOKEN"] != redact.Placeholder ||
+		strings.Contains(in.GetRequest().GetArgs(), apiKey) ||
+		in.GetPlan().GetParams()["env.HF_TOKEN"] != redact.Placeholder ||
+		in.GetPlan().GetRequestedParams()["env.HF_TOKEN"] != redact.Placeholder ||
+		in.GetPlan().GetRecommendedParams()["env.HF_TOKEN"] != redact.Placeholder ||
+		in.GetPlan().GetEffectiveParams()["env.HF_TOKEN"] != redact.Placeholder ||
+		strings.Contains(strings.Join(in.GetRanks()[0].GetCommand(), " "), apiKey) {
+		t.Fatalf("instances.Sanitize leaked secret: %+v", in)
 	}
 }

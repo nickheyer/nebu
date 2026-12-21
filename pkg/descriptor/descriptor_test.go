@@ -491,3 +491,144 @@ func TestKindFollowsTheTensors(t *testing.T) {
 		t.Fatalf("text encoder %v", d.GetKind())
 	}
 }
+
+func TestExpertLayersFromTensorsAndMetadataFallback(t *testing.T) {
+	b := builder(t)
+
+	// Indexed expert tensors take precedence and produce sorted unique layer indices.
+	sparse := &v1.RawModel{FormatId: "gguf", Group: "Q4_K_M", Metadata: map[string]string{
+		"general.architecture":                     "nemotron_h_moe",
+		"nemotron_h_moe.block_count":               "6",
+		"nemotron_h_moe.embedding_length":          "1024",
+		"nemotron_h_moe.attention.head_count":      "8",
+		"nemotron_h_moe.attention.head_count_kv":   "0,2,0,2,0,2",
+		"nemotron_h_moe.feed_forward_length":       "0,2688,0,2688,0,2688",
+		"nemotron_h_moe.expert_count":              "64",
+		"nemotron_h_moe.leading_dense_block_count": "0",
+	}, Tensors: []*v1.TensorInfo{
+		{Name: "blk.5.ffn_up_exps.weight", Bytes: 800, Elements: 80},
+		{Name: "blk.1.ffn_up_exps.weight", Bytes: 800, Elements: 80},
+		{Name: "blk.3.ffn_gate_exps.weight", Bytes: 800, Elements: 80},
+		{Name: "blk.1.ffn_down_exps.weight", Bytes: 800, Elements: 80},
+		{Name: "blk.0.attn_q.weight", Bytes: 200, Elements: 20},
+	}}
+	d, err := b.Build(sparse)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int32{1, 3, 5}
+	if len(d.GetExpertLayers()) != len(want) {
+		t.Fatalf("indexed expert_layers = %v, want %v", d.GetExpertLayers(), want)
+	}
+	for i := range want {
+		if d.GetExpertLayers()[i] != want[i] {
+			t.Fatalf("indexed expert_layers = %v, want %v", d.GetExpertLayers(), want)
+		}
+	}
+	p := formats.ParamsOf(d.GetParams())
+	if len(p.FeedForwardLayers) != 6 || p.FeedForwardLayers[0] != 0 || p.FeedForwardLayers[1] != 2688 {
+		t.Fatalf("feed_forward_layers = %v", p.FeedForwardLayers)
+	}
+
+	// GGUF metadata fallback when expert tensors are absent or unindexed: leading dense + per-layer FFN.
+	ggFallback := &v1.RawModel{FormatId: "gguf", Group: "Q4_K_M", Metadata: map[string]string{
+		"general.architecture":                     "deepseek2",
+		"deepseek2.block_count":                    "6",
+		"deepseek2.embedding_length":               "1024",
+		"deepseek2.attention.head_count":           "8",
+		"deepseek2.attention.head_count_kv":        "2",
+		"deepseek2.expert_count":                   "64",
+		"deepseek2.leading_dense_block_count":      "2",
+		"deepseek2.interleave_moe_layer_step":      "2",
+	}, Tensors: []*v1.TensorInfo{
+		{Name: "blk.0.attn_q.weight", Bytes: 200, Elements: 20},
+	}}
+	d, err = b.Build(ggFallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Layers 0..1 leading dense; remaining layers 2,3,4,5 with step 2 ((i+1)%2==0) -> 3, 5.
+	wantGG := []int32{3, 5}
+	if len(d.GetExpertLayers()) != len(wantGG) || d.GetExpertLayers()[0] != 3 || d.GetExpertLayers()[1] != 5 {
+		t.Fatalf("gguf fallback expert_layers = %v, want %v", d.GetExpertLayers(), wantGG)
+	}
+
+	// Safetensors metadata fallback: first_k_dense_replace + mlp_only_layers + decoder_sparse_step.
+	stFallback := &v1.RawModel{FormatId: "safetensors", Group: "default", Metadata: map[string]string{
+		"model_type":            "qwen3_moe",
+		"num_hidden_layers":     "8",
+		"hidden_size":           "1024",
+		"num_attention_heads":   "8",
+		"num_key_value_heads":   "2",
+		"num_experts":           "64",
+		"first_k_dense_replace": "2",
+		"decoder_sparse_step":   "1",
+		"mlp_only_layers":       "4,6",
+	}, Tensors: []*v1.TensorInfo{
+		{Name: "model.layers.0.self_attn.q_proj.weight", Bytes: 200, Elements: 20},
+	}}
+	d, err = b.Build(stFallback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantST := []int32{2, 3, 5, 7}
+	if len(d.GetExpertLayers()) != len(wantST) {
+		t.Fatalf("safetensors fallback expert_layers = %v, want %v", d.GetExpertLayers(), wantST)
+	}
+	for i := range wantST {
+		if d.GetExpertLayers()[i] != wantST[i] {
+			t.Fatalf("safetensors fallback expert_layers = %v, want %v", d.GetExpertLayers(), wantST)
+		}
+	}
+	p = formats.ParamsOf(d.GetParams())
+	if p.LeadingDenseBlocks != 2 || p.MoeLayerStep != 1 || len(p.MLPOnlyLayers) != 2 || p.MLPOnlyLayers[0] != 4 || p.MLPOnlyLayers[1] != 6 {
+		t.Fatalf("safetensors params roundtrip: %+v", p)
+	}
+
+	// Zero-indexed moe_layer_freq selects layers where i%freq == 0 (distinct from 1-indexed decoder_sparse_step),
+	// and GGUF draft layers beyond draftFrom are excluded from ExpertLayers.
+	ggFreqDraft := &v1.RawModel{FormatId: "gguf", Group: "Q4_K_M", Metadata: map[string]string{
+		"general.architecture":            "deepseek2",
+		"deepseek2.block_count":           "8",
+		"deepseek2.embedding_length":      "1024",
+		"deepseek2.attention.head_count":  "8",
+		"deepseek2.attention.head_count_kv": "2",
+		"deepseek2.expert_count":          "64",
+		"deepseek2.leading_dense_block_count": "1",
+		"deepseek2.moe_layer_freq":        "2",
+		"deepseek2.nextn_predict_layers":  "2",
+	}, Tensors: []*v1.TensorInfo{
+		{Name: "blk.0.attn_q.weight", Bytes: 200, Elements: 20},
+	}}
+	d, err = b.Build(ggFreqDraft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Main stack has 6 layers (0..5; layers 6..7 are MTP draft blocks).
+	// Leading dense skips 0; 0-indexed moe_layer_freq=2 picks i%2==0 -> 2, 4.
+	wantFreq := []int32{2, 4}
+	if len(d.GetExpertLayers()) != len(wantFreq) || d.GetExpertLayers()[0] != 2 || d.GetExpertLayers()[1] != 4 {
+		t.Fatalf("gguf moe_layer_freq + draftFrom expert_layers = %v, want %v", d.GetExpertLayers(), wantFreq)
+	}
+
+	// Nested safetensors config prefixes (text_config / llm_config / talker_config) populate Experts.
+	nestedST := &v1.RawModel{FormatId: "safetensors", Group: "default", Metadata: map[string]string{
+		"model_type":                      "qwen3_vl_moe",
+		"text_config.num_hidden_layers":   "4",
+		"text_config.hidden_size":         "1024",
+		"text_config.num_attention_heads": "8",
+		"text_config.num_key_value_heads": "2",
+		"text_config.num_experts":         "64",
+		"text_config.first_k_dense_replace": "1",
+	}, Tensors: []*v1.TensorInfo{
+		{Name: "model.layers.0.self_attn.q_proj.weight", Bytes: 200, Elements: 20},
+	}}
+	d, err = b.Build(nestedST)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNested := []int32{1, 2, 3}
+	if len(d.GetExpertLayers()) != len(wantNested) || d.GetExpertLayers()[0] != 1 || d.GetExpertLayers()[2] != 3 {
+		t.Fatalf("nested safetensors expert_layers = %v, want %v", d.GetExpertLayers(), wantNested)
+	}
+}

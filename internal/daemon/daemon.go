@@ -182,7 +182,11 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 			d.abandon()
 		}
 	}()
-	prober := host.New(probes.All(), []host.Use{{Role: "store", Path: cfg.GetStoreDir()}, {Role: "data", Path: cfg.GetDataDir()}, {Role: "cache", Path: cfg.GetCacheDir()}}, profileTTL)
+	probeOpts := probes.Options{
+		PerfBin:      cfg.GetBenchmarks().GetPerfBin(),
+		NvidiaSMIBin: cfg.GetBenchmarks().GetNvidiaSmiBin(),
+	}
+	prober := host.New(probes.AllWithOptions(probeOpts), []host.Use{{Role: "store", Path: cfg.GetStoreDir()}, {Role: "data", Path: cfg.GetDataDir()}, {Role: "cache", Path: cfg.GetCacheDir()}}, profileTTL)
 	d.Host = prober
 	fmts, err := formatsall.Registry()
 	if err != nil {
@@ -327,7 +331,7 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	}
 	// Tool servers follow Settings, and a server a route or persona attaches stays until they let go
 	d.Tools = tools.New(log, bus)
-	d.Tools.Apply(base, d.Settings.Get().GetToolServers())
+	d.Tools.Apply(base, d.Settings.GetRaw().GetToolServers())
 	d.Settings.OnUpdate = func(ctx context.Context, s *v1.Settings) { d.Tools.Apply(base, s.GetToolServers()) }
 	nodeID, err := mesh.NodeID(context.Background(), d.DB)
 	if err != nil {
@@ -383,16 +387,18 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	d.Voices.Speech = d.Gateway.VoicesSpeech()
 	d.Pools.SetIndexer(d.Gateway.Index())
 	d.Benchmarks = &bench.Manager{
-		DB:        d.DB,
-		Slots:     d.Slots,
-		Instances: d.Instances,
-		Installs:  d.Installs,
-		Store:     blobStore,
-		Host:      prober,
-		Tasks:     d.Tasks,
-		Events:    bus,
-		Gateway:   d.Gateway,
-		Log:       log,
+		DB:           d.DB,
+		Slots:        d.Slots,
+		Instances:    d.Instances,
+		Installs:     d.Installs,
+		Store:        blobStore,
+		Host:         prober,
+		Tasks:        d.Tasks,
+		Events:       bus,
+		Gateway:      d.Gateway,
+		Log:          log,
+		NvidiaSMIBin: cfg.GetBenchmarks().GetNvidiaSmiBin(),
+		PerfBin:      cfg.GetBenchmarks().GetPerfBin(),
 	}
 	if err = d.Benchmarks.Recover(context.Background()); err != nil {
 		return nil, err

@@ -79,4 +79,4 @@ make gen
 make build
 ```
 
-See [Makefile](Makefile) for other commands.
+See [Makefile](Makefile) for other commands and [docs/benchmarking.md](docs/benchmarking.md) for benchmark hardware telemetry, Linux `perf`, and container capability requirements.

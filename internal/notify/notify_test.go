@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -269,5 +271,24 @@ func TestWebhookTest(t *testing.T) {
 	hook.Url = "http://127.0.0.1:1/nowhere"
 	if _, err := n.Test(context.Background(), hook); err == nil {
 		t.Fatal("a webhook nobody listens on answered")
+	}
+	secretHook := &v1.Webhook{Name: "secret", Url: "https://user:s3cr3t@127.0.0.1:1/api/webhooks/1/tok?api_key=topsecret", Format: v1.WebhookFormat_WEBHOOK_FORMAT_EVENT}
+	if _, err := n.Test(context.Background(), secretHook); err == nil || strings.Contains(err.Error(), "s3cr3t") || strings.Contains(err.Error(), "topsecret") {
+		t.Fatalf("webhook test error leaked credentials: %v", err)
+	}
+}
+
+func TestDeliverRedactsWebhookURLLogs(t *testing.T) {
+	var logs bytes.Buffer
+	h := &hook{status: []int{http.StatusForbidden}}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	n := &Notifier{Log: slog.New(slog.NewTextHandler(&logs, nil))}
+	n.deliver(context.Background(), srv.Client(), post{
+		hook: &v1.Webhook{Name: "alerts", Url: srv.URL + "/hook?token=supersecret123"},
+		body: []byte(`{}`),
+	})
+	if strings.Contains(logs.String(), "supersecret123") || !strings.Contains(logs.String(), "[REDACTED]") {
+		t.Fatalf("deliver log leaked webhook token: %s", logs.String())
 	}
 }

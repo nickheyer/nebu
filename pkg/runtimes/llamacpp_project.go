@@ -2,8 +2,6 @@ package runtimes
 
 import (
 	"fmt"
-	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -15,14 +13,9 @@ import (
 // prints what a launch allocates when asked to
 const factFitParams = "fit_params"
 
-// Where an install keeps the fit tool: beside its server, or in the source tree of a build made
-// before the recipe kept the tool among its outputs
+// fitParamsCandidates returns paths inside the install artifact directory where llama-fit-params may reside.
 func fitParamsCandidates(in Install) []string {
-	name := "llama-fit-params"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
-	return []string{filepath.Join(filepath.Dir(in.Path), name), filepath.Join(in.Dir, "..", "src", "build", "bin", name)}
+	return toolCandidatesInArtifact(in, "llama-fit-params")
 }
 
 // The params that size the cache and the compute buffers of a launch, which the fit tool takes under the server's flags
@@ -68,9 +61,6 @@ func (r LlamaCpp) Project(in Launch, tool, help string) (*Command, estimate.Para
 			return nil, nil, nil
 		}
 		args = append(args, flags...)
-	}
-	if moeCache := p.Int("moe_cache_mib"); moeCache > 0 && listsFlag(help, "--moe-cache-mib") {
-		args = append(args, "--moe-cache-mib", strconv.FormatInt(moeCache, 10))
 	}
 	if draft := llamaFile(p, "draft_model"); draft != "" {
 		if draftFlag := flagOf(in.InstallRecord, factDraftModel); listsFlag(help, draftFlag) {

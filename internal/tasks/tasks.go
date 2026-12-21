@@ -15,6 +15,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/text"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -135,10 +136,10 @@ func (m *Manager) execute(ctx context.Context, e *entry, h *Handle, run func(con
 			t.State = v1.TaskState_TASK_STATE_SUCCEEDED
 		case errors.Is(err, context.Canceled) || ctx.Err() != nil:
 			t.State = v1.TaskState_TASK_STATE_CANCELED
-			t.Error = err.Error()
+			t.Error = redact.String(err.Error())
 		default:
 			t.State = v1.TaskState_TASK_STATE_FAILED
-			t.Error = err.Error()
+			t.Error = redact.String(err.Error())
 		}
 	}, true)
 	m.save(e)
@@ -460,7 +461,7 @@ func (h *Handle) Row(key string, done, total uint64, message string) {
 
 // Appends a log line, queues it for the store, and notifies watchers
 func (h *Handle) Logf(format string, args ...any) {
-	line := launch.Clean(fmt.Sprintf(format, args...))
+	line := redact.String(launch.Clean(fmt.Sprintf(format, args...)))
 	e := h.e
 	e.mu.Lock()
 	e.logs = append(e.logs, line)

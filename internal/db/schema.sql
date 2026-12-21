@@ -64,7 +64,8 @@ CREATE TABLE instances (
   conditions TEXT NOT NULL DEFAULT '',
   ranks TEXT NOT NULL DEFAULT '',
   inventory TEXT NOT NULL DEFAULT '',
-  affinity TEXT NOT NULL DEFAULT ''
+  affinity TEXT NOT NULL DEFAULT '',
+  allocation TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX instances_by_created ON instances (created_at);
 
@@ -119,7 +120,8 @@ CREATE TABLE instance_plans (
   detail TEXT NOT NULL DEFAULT '',
   overhead_delta REAL NOT NULL DEFAULT 0,
   serving_bytes INTEGER NOT NULL DEFAULT 0,
-  compute_bytes INTEGER NOT NULL DEFAULT 0
+  compute_bytes INTEGER NOT NULL DEFAULT 0,
+  detail_json TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE instance_plan_pools (
@@ -876,3 +878,15 @@ CREATE TABLE benchmarks (
 CREATE INDEX benchmarks_by_created ON benchmarks (created_at);
 CREATE INDEX benchmarks_by_slot ON benchmarks (slot_id, created_at);
 CREATE INDEX benchmarks_by_install ON benchmarks (install_id, created_at);
+
+-- Timestamped hardware telemetry samples recorded during benchmark runs
+CREATE TABLE benchmark_telemetry (
+  benchmark_id TEXT NOT NULL REFERENCES benchmarks (id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  timestamp_ms INTEGER NOT NULL,
+  phase TEXT NOT NULL DEFAULT '',
+  trial_name TEXT NOT NULL DEFAULT '',
+  payload BLOB NOT NULL,
+  PRIMARY KEY (benchmark_id, seq)
+);
+CREATE INDEX benchmark_telemetry_by_bench ON benchmark_telemetry (benchmark_id, phase, seq);

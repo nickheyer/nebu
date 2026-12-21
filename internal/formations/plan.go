@@ -9,6 +9,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/nickheyer/nebu/internal/db"
+	"github.com/nickheyer/nebu/internal/installs"
 	"github.com/nickheyer/nebu/internal/instances"
 	"github.com/nickheyer/nebu/internal/mesh"
 	planner "github.com/nickheyer/nebu/pkg/estimate/mesh"
@@ -179,6 +180,7 @@ func (m *Manager) planWith(ctx context.Context, run *v1.RunRequest, free bool, p
 		out.draftKey = store.Key(draft.GetSourceId(), draft.GetRepo(), draft.GetGroup())
 	}
 	var members []*planner.Node
+	var isaErrs []string
 	for _, rec := range nodes {
 		if len(span) > 0 && !span[rec.GetId()] {
 			continue
@@ -207,7 +209,16 @@ func (m *Manager) planWith(ctx context.Context, run *v1.RunRequest, free bool, p
 		if held, ok := pinned[rec.GetId()]; ok {
 			installID = held
 		}
-		members = append(members, planner.NodeOf(rec, rt.ID(), installID, caps, numbers))
+		node := planner.NodeOf(rec, rt.ID(), installID, caps, numbers)
+		if err := checkMemberISA(rec, node); err != nil {
+			req.Excluded[rec.GetId()] = err.Error()
+			isaErrs = append(isaErrs, err.Error())
+			continue
+		}
+		members = append(members, node)
+	}
+	if len(members) == 0 && len(isaErrs) > 0 {
+		return nil, fmt.Errorf("%w: %s", ErrFormation, strings.Join(isaErrs, "; "))
 	}
 	plan, err := planner.Plan(req, planner.New(members, m.Mesh.Links(), m.self()))
 	if err != nil {
@@ -236,6 +247,13 @@ func poolCapsFor(caps map[string]uint64, nodeID string, self bool) map[string]ui
 		}
 	}
 	return out
+}
+
+func checkMemberISA(rec *v1.Node, node *planner.Node) error {
+	if err := installs.CheckISACompat(node.Install, rec.GetProfile()); err != nil {
+		return fmt.Errorf("%s: %w", nodeName(rec), err)
+	}
+	return nil
 }
 
 func nodeName(rec *v1.Node) string {

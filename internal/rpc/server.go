@@ -115,7 +115,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	opts := connect.WithInterceptors(logging{log: d.Log}, d.Guard.Interceptor(), d.Credentials.Interceptor(d.Guard), valid)
 	mux := http.NewServeMux()
 	mux.Handle(nebuv1connect.NewMeshServiceHandler(services.NewMeshService(d.Mesh, d.Formations, d.Puller, d.Tasks, d.Store, d.Perf, d.Instances, d.Guard), opts))
-	mux.Handle(nebuv1connect.NewToolServiceHandler(services.NewToolService(d.Tools, d.Mesh), opts))
+	mux.Handle(nebuv1connect.NewToolServiceHandler(services.NewToolService(d.Tools, d.Mesh, d.Log), opts))
 	mountMesh(mux, d.Guard, d.Store, d.CacheDir)
 	if d.MeshSurface {
 		if d.Gateway != nil {

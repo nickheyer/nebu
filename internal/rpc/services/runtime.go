@@ -101,6 +101,11 @@ func (s *RuntimeService) RemoveInstall(ctx context.Context, req *connect.Request
 	return reply(&v1.RemoveInstallResponse{Install: in}, err)
 }
 
+func (s *RuntimeService) InspectInstall(ctx context.Context, req *connect.Request[v1.InspectInstallRequest]) (*connect.Response[v1.InspectInstallResponse], error) {
+	resp, err := s.installs.InspectInstall(ctx, req.Msg)
+	return reply(resp, err)
+}
+
 // Serves recipes and builds
 type BuildService struct {
 	installs *installs.Manager
@@ -117,11 +122,12 @@ func (s *BuildService) ListRecipes(ctx context.Context, req *connect.Request[v1.
 
 func (s *BuildService) Build(ctx context.Context, req *connect.Request[v1.BuildRequest]) (*connect.Response[v1.BuildResponse], error) {
 	b, task, err := s.installs.Build(ctx, req.Msg)
-	return reply(&v1.BuildResponse{Build: b, Task: task}, err)
+	return reply(&v1.BuildResponse{Build: installs.SanitizeBuild(b), Task: task}, err)
 }
 
 func (s *BuildService) PreviewBuild(ctx context.Context, req *connect.Request[v1.PreviewBuildRequest]) (*connect.Response[v1.PreviewBuildResponse], error) {
-	return reply(s.installs.Preview(ctx, req.Msg.GetBuild()))
+	resp, err := s.installs.Preview(ctx, req.Msg.GetBuild())
+	return reply(installs.SanitizePreviewBuild(resp), err)
 }
 
 func (s *BuildService) ListBuilds(ctx context.Context, req *connect.Request[v1.ListBuildsRequest]) (*connect.Response[v1.ListBuildsResponse], error) {
@@ -129,19 +135,23 @@ func (s *BuildService) ListBuilds(ctx context.Context, req *connect.Request[v1.L
 	if err != nil {
 		return nil, wrap(err)
 	}
-	list = match(list, req.Msg.GetQuery(), func(b *v1.Build) []string {
+	sanitized := make([]*v1.Build, len(list))
+	for i, b := range list {
+		sanitized[i] = installs.SanitizeBuild(b)
+	}
+	sanitized = match(sanitized, req.Msg.GetQuery(), func(b *v1.Build) []string {
 		return []string{b.GetRecipeId(), b.GetRuntimeId(), b.GetVariant(), b.GetRef(), b.GetCommit(), b.GetError()}
 	})
-	list, next, err := page(list, req.Msg.GetCursor(), req.Msg.GetLimit())
-	return reply(&v1.ListBuildsResponse{Builds: list, NextCursor: next}, err)
+	sanitized, next, err := page(sanitized, req.Msg.GetCursor(), req.Msg.GetLimit())
+	return reply(&v1.ListBuildsResponse{Builds: sanitized, NextCursor: next}, err)
 }
 
 func (s *BuildService) GetBuild(ctx context.Context, req *connect.Request[v1.GetBuildRequest]) (*connect.Response[v1.GetBuildResponse], error) {
 	b, err := s.installs.GetBuild(ctx, req.Msg.GetId())
-	return reply(&v1.GetBuildResponse{Build: b}, err)
+	return reply(&v1.GetBuildResponse{Build: installs.SanitizeBuild(b)}, err)
 }
 
 func (s *BuildService) RemoveBuild(ctx context.Context, req *connect.Request[v1.RemoveBuildRequest]) (*connect.Response[v1.RemoveBuildResponse], error) {
 	b, err := s.installs.RemoveBuild(ctx, req.Msg.GetId())
-	return reply(&v1.RemoveBuildResponse{Build: b}, err)
+	return reply(&v1.RemoveBuildResponse{Build: installs.SanitizeBuild(b)}, err)
 }

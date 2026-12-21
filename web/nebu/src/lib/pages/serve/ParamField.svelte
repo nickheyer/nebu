@@ -15,6 +15,7 @@
 	import Switch from '#lib/ui/fields/Switch.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 	import type { Named } from '#lib/ui/fields/scale.js';
+	import { fieldTip } from '#lib/ui/fields/tip.js';
 	import type { Option, PickerPage } from '#lib/ui/fields/types.js';
 	import { modelPhrase, partLabel, sliderSpan, storeRef } from '#lib/pages/serve/serve.js';
 
@@ -26,7 +27,7 @@
 	// Why the param takes no value under the current settings, as the runtime deciding it itself, empty while it takes one
 	const locked = $derived(state?.locked ?? '');
 	const fixed = $derived(locked !== '');
-	const info = $derived([p.description, p.rule ? `Default: ${p.rule}` : '', locked ? capitalize(locked) : ''].filter(Boolean).join('\n') || undefined);
+	const info = $derived(fieldTip(p.name, p.description.trim() || (locked ? capitalize(locked) : '')));
 	// What the runtime holds by itself, and what the param rests on once a plan has worked a value out
 	const own = $derived(p.default || p.placeholder || undefined);
 	const planned = $derived(supplied && supplied !== 'auto' ? supplied : undefined);

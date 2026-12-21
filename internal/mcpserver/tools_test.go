@@ -10,14 +10,18 @@ import (
 	"testing"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nickheyer/nebu/internal/bench"
 	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/internal/inspect"
 	"github.com/nickheyer/nebu/internal/installs"
 	"github.com/nickheyer/nebu/internal/instances"
 	"github.com/nickheyer/nebu/internal/instances/fake"
+	"github.com/nickheyer/nebu/internal/rpc/services"
 	"github.com/nickheyer/nebu/internal/slots"
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/internal/tools"
 	"github.com/nickheyer/nebu/pkg/archs"
 	"github.com/nickheyer/nebu/pkg/build"
 	"github.com/nickheyer/nebu/pkg/cache"
@@ -481,7 +485,7 @@ func TestToolAnnotations(t *testing.T) {
 	for _, tool := range res.Tools {
 		hints[tool.Name] = tool.Annotations
 	}
-	for _, name := range []string{"get_model_card", "resolve_model", "inspect_model", "get_runtime", "instance_logs", "list_recipes", "preview_build", "list_builds", "get_build", "preview_run", "get_instance", "get_slot", "get_model", "list_params", "instance_get", "chat", "transcribe", "list_speech_routes", "list_voices", "get_voice", "list_benchmarks", "get_benchmark", "compare_benchmarks"} {
+	for _, name := range []string{"get_model_card", "resolve_model", "inspect_model", "get_runtime", "inspect_install", "instance_logs", "list_recipes", "preview_build", "list_builds", "get_build", "preview_run", "get_instance", "get_slot", "get_model", "list_params", "instance_get", "chat", "transcribe", "list_speech_routes", "list_voices", "get_voice", "preview_benchmark", "list_benchmarks", "get_benchmark", "compare_benchmarks", "get_benchmark_telemetry", "rank_benchmarks", "export_benchmark"} {
 		if a, ok := hints[name]; !ok || a == nil || !a.ReadOnlyHint {
 			t.Fatalf("%s is not listed as read only: %v", name, a)
 		}
@@ -546,4 +550,463 @@ func TestSlotAffinityMCPTool(t *testing.T) {
 	if cleared["slot"].(map[string]any)["affinity"] != nil {
 		t.Fatalf("expected cleared affinity to be omitted, got %v", cleared["slot"].(map[string]any)["affinity"])
 	}
+}
+
+func TestToolServersAndSlotsRedactSecrets(t *testing.T) {
+	const (
+		braveKey  = "BSATestSecretBraveKey1234567890"
+		envSecret = "sk-env-secret-value-123456789012"
+		hdrSecret = "Bearer super-secret-mcp-header-token"
+		urlPass   = "url-secret-password"
+		hfToken   = "hf_SuperSecretHuggingFaceToken12345"
+		cliAPIKey = "custom-cli-secret-key"
+	)
+	var reg *tools.Registry
+	cs := poolSession(t, node(t), func(ctx context.Context, d *Deps) {
+		reg = tools.New(d.Log, d.Events)
+		t.Cleanup(reg.Close)
+		reg.Apply(ctx, []*v1.ToolServer{
+			{
+				Id:         "web-1",
+				Name:       "web",
+				Kind:       v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH,
+				Enabled:    true,
+				Provider:   "brave",
+				BraveKey:   braveKey,
+				SearxngUrl: "https://user:" + urlPass + "@searx.example.com/search?api_key=querysecret",
+			},
+			{
+				Id:      "mcp-1",
+				Name:    "remote",
+				Kind:    v1.ToolServerKind_TOOL_SERVER_KIND_HTTP,
+				Url:     "https://user:" + urlPass + "@mcp.example.com/sse?token=urltoken",
+				Env:     map[string]string{"API_KEY": envSecret, "SAFE_VAR": "plain"},
+				Headers: map[string]string{"Authorization": hdrSecret, "X-Api-Key": "hdrkey123"},
+				Args:    []string{"--api-key", cliAPIKey},
+				Enabled: false,
+			},
+		})
+		d.Tools = reg
+	})
+
+	secrets := []string{braveKey, envSecret, hdrSecret, urlPass, "querysecret", "urltoken", "hdrkey123", cliAPIKey}
+	for _, full := range []bool{false, true} {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "list_tool_servers",
+			Arguments: map[string]any{"full": full},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("list_tool_servers(full=%v): %v %v", full, res, err)
+		}
+		raw := res.Content[0].(*mcp.TextContent).Text
+		for _, s := range secrets {
+			if strings.Contains(raw, s) {
+				t.Fatalf("list_tool_servers(full=%v) leaked secret %q in %s", full, s, raw)
+			}
+		}
+		if !strings.Contains(raw, `"brave_key_set":true`) {
+			t.Fatalf("list_tool_servers(full=%v) missing brave_key_set: %s", full, raw)
+		}
+		if !strings.Contains(raw, `"env_keys_set"`) || !strings.Contains(raw, `"API_KEY"`) || !strings.Contains(raw, `"SAFE_VAR"`) {
+			t.Fatalf("list_tool_servers(full=%v) missing env_keys_set: %s", full, raw)
+		}
+		if !strings.Contains(raw, `"header_keys_set"`) || !strings.Contains(raw, `"Authorization"`) || !strings.Contains(raw, `"X-Api-Key"`) {
+			t.Fatalf("list_tool_servers(full=%v) missing header_keys_set: %s", full, raw)
+		}
+	}
+
+	// nebu://tools resource must also never expose plaintext secrets.
+	res, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "nebu://tools"})
+	if err != nil {
+		t.Fatalf("read nebu://tools: %v", err)
+	}
+	toolResText := res.Contents[0].Text
+	for _, s := range secrets {
+		if strings.Contains(toolResText, s) {
+			t.Fatalf("nebu://tools leaked secret %q in %s", s, toolResText)
+		}
+	}
+
+	// Slots and preview_run redact secret env.* params and --api-key args even with full=true,
+	// and updating a slot without touching the secret preserves it internally.
+	created := call(t, cs, "create_slot", map[string]any{
+		"name":       "sec-slot",
+		"runtime_id": fake.RuntimeID,
+		"params":     map[string]string{"env.HF_TOKEN": hfToken, fake.ParamMaxSeqs: "4"},
+		"args":       "--api-key " + cliAPIKey + " --extra ok",
+	}, "")
+	slot := created["slot"].(map[string]any)
+	if slot["params"].(map[string]any)["env.HF_TOKEN"] != "[REDACTED]" {
+		t.Fatalf("create_slot leaked env.HF_TOKEN: %v", slot["params"])
+	}
+	if strings.Contains(slot["args"].(string), cliAPIKey) {
+		t.Fatalf("create_slot leaked cli api key: %v", slot["args"])
+	}
+
+	for _, full := range []bool{false, true} {
+		got, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "get_slot",
+			Arguments: map[string]any{"id": "sec-slot", "full": full},
+		})
+		if err != nil || got.IsError {
+			t.Fatalf("get_slot(full=%v): %v %v", full, got, err)
+		}
+		body := got.Content[0].(*mcp.TextContent).Text
+		if strings.Contains(body, hfToken) || strings.Contains(body, cliAPIKey) {
+			t.Fatalf("get_slot(full=%v) leaked secret in %s", full, body)
+		}
+	}
+
+	// Reading nebu://slots must also never expose secrets.
+	slotsRes, err := cs.ReadResource(context.Background(), &mcp.ReadResourceParams{URI: "nebu://slots"})
+	if err != nil {
+		t.Fatalf("read nebu://slots: %v", err)
+	}
+	if strings.Contains(slotsRes.Contents[0].Text, hfToken) || strings.Contains(slotsRes.Contents[0].Text, cliAPIKey) {
+		t.Fatalf("nebu://slots leaked secret: %s", slotsRes.Contents[0].Text)
+	}
+
+	// preview_run must include the memory plan and redact secret env.* params and secret args everywhere.
+	prev, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "preview_run",
+		Arguments: map[string]any{
+			"source_id": "src",
+			"repo":      "org/stored",
+			"group":     "q4",
+			"params":    map[string]string{"env.HF_TOKEN": hfToken},
+			"args":      "--api-key " + cliAPIKey,
+		},
+	})
+	if err != nil || prev.IsError {
+		t.Fatalf("preview_run: %v %v", prev, err)
+	}
+	prevText := prev.Content[0].(*mcp.TextContent).Text
+	if strings.Contains(prevText, hfToken) || strings.Contains(prevText, cliAPIKey) {
+		t.Fatalf("preview_run leaked secret: %s", prevText)
+	}
+	if !strings.Contains(prevText, `"plan"`) {
+		t.Fatalf("preview_run missing plan field: %s", prevText)
+	}
+}
+
+func TestMCPInspectBenchmarkAndFormationSanitization(t *testing.T) {
+	const (
+		hfToken    = "hf_MCPInspectSecretToken123456"
+		extraKey   = "mcp-bench-secret-key"
+		profileTok = "sk-mcp-profile-secret-1234567890"
+		errSecret  = "BSAMCPBenchErrSecret1234567890"
+	)
+	var insp *inspect.Inspector
+	cs := poolSession(t, node(t), func(ctx context.Context, d *Deps) {
+		insp = d.Inspector
+		benchDB, err := db.Open(filepath.Join(t.TempDir(), "bench.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { benchDB.Close() })
+		if err := benchDB.PutBenchmark(ctx, &v1.BenchmarkRun{
+			Id:             "b-sec-1",
+			Name:           "sec-bench",
+			Kind:           v1.BenchmarkKind_BENCHMARK_KIND_OFFLINE,
+			State:          v1.BenchmarkState_BENCHMARK_STATE_SUCCEEDED,
+			Error:          "failed " + errSecret,
+			Params:         map[string]string{"env.HF_TOKEN": hfToken, "n_ctx": "4096"},
+			Offline:        &v1.OfflineSweepSpec{ExtraArgs: "--api-key " + extraKey},
+			RawProfileJson: `{"api_key":"` + profileTok + `","max_tokens":64}`,
+			Trials:         []*v1.BenchmarkTrial{{Name: "t1", Error: "Bearer " + errSecret}},
+			CreatedAt:      timestamppb.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		d.Benchmarks = &bench.Manager{DB: benchDB, Events: d.Events, Log: d.Log}
+	})
+
+	// inspect_model (both lean and full=true) must never leak env.HF_TOKEN in plan/free params.
+	for _, full := range []bool{false, true} {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "inspect_model",
+			Arguments: map[string]any{
+				"source_id":   "disk",
+				"repo":        "org/model",
+				"groups":      []string{"Q4_K_M"},
+				"runtime_ids": []string{"llamacpp"},
+				"contexts":    []int{2048},
+				"params":      map[string]string{"env.HF_TOKEN": hfToken},
+				"full":        full,
+			},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("inspect_model(full=%v): %v %v", full, res, err)
+		}
+		body := res.Content[0].(*mcp.TextContent).Text
+		if strings.Contains(body, hfToken) {
+			t.Fatalf("inspect_model(full=%v) leaked secret in %s", full, body)
+		}
+	}
+
+	// EstimateService.Estimate must also redact env.HF_TOKEN from plan.params.
+	estSvc := services.NewEstimateService(insp)
+	estResp, err := estSvc.Estimate(context.Background(), connect.NewRequest(&v1.EstimateRequest{
+		SourceId:  "disk",
+		Repo:      "org/model",
+		Group:     "Q4_K_M",
+		RuntimeId: "llamacpp",
+		Params:    map[string]string{"n_ctx": "2048", "env.HF_TOKEN": hfToken},
+	}))
+	if err != nil {
+		t.Fatalf("Estimate: %v", err)
+	}
+	if estResp.Msg.GetPlan().GetParams()["env.HF_TOKEN"] == hfToken {
+		t.Fatalf("Estimate leaked env.HF_TOKEN: %v", estResp.Msg.GetPlan().GetParams())
+	}
+
+	// get_benchmark (both lean and full=true) must redact secrets.
+	for _, full := range []bool{false, true} {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "get_benchmark",
+			Arguments: map[string]any{"id": "b-sec-1", "full": full},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("get_benchmark(full=%v): %v %v", full, res, err)
+		}
+		body := res.Content[0].(*mcp.TextContent).Text
+		for _, secret := range []string{hfToken, extraKey, profileTok, errSecret} {
+			if strings.Contains(body, secret) {
+				t.Fatalf("get_benchmark(full=%v) leaked %q in %s", full, secret, body)
+			}
+		}
+	}
+
+	// Defense-in-depth sanitizeMessage check for PlanFormationResponse / MemoryPlan.
+	planJSON := string(protoJSON(&v1.PlanFormationResponse{
+		Plan: &v1.FormationPlan{
+			Memory: &v1.MemoryPlan{
+				Params:            map[string]string{"env.HF_TOKEN": hfToken},
+				RequestedParams:   map[string]string{"env.HF_TOKEN": hfToken},
+				RecommendedParams: map[string]string{"env.HF_TOKEN": hfToken},
+				EffectiveParams:   map[string]string{"env.HF_TOKEN": hfToken},
+			},
+			Seats: []*v1.Seat{{
+				NodeId: "n1",
+				Error:  "Authorization: Bot " + errSecret,
+				Memory: &v1.MemoryPlan{Params: map[string]string{"env.HF_TOKEN": hfToken}},
+				Ranks:  []*v1.InstanceRank{{Rank: 0, Command: []string{"llama-server", "--api-key", extraKey}}},
+			}},
+		},
+	}))
+	for _, secret := range []string{hfToken, extraKey, errSecret} {
+		if strings.Contains(planJSON, secret) {
+			t.Fatalf("protoJSON(PlanFormationResponse) leaked %q in %s", secret, planJSON)
+		}
+	}
+}
+
+func TestLeanPreservesPlacementAndAllocation(t *testing.T) {
+	rts, err := runtimes.New(runtimes.All())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &nebu{d: Deps{Runtimes: rts}}
+	in := &v1.Instance{
+		Id:        "i1",
+		RuntimeId: "llamacpp",
+		Plan: &v1.MemoryPlan{
+			Params:             map[string]string{"n_cpu_moe": "41", "flash_attn": "auto", "fit": "on"},
+			RequestedParams:    map[string]string{"n_cpu_moe": "41", "fit": "on"},
+			RecommendedParams:  map[string]string{"n_cpu_moe": "36"},
+			EffectiveParams:    map[string]string{"n_cpu_moe": "41", "flash_attn": "auto", "fit": "on"},
+			DeviceExpertLayers: []int32{41, 43, 45, 47, 49, 51},
+			HostExpertLayers:   []int32{1, 3, 5},
+		},
+		Allocation: &v1.AllocationComparison{
+			Summary:         "device 14.0 GB vs 13.0 GB est (+1.0 GB, +7.7%)",
+			WeightsMismatch: true,
+		},
+	}
+	got := n.lean(in).(*v1.Instance)
+	plan := got.GetPlan()
+	if _, ok := plan.GetEffectiveParams()["flash_attn"]; ok {
+		t.Fatalf("expected untouched default flash_attn to be trimmed, got %v", plan.GetEffectiveParams())
+	}
+	if plan.GetRequestedParams()["n_cpu_moe"] != "41" || plan.GetRequestedParams()["fit"] != "on" {
+		t.Fatalf("expected requested_params preserved, got %v", plan.GetRequestedParams())
+	}
+	if plan.GetRecommendedParams()["n_cpu_moe"] != "36" {
+		t.Fatalf("expected recommended_params preserved, got %v", plan.GetRecommendedParams())
+	}
+	if plan.GetEffectiveParams()["n_cpu_moe"] != "41" || plan.GetEffectiveParams()["fit"] != "on" {
+		t.Fatalf("expected effective_params to retain requested/recommended keys, got %v", plan.GetEffectiveParams())
+	}
+	if len(plan.GetDeviceExpertLayers()) != 6 || len(plan.GetHostExpertLayers()) != 3 {
+		t.Fatalf("expected expert layer lists preserved, got device=%v host=%v", plan.GetDeviceExpertLayers(), plan.GetHostExpertLayers())
+	}
+	if got.GetAllocation() == nil || !got.GetAllocation().GetWeightsMismatch() {
+		t.Fatalf("expected allocation preserved, got %+v", got.GetAllocation())
+	}
+
+	// Lean PreviewRunResponse infers runtime defaults from plan params and trims untouched defaults.
+	prev := n.lean(&v1.PreviewRunResponse{
+		Command: []string{"llama-server", "--n-cpu-moe", "41"},
+		Plan: &v1.MemoryPlan{
+			Params:            map[string]string{"n_cpu_moe": "41", "flash_attn": "auto", "fit": "on"},
+			RequestedParams:   map[string]string{"n_cpu_moe": "41"},
+			RecommendedParams: map[string]string{"n_cpu_moe": "36"},
+			EffectiveParams:   map[string]string{"n_cpu_moe": "41", "flash_attn": "auto", "fit": "on"},
+		},
+	}).(*v1.PreviewRunResponse)
+	if _, ok := prev.GetPlan().GetEffectiveParams()["flash_attn"]; ok {
+		t.Fatalf("expected untouched default flash_attn trimmed from PreviewRunResponse.Plan, got %v", prev.GetPlan().GetEffectiveParams())
+	}
+	if prev.GetPlan().GetEffectiveParams()["n_cpu_moe"] != "41" || prev.GetPlan().GetRecommendedParams()["n_cpu_moe"] != "36" {
+		t.Fatalf("expected placement params preserved in PreviewRunResponse.Plan, got %+v", prev.GetPlan())
+	}
+}
+
+func TestInspectInstallAndListParamsMCPTools(t *testing.T) {
+	dir := t.TempDir()
+	modernDir := filepath.Join(dir, "modern")
+	legacyDir := filepath.Join(dir, "legacy")
+	for _, d := range []string{modernDir, legacyDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	serverBin := filepath.Join(modernDir, "llama-server")
+	if err := os.WriteFile(serverBin, []byte("#!/bin/sh\necho \"llama-server help line\"\necho \"diag warning\" >&2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	benchBin := filepath.Join(modernDir, "llama-bench")
+	if err := os.WriteFile(benchBin, []byte("#!/bin/sh\necho \"  -m, --model <f>\"\necho \"  -lm, --load-mode <auto|none|mmap|dio>\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyServer := filepath.Join(legacyDir, "llama-server")
+	if err := os.WriteFile(legacyServer, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	caps := runtimes.ParseBenchHelp("  -m, --model <filename>\n  -lm, --load-mode <auto|none|mmap|dio> (default: auto)\n")
+
+	cs := poolSession(t, node(t), func(ctx context.Context, d *Deps) {
+		if err := d.Installs.DB.PutInstall(ctx, &v1.Install{
+			Id:        "llama-modern",
+			RuntimeId: "llamacpp",
+			Kind:      v1.InstallKind_INSTALL_KIND_BUILT,
+			Path:      serverBin,
+			Dir:       modernDir,
+			Version:   "b7000",
+			Facts: map[string]string{
+				"load_mode":                "--load-mode",
+				runtimes.FactSpecTypes:     "none,draft-mtp",
+				runtimes.FactBench:         benchBin,
+				runtimes.FactBenchCaps:     runtimes.EncodeBenchCapabilities(caps),
+				runtimes.FactBenchLoadMode: caps.LoadModeSummary(),
+			},
+			CreatedAt: timestamppb.New(time.Now()),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Installs.DB.PutInstall(ctx, &v1.Install{
+			Id:        "llama-legacy",
+			RuntimeId: "llamacpp",
+			Kind:      v1.InstallKind_INSTALL_KIND_BUILT,
+			Path:      legacyServer,
+			Dir:       legacyDir,
+			Version:   "b4000",
+			Facts: map[string]string{
+				"no_mmap":              "--no-mmap",
+				"mlock":                "--mlock",
+				runtimes.FactSpecTypes: "none,ngram-simple",
+			},
+			CreatedAt: timestamppb.New(time.Now().Add(-time.Hour)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// list_params finds load_mode by searching --load-mode, mmap, or dio.
+	for _, query := range []string{"--load-mode", "mmap", "dio"} {
+		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "list_params",
+			Arguments: map[string]any{"runtime_id": "llamacpp", "search": query},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("list_params search %q: %v %v", query, res, err)
+		}
+		if body := res.Content[0].(*mcp.TextContent).Text; !strings.Contains(body, "load_mode (") {
+			t.Fatalf("list_params search %q missing load_mode: %s", query, body)
+		}
+	}
+
+	// list_params with install_id overlays install-specific choices and effective load_mode flag spelling.
+	legacyParams := call(t, cs, "list_params", map[string]any{
+		"runtime_id": "llamacpp",
+		"install_id": "llama-legacy",
+		"names":      []string{"load_mode", "spec_type"},
+	}, "")["params"].([]any)
+	byName := map[string]map[string]any{}
+	for _, item := range legacyParams {
+		m := item.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	if byName["load_mode"]["flag"] != "--no-mmap / --mlock" {
+		t.Fatalf("legacy load_mode flag = %v, want --no-mmap / --mlock", byName["load_mode"]["flag"])
+	}
+	if choices := byName["spec_type"]["choices"].([]any); len(choices) != 2 || choices[1] != "ngram-simple" {
+		t.Fatalf("legacy spec_type choices = %v, want [none ngram-simple]", choices)
+	}
+
+	modernParams := call(t, cs, "list_params", map[string]any{
+		"runtime_id": "llamacpp",
+		"install_id": "llama-modern",
+		"names":      []string{"load_mode", "spec_type"},
+	}, "")["params"].([]any)
+	byName = map[string]map[string]any{}
+	for _, item := range modernParams {
+		m := item.(map[string]any)
+		byName[m["name"].(string)] = m
+	}
+	if byName["load_mode"]["flag"] != "--load-mode" {
+		t.Fatalf("modern load_mode flag = %v, want --load-mode", byName["load_mode"]["flag"])
+	}
+	if choices := byName["spec_type"]["choices"].([]any); len(choices) != 2 || choices[1] != "draft-mtp" {
+		t.Fatalf("modern spec_type choices = %v, want [none draft-mtp]", choices)
+	}
+
+	// inspect_install returns capabilities without subprocess, strips bulky bench_capabilities in lean facts, keeps it in full.
+	capLean := call(t, cs, "inspect_install", map[string]any{
+		"install_id": "llama-modern",
+		"target":     "bench",
+		"query":      "capabilities",
+	}, "")
+	if capLean["query"] != "capabilities" || capLean["binary"] != benchBin {
+		t.Fatalf("inspect_install capabilities = %v", capLean)
+	}
+	if facts := capLean["facts"].(map[string]any); facts[runtimes.FactBenchLoadMode] != "--load-mode:auto,none,mmap,dio" || facts[runtimes.FactBenchCaps] != nil {
+		t.Fatalf("lean inspect_install facts = %v", facts)
+	}
+	capFull := call(t, cs, "inspect_install", map[string]any{
+		"install_id": "llama-modern",
+		"target":     "bench",
+		"query":      "capabilities",
+		"full":       true,
+	}, "")
+	if capFull["facts"].(map[string]any)[runtimes.FactBenchCaps] == nil {
+		t.Fatalf("full inspect_install missing bench_capabilities: %v", capFull["facts"])
+	}
+
+	// inspect_install runs allowlisted subprocess queries and separates stdout/stderr.
+	helpRes := call(t, cs, "inspect_install", map[string]any{
+		"install_id": "llama-modern",
+		"target":     "server",
+		"query":      "help",
+	}, "")
+	if !strings.Contains(helpRes["stdout"].(string), "llama-server help line") || !strings.Contains(helpRes["stderr"].(string), "diag warning") {
+		t.Fatalf("inspect_install help = %v", helpRes)
+	}
+
+	// Disallowed query fails cleanly.
+	call(t, cs, "inspect_install", map[string]any{
+		"install_id": "llama-modern",
+		"target":     "server",
+		"query":      "exec-arbitrary",
+	}, "unsupported diagnostic query")
 }

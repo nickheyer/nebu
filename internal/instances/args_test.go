@@ -168,7 +168,7 @@ func TestRunEnvParams(t *testing.T) {
 	if _, _, err := m.Run(ctx, bad); !errors.Is(err, runtimes.ErrParam) {
 		t.Fatalf("a name no variable can have: %v", err)
 	}
-	command, params, err := m.Preview(ctx, run)
+	command, params, _, err := m.Preview(ctx, run)
 	if err != nil || len(command) == 0 || params["env.BOTH"] != "run" || params["env.FROM_SLOT"] != "slot" {
 		t.Fatalf("preview %q %v %v", command, params, err)
 	}

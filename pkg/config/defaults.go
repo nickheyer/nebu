@@ -39,7 +39,8 @@ func defaults(dataDir, cacheDir string) *v1.Config {
 		Tls:       &v1.Tls{},
 		Notify:    &v1.Notify{},
 		Discord:   &v1.Discord{},
-		Mesh:      &v1.MeshConfig{Announce: proto.Bool(true), Exposure: "guard", Topology: MeshTopologyFull, Sync: MeshSyncPushPull, RoutingMode: RoutingEndpoint},
-		Scheduler: &v1.Scheduler{},
+		Mesh:       &v1.MeshConfig{Announce: proto.Bool(true), Exposure: "guard", Topology: MeshTopologyFull, Sync: MeshSyncPushPull, RoutingMode: RoutingEndpoint},
+		Scheduler:  &v1.Scheduler{},
+		Benchmarks: &v1.BenchmarksConfig{},
 	}
 }

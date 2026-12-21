@@ -8,11 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
@@ -284,8 +286,11 @@ func TestManagerSeedsBootstrapsAndEdits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hf.GetSeeded() || hf.GetName() != "The Hub" || hf.GetConfig()["token"] != "hf_stored" || hf.GetKind() != v1.SourceKind_SOURCE_KIND_HUGGINGFACE || !hf.GetUpdatedAt().AsTime().After(hf.GetCreatedAt().AsTime()) {
+	if !hf.GetSeeded() || hf.GetName() != "The Hub" || hf.GetConfig()["token"] != "" || !slices.Equal(hf.GetSecretFieldsSet(), []string{"token"}) || hf.GetKind() != v1.SourceKind_SOURCE_KIND_HUGGINGFACE || !hf.GetUpdatedAt().AsTime().After(hf.GetCreatedAt().AsTime()) {
 		t.Fatalf("update %+v", hf)
+	}
+	if store.rows["huggingface"].GetConfig()["token"] != "hf_stored" {
+		t.Fatalf("store did not persist raw token: %+v", store.rows["huggingface"])
 	}
 	if src, _ := m.Registry.Get("huggingface"); src.(*Client).Token() != "hf_stored" || !src.Capabilities(ctx).GetTokenPresent() || src.Capabilities(ctx).GetEndpoint() != "https://huggingface.co" {
 		t.Fatal("registry should see the stored token over the default endpoint")
@@ -321,7 +326,7 @@ func TestManagerSeedsBootstrapsAndEdits(t *testing.T) {
 	if got := ids(again.List()); got != "disk,"+seeds {
 		t.Fatalf("reloaded order %s", got)
 	}
-	if hf, _ := again.Get("huggingface"); hf.GetConfig()["token"] != "hf_stored" || !hf.GetSeeded() {
+	if hf, _ := again.Get("huggingface"); hf.GetConfig()["token"] != "" || !slices.Equal(hf.GetSecretFieldsSet(), []string{"token"}) || !hf.GetSeeded() {
 		t.Fatalf("reloaded %+v", hf)
 	}
 	if src, _ := again.Registry.Get("huggingface"); src.(*Client).Token() != "hf_stored" {
@@ -329,8 +334,8 @@ func TestManagerSeedsBootstrapsAndEdits(t *testing.T) {
 	}
 }
 
-// The token every read, status, and stored row carries for the seeded hub
-func hubToken(t *testing.T, m *Manager, store *memStore) (read, spec, status, stored, live string) {
+// The token state every read, status, and stored row carries for the seeded hub.
+func hubToken(t *testing.T, m *Manager, store *memStore) (read, spec, status, stored, live string, readSet, specSet, statusSet []string) {
 	t.Helper()
 	row, err := m.Get("huggingface")
 	if err != nil {
@@ -344,19 +349,24 @@ func hubToken(t *testing.T, m *Manager, store *memStore) (read, spec, status, st
 	if err != nil || st.GetError() != "" {
 		t.Fatalf("status %v %v", st, err)
 	}
-	return row.GetConfig()["token"], src.Spec().GetConfig()["token"], st.GetSource().GetConfig()["token"], store.rows["huggingface"].GetConfig()["token"], src.(*Client).Token()
+	return row.GetConfig()["token"], src.Spec().GetConfig()["token"], st.GetSource().GetConfig()["token"], store.rows["huggingface"].GetConfig()["token"], src.(*Client).Token(),
+		row.GetSecretFieldsSet(), src.Spec().GetSecretFieldsSet(), st.GetSource().GetSecretFieldsSet()
 }
 
 func TestSecretsSeedFromEnvAndUpdatesOverride(t *testing.T) {
 	t.Setenv("HF_TOKEN", "hf_from_env")
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	bus := events.New()
+	sub := bus.Subscribe(ctx, []v1.EventKind{v1.EventKind_EVENT_KIND_SOURCE})
 	store := &memStore{rows: map[string]*v1.Source{}}
-	m := NewManager(store, nil, nil, t.TempDir())
+	m := NewManager(store, bus, nil, t.TempDir())
 	if err := m.Load(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if read, spec, status, stored, live := hubToken(t, m, store); read != "hf_from_env" || spec != "hf_from_env" || status != "hf_from_env" || stored != "hf_from_env" || live != "hf_from_env" {
-		t.Fatalf("stored from the variable at load: read=%q spec=%q status=%q stored=%q live=%q", read, spec, status, stored, live)
+	read, spec, status, stored, live, readSet, specSet, statusSet := hubToken(t, m, store)
+	if read != "" || spec != "" || status != "" || !slices.Equal(readSet, []string{"token"}) || !slices.Equal(specSet, []string{"token"}) || !slices.Equal(statusSet, []string{"token"}) || stored != "hf_from_env" || live != "hf_from_env" {
+		t.Fatalf("stored from the variable at load: read=%q spec=%q status=%q sets=%v/%v/%v stored=%q live=%q", read, spec, status, readSet, specSet, statusSet, stored, live)
 	}
 	if src, _ := m.Registry.Get("huggingface"); src.Capabilities(ctx).GetTokenEnv() != "HF_TOKEN" || !src.Capabilities(ctx).GetTokenPresent() {
 		t.Fatalf("capabilities %+v", src.Capabilities(ctx))
@@ -364,42 +374,51 @@ func TestSecretsSeedFromEnvAndUpdatesOverride(t *testing.T) {
 	if _, err := m.Update(ctx, &v1.Source{Id: "huggingface", Config: map[string]string{"token": "hf_typed"}}); err != nil {
 		t.Fatal(err)
 	}
-	if read, spec, status, stored, live := hubToken(t, m, store); read != "hf_typed" || spec != "hf_typed" || status != "hf_typed" || stored != "hf_typed" || live != "hf_typed" {
+	ev := <-sub.Events()
+	if ev.GetSource().GetConfig()["token"] != "" || !slices.Equal(ev.GetSource().GetSecretFieldsSet(), []string{"token"}) {
+		t.Fatalf("source event leaked secret: %+v", ev.GetSource())
+	}
+	read, spec, status, stored, live, readSet, specSet, statusSet = hubToken(t, m, store)
+	if read != "" || spec != "" || status != "" || !slices.Equal(readSet, []string{"token"}) || !slices.Equal(specSet, []string{"token"}) || !slices.Equal(statusSet, []string{"token"}) || stored != "hf_typed" || live != "hf_typed" {
 		t.Fatalf("typed over the variable: read=%q spec=%q status=%q stored=%q live=%q", read, spec, status, stored, live)
 	}
-	// The token read back and sent again stays while other settings change
-	read, _ := m.Get("huggingface")
-	if _, err := m.Update(ctx, &v1.Source{Id: "huggingface", Name: "Hub", Config: map[string]string{"token": read.GetConfig()["token"], "endpoint": "https://hf-mirror.com"}}); err != nil {
+	// Editing a non-secret field while carrying secret_fields_set preserves the stored secret.
+	readRow, _ := m.Get("huggingface")
+	if _, err := m.Update(ctx, &v1.Source{Id: "huggingface", Name: "Hub", Config: map[string]string{"endpoint": "https://hf-mirror.com"}, SecretFieldsSet: readRow.GetSecretFieldsSet()}); err != nil {
 		t.Fatal(err)
 	}
-	if read, _, _, stored, live := hubToken(t, m, store); read != "hf_typed" || stored != "hf_typed" || live != "hf_typed" || store.rows["huggingface"].GetConfig()["endpoint"] != "https://hf-mirror.com" {
-		t.Fatalf("token sent back as read: read=%q stored=%q live=%q", read, stored, live)
+	read, _, _, stored, live, readSet, _, _ = hubToken(t, m, store)
+	if read != "" || !slices.Equal(readSet, []string{"token"}) || stored != "hf_typed" || live != "hf_typed" || store.rows["huggingface"].GetConfig()["endpoint"] != "https://hf-mirror.com" {
+		t.Fatalf("token preserved on round-trip: read=%q set=%v stored=%q live=%q", read, readSet, stored, live)
 	}
 	listed, _ := m.Get("huggingface")
+	if listed.Config == nil {
+		listed.Config = map[string]string{}
+	}
 	listed.Config["token"] = "edited"
-	if _, _, _, stored, live := hubToken(t, m, store); stored != "hf_typed" || live != "hf_typed" {
+	if _, _, _, stored, live, _, _, _ := hubToken(t, m, store); stored != "hf_typed" || live != "hf_typed" {
 		t.Fatalf("a caller's edit of a read reached the row: stored=%q live=%q", stored, live)
 	}
-	// A stored token outlasts a restart under a variable that says otherwise
+	// A stored token outlasts a restart under a variable that says otherwise.
 	again := NewManager(store, nil, nil, t.TempDir())
 	if err := again.Load(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if read, _, _, stored, live := hubToken(t, again, store); read != "hf_typed" || stored != "hf_typed" || live != "hf_typed" {
-		t.Fatalf("restart over a stored token: read=%q stored=%q live=%q", read, stored, live)
+	if read, _, _, stored, live, readSet, _, _ := hubToken(t, again, store); read != "" || !slices.Equal(readSet, []string{"token"}) || stored != "hf_typed" || live != "hf_typed" {
+		t.Fatalf("restart over a stored token: read=%q set=%v stored=%q live=%q", read, readSet, stored, live)
 	}
-	// A cleared token is stored from the variable again
+	// A cleared token (omitted from secret_fields_set) is stored from the variable again.
 	if _, err := m.Update(ctx, &v1.Source{Id: "huggingface"}); err != nil {
 		t.Fatal(err)
 	}
-	if read, _, _, stored, live := hubToken(t, m, store); read != "hf_from_env" || stored != "hf_from_env" || live != "hf_from_env" {
-		t.Fatalf("cleared back to the variable: read=%q stored=%q live=%q", read, stored, live)
+	if read, _, _, stored, live, readSet, _, _ := hubToken(t, m, store); read != "" || !slices.Equal(readSet, []string{"token"}) || stored != "hf_from_env" || live != "hf_from_env" {
+		t.Fatalf("cleared back to the variable: read=%q set=%v stored=%q live=%q", read, readSet, stored, live)
 	}
 	created, err := m.Create(ctx, &v1.Source{Id: "lab", Kind: v1.SourceKind_SOURCE_KIND_GIT, Config: map[string]string{"endpoint": "https://gitlab.com", "token": "glpat_typed", "username": "me"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if store.rows["lab"].GetConfig()["token"] != "glpat_typed" || store.rows["lab"].GetConfig()["username"] != "me" || created.GetConfig()["token"] != "glpat_typed" || created.GetConfig()["username"] != "me" {
+	if store.rows["lab"].GetConfig()["token"] != "glpat_typed" || store.rows["lab"].GetConfig()["username"] != "me" || created.GetConfig()["token"] != "" || created.GetConfig()["username"] != "" || !slices.Equal(created.GetSecretFieldsSet(), []string{"token", "username"}) {
 		t.Fatalf("created %v stored %v", created, store.rows["lab"])
 	}
 }

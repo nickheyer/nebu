@@ -32,7 +32,7 @@ func (p rocmSMI) Run(ctx context.Context) host.Result {
 	}
 	result := parseROCmSMI(cards)
 	if result.Status == v1.ProbeStatus_PROBE_STATUS_OK {
-		attachPCINumaNodes(result.Devices)
+		result.GPUTopology = attachPCITopology(result.Devices)
 	}
 	return result
 }

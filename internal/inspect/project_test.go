@@ -84,8 +84,8 @@ func TestPlanHoldsWhatTheRuntimeSizes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !plan.GetProjected() || plan.GetCacheBytes() != 3*mib || plan.GetOverheadBytes() != 100*mib || plan.GetParams()["n_ctx"] != "4096" {
-		t.Fatalf("cache %d overhead %d projected %v params %v", plan.GetCacheBytes(), plan.GetOverheadBytes(), plan.GetProjected(), plan.GetParams())
+	if !plan.GetProjected() || plan.GetCacheBytes() != 3*mib || plan.GetComputeBytes() != 100*mib || plan.GetOverheadBytes() != (384+100)*mib || plan.GetParams()["n_ctx"] != "4096" {
+		t.Fatalf("cache %d compute %d overhead %d projected %v params %v", plan.GetCacheBytes(), plan.GetComputeBytes(), plan.GetOverheadBytes(), plan.GetProjected(), plan.GetParams())
 	}
 	if len(*asked) != 1 || flagOf((*asked)[0], "--ctx-size") != "4096" || flagOf((*asked)[0], "--model") == "" || flagOf((*asked)[0], "--device") != "none" || flagOf((*asked)[0], "--fit-print") != "on" {
 		t.Fatalf("asked %v", *asked)
@@ -308,7 +308,7 @@ func TestPlanProjectsNovelArchitecturesCleanly(t *testing.T) {
 		},
 	}
 	plan, warning, err = i.PlanOn(ctx, rt, "in", novel, profile, map[string]string{"n_ctx": "4096"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
-	if err != nil || !plan.GetProjected() || plan.GetCacheBytes() != 3230*mib || plan.GetOverheadBytes() != 6342*mib || plan.GetComputeBytes() != 6342*mib || warning != "" {
+	if err != nil || !plan.GetProjected() || plan.GetCacheBytes() != 3230*mib || plan.GetOverheadBytes() != (384+6342)*mib || plan.GetComputeBytes() != 6342*mib || warning != "" {
 		t.Fatalf("novel arch without KV header keys: plan=%+v warning=%q err=%v", plan, warning, err)
 	}
 }
@@ -318,19 +318,19 @@ func TestPlanProjectionCarriesComputeBytesAndMoECache(t *testing.T) {
 	rt, _ := i.Runtimes.Get("llamacpp")
 	ctx := context.Background()
 
-	// Projected plan populates ComputeBytes from llama-fit-params.
+	// Projected plan populates ComputeBytes from llama-fit-params while preserving 384 MiB base GPU overhead.
 	plain, _, err := i.PlanOn(ctx, rt, "in", d, profile, map[string]string{"n_ctx": "4096"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
-	if err != nil || !plain.GetProjected() || plain.GetComputeBytes() != 100*mib || plain.GetOverheadBytes() != 100*mib {
+	if err != nil || !plain.GetProjected() || plain.GetComputeBytes() != 100*mib || plain.GetOverheadBytes() != (384+100)*mib {
 		t.Fatalf("projected compute_bytes: compute=%d overhead=%d err=%v", plain.GetComputeBytes(), plain.GetOverheadBytes(), err)
 	}
 
-	// Explicit moe_cache_mib survives projection in OverheadBytes while ComputeBytes remains exact tool output.
+	// Explicit moe_cache_mib and 384 MiB base GPU overhead both survive projection while ComputeBytes remains exact tool output.
 	withCache, _, err := i.PlanOn(ctx, rt, "in", d, profile, map[string]string{"n_ctx": "4096", "moe_cache_mib": "1024"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
-	if err != nil || !withCache.GetProjected() || withCache.GetComputeBytes() != 100*mib || withCache.GetOverheadBytes() != (100+1024)*mib {
+	if err != nil || !withCache.GetProjected() || withCache.GetComputeBytes() != 100*mib || withCache.GetOverheadBytes() != (384+100+1024)*mib {
 		t.Fatalf("projected with moe_cache_mib: compute=%d overhead=%d err=%v", withCache.GetComputeBytes(), withCache.GetOverheadBytes(), err)
 	}
 
-	// Fallback projection also preserves moe_cache_mib and sets ComputeBytes.
+	// Fallback projection also preserves 384 MiB base GPU overhead + moe_cache_mib and sets ComputeBytes.
 	novel := &v1.Descriptor{
 		FormatId: "gguf", Group: "Q4_K_M", Architecture: "future_arch_2028", Family: "default",
 		Kind: v1.ModelKind_MODEL_KIND_LANGUAGE, TotalBytes: 80 * mib,
@@ -341,7 +341,7 @@ func TestPlanProjectionCarriesComputeBytesAndMoECache(t *testing.T) {
 		},
 	}
 	fb, _, err := i.PlanOn(ctx, rt, "in", novel, profile, map[string]string{"n_ctx": "4096", "moe_cache_mib": "512"}, true, v1.Placement_PLACEMENT_UNSPECIFIED, "org/model", self, nil)
-	if err != nil || !fb.GetProjected() || fb.GetComputeBytes() != 100*mib || fb.GetOverheadBytes() != (100+512)*mib {
+	if err != nil || !fb.GetProjected() || fb.GetComputeBytes() != 100*mib || fb.GetOverheadBytes() != (384+100+512)*mib {
 		t.Fatalf("fallback projected with moe_cache_mib: compute=%d overhead=%d err=%v", fb.GetComputeBytes(), fb.GetOverheadBytes(), err)
 	}
 
@@ -375,5 +375,41 @@ func TestPlanProjectionCarriesComputeBytesAndMoECache(t *testing.T) {
 		if !strings.Contains(warn, want) {
 			t.Fatalf("projected warning %q missing %q", warn, want)
 		}
+	}
+}
+
+func TestInspectorRunSetsLibraryDirWithoutDuplicateEnvKeys(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX dynamic library search path does not apply on Windows")
+	}
+	libVar := "LD_LIBRARY_PATH"
+	if runtime.GOOS == "darwin" {
+		libVar = "DYLD_LIBRARY_PATH"
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "llama-fit-params")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nenv\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(libVar, "/host/lib")
+	insp := &Inspector{}
+	out, err := insp.run(context.Background(), &runtimes.Command{
+		Command: bin,
+		Env:     map[string]string{libVar: "/custom/lib"},
+	})
+	if err != nil {
+		t.Fatalf("Inspector.run: %v", err)
+	}
+	want := dir + string(os.PathListSeparator) + "/custom/lib"
+	count := 0
+	var got string
+	for _, line := range strings.Split(out, "\n") {
+		if v, ok := strings.CutPrefix(line, libVar+"="); ok {
+			count++
+			got = v
+		}
+	}
+	if count != 1 || got != want {
+		t.Fatalf("tool %s count=%d val=%q, want 1 and %q", libVar, count, got, want)
 	}
 }

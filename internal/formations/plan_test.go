@@ -2,9 +2,11 @@ package formations
 
 import (
 	"maps"
+	"strings"
 	"testing"
 
 	"github.com/nickheyer/nebu/internal/instances"
+	planner "github.com/nickheyer/nebu/pkg/estimate/mesh"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
@@ -32,5 +34,45 @@ func TestPoolCapsForEachNode(t *testing.T) {
 	far := instances.Constrain(profile, nil, 0, v1.Placement_PLACEMENT_UNSPECIFIED, poolCapsFor(caps, "far", false))
 	if got := far.GetPools(); got[0].GetTotalBytes() != 4 || got[0].GetFreeBytes() != 4 || got[1].GetTotalBytes() != 2 || got[1].GetFreeBytes() != 1 {
 		t.Fatalf("the far node's pools under its caps %v", got)
+	}
+}
+
+func TestCheckMemberISA(t *testing.T) {
+	in := &v1.Install{
+		Id:        "llamacpp-abc",
+		RuntimeId: "llamacpp",
+		Facts:     map[string]string{"isa_flags": "avx512f,amx_tile"},
+	}
+	portable := &v1.Install{
+		Id:        "llamacpp-port",
+		RuntimeId: "llamacpp",
+		Facts:     map[string]string{"isa_flags": "portable"},
+	}
+	noFacts := &v1.Install{Id: "llamacpp-old", RuntimeId: "llamacpp"}
+
+	compat := &v1.Node{Name: "zen4", Profile: &v1.HostProfile{Devices: []*v1.Device{{Kind: v1.DeviceKind_DEVICE_KIND_CPU, Facts: map[string]string{"flags": "avx2 avx512f amx_tile"}}}}}
+	incompat := &v1.Node{Name: "zen2", Profile: &v1.HostProfile{Devices: []*v1.Device{{Kind: v1.DeviceKind_DEVICE_KIND_CPU, Facts: map[string]string{"flags": "avx2 fma"}}}}}
+	unprobed := &v1.Node{Name: "legacy", Profile: &v1.HostProfile{Devices: []*v1.Device{{Kind: v1.DeviceKind_DEVICE_KIND_CPU}}}}
+
+	if err := checkMemberISA(compat, &planner.Node{Install: in}); err != nil {
+		t.Fatalf("compatible node rejected: %v", err)
+	}
+	if err := checkMemberISA(unprobed, &planner.Node{Install: in}); err != nil {
+		t.Fatalf("unprobed node rejected: %v", err)
+	}
+	if err := checkMemberISA(incompat, &planner.Node{Install: portable}); err != nil {
+		t.Fatalf("portable install rejected: %v", err)
+	}
+	if err := checkMemberISA(incompat, &planner.Node{Install: noFacts}); err != nil {
+		t.Fatalf("install without isa_flags rejected: %v", err)
+	}
+	err := checkMemberISA(incompat, &planner.Node{Install: in})
+	if err == nil {
+		t.Fatal("expected ISA incompatibility error")
+	}
+	for _, want := range []string{"zen2", "llamacpp-abc", "avx512f", "amx_tile"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q missing %q", err.Error(), want)
+		}
 	}
 }

@@ -15,6 +15,15 @@ func ProbeTopology() *v1.NumaTopology { return nil }
 // PCINumaNode reports no PCIe NUMA locality on non-Linux hosts.
 func PCINumaNode(string) (int, bool) { return 0, false }
 
+// PCILocalCPUList returns an empty string on non-Linux hosts.
+func PCILocalCPUList(string) string { return "" }
+
+// PCIRootComplex returns empty strings on non-Linux hosts.
+func PCIRootComplex(string) (string, string) { return "", "" }
+
+// PCILinkInfo reports no PCIe link attributes on non-Linux hosts.
+func PCILinkInfo(string) (PCILink, bool) { return PCILink{}, false }
+
 // Start runs cmd without Linux CPU/NUMA placement, failing only when plan is strict.
 func Start(cmd *exec.Cmd, plan *Plan) (Applied, error) {
 	if plan != nil && (plan.ApplyCPU || plan.ApplyMemory) {

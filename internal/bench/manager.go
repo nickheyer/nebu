@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +25,10 @@ import (
 	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/host"
+	"github.com/nickheyer/nebu/pkg/probes"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
+	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/store"
 )
 
@@ -66,9 +71,11 @@ type Manager struct {
 	// PerfBin overrides the perf executable path for Linux hardware counter sampling in tests.
 	PerfBin string
 
-	mu        sync.Mutex
-	running   map[string]*v1.Task
-	helpCache map[string]string
+	mu         sync.Mutex
+	running    map[string]*v1.Task
+	slotSweeps map[string]string
+	capsCache  map[string]*runtimes.BenchCapabilities
+	hashCache  map[string]string
 }
 
 // Recover marks benchmark runs left running by a previous daemon as failed.
@@ -116,6 +123,7 @@ func (m *Manager) Run(ctx context.Context, req *v1.RunBenchmarkRequest) (*v1.Ben
 	var title string
 	var labels map[string]string
 	var execFn func(context.Context, *tasks.Handle, *v1.BenchmarkRun) error
+	var sweepSlotID string
 
 	if hasOnline {
 		spec := proto.Clone(req.GetOnline()).(*v1.OnlineBenchmarkSpec)
@@ -123,10 +131,20 @@ func (m *Manager) Run(ctx context.Context, req *v1.RunBenchmarkRequest) (*v1.Ben
 		if err != nil {
 			return nil, nil, err
 		}
+		if len(prep.candidates) > 0 && prep.slot != nil {
+			if err := m.acquireSlotSweep(prep.slot.GetId(), run.GetId()); err != nil {
+				return nil, nil, err
+			}
+			sweepSlotID = prep.slot.GetId()
+		}
 		run.Kind = v1.BenchmarkKind_BENCHMARK_KIND_ONLINE
 		run.Online = spec
 		if run.Name == "" {
-			run.Name = "online " + prep.label
+			if len(prep.candidates) > 0 {
+				run.Name = "online-sweep " + prep.label
+			} else {
+				run.Name = "online " + prep.label
+			}
 		}
 		title = "benchmark " + run.Name
 		labels = benchmarkLabels(run, "online")
@@ -151,12 +169,30 @@ func (m *Manager) Run(ctx context.Context, req *v1.RunBenchmarkRequest) (*v1.Ben
 		}
 	}
 
+	preflightNotice := m.applyPerfPreflight(ctx, run)
+
 	var job *v1.BenchmarkRun
+	var aborted bool
 	ready := make(chan struct{})
-	task := m.Tasks.Start(kindBenchmark, title, labels, func(tctx context.Context, h *tasks.Handle) error {
+	task := m.Tasks.Start(kindBenchmark, title, labels, func(tctx context.Context, h *tasks.Handle) (retErr error) {
 		<-ready
+		if aborted {
+			return context.Canceled
+		}
 		defer m.untrack(job.GetId())
+		if sweepSlotID != "" {
+			defer m.releaseSlotSweep(sweepSlotID, job.GetId())
+		}
+		defer func() {
+			if r := recover(); r != nil {
+				m.log().Error("benchmark task panicked", "benchmark", job.GetId(), "panic", r)
+				retErr = m.finish(tctx, job, fmt.Errorf("benchmark panicked: %v", r))
+			}
+		}()
 		job.StartedAt = timestamppb.Now()
+		if preflightNotice != "" {
+			h.Logf("preflight warning: %s", preflightNotice)
+		}
 		err := execFn(tctx, h, job)
 		return m.finish(tctx, job, err)
 	})
@@ -164,13 +200,17 @@ func (m *Manager) Run(ctx context.Context, req *v1.RunBenchmarkRequest) (*v1.Ben
 	job = proto.Clone(run).(*v1.BenchmarkRun)
 	m.track(run.GetId(), task)
 	if err := m.save(ctx, run, v1.EventAction_EVENT_ACTION_CREATED); err != nil {
+		aborted = true
 		m.untrack(run.GetId())
+		if sweepSlotID != "" {
+			m.releaseSlotSweep(sweepSlotID, run.GetId())
+		}
 		_, _ = m.Tasks.Cancel(task.GetId())
 		close(ready)
 		return nil, nil, err
 	}
 	close(ready)
-	return proto.Clone(run).(*v1.BenchmarkRun), task, nil
+	return Sanitize(run), task, nil
 }
 
 // List returns persisted benchmark runs newest first with cursor pagination.
@@ -203,7 +243,11 @@ func (m *Manager) List(ctx context.Context, req *v1.ListBenchmarksRequest) ([]*v
 		items = items[:limit]
 		next = strconv.Itoa(start + limit)
 	}
-	return items, next, nil
+	sanitized := make([]*v1.BenchmarkRun, len(items))
+	for i, item := range items {
+		sanitized[i] = Sanitize(item)
+	}
+	return sanitized, next, nil
 }
 
 // Get fetches one benchmark run by ID, returning ErrUnknownBenchmark when absent.
@@ -212,7 +256,7 @@ func (m *Manager) Get(ctx context.Context, id string) (*v1.BenchmarkRun, error) 
 	if db.IsNotFound(err) {
 		return nil, fmt.Errorf("%w %q", ErrUnknownBenchmark, id)
 	}
-	return run, err
+	return Sanitize(run), err
 }
 
 // Delete removes a completed benchmark run and refuses to delete one currently running.
@@ -227,12 +271,19 @@ func (m *Manager) Delete(ctx context.Context, id string) (*v1.BenchmarkRun, erro
 	if _, err := m.DB.DeleteBenchmark(ctx, id); err != nil {
 		return nil, err
 	}
-	m.Events.Publish(v1.EventKind_EVENT_KIND_BENCHMARK, v1.EventAction_EVENT_ACTION_DELETED, run.GetId(), run)
-	return run, nil
+	clean := Sanitize(run)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_BENCHMARK, v1.EventAction_EVENT_ACTION_DELETED, clean.GetId(), clean)
+	return clean, nil
 }
 
 // Compare loads baselineID and candidateID and computes their structured A/B diff.
 func (m *Manager) Compare(ctx context.Context, baselineID, candidateID string) (*v1.BenchmarkComparison, error) {
+	return m.CompareWithOptions(ctx, baselineID, candidateID, CompareOptions{})
+}
+
+// CompareWithOptions loads baselineID and candidateID and computes their normalized A/B diff
+// using explicit match dimensions, ignored parameters, and trial filters.
+func (m *Manager) CompareWithOptions(ctx context.Context, baselineID, candidateID string, opts CompareOptions) (*v1.BenchmarkComparison, error) {
 	baseline, err := m.Get(ctx, baselineID)
 	if err != nil {
 		return nil, err
@@ -241,7 +292,458 @@ func (m *Manager) Compare(ctx context.Context, baselineID, candidateID string) (
 	if err != nil {
 		return nil, err
 	}
-	return CompareRuns(baseline, candidate), nil
+	return SanitizeComparison(CompareRunsWithOptions(baseline, candidate, opts)), nil
+}
+
+// Telemetry returns persisted hardware telemetry samples and phase spans for one benchmark run.
+func (m *Manager) Telemetry(ctx context.Context, req *v1.GetBenchmarkTelemetryRequest) (*v1.GetBenchmarkTelemetryResponse, error) {
+	if req == nil || strings.TrimSpace(req.GetId()) == "" {
+		return nil, fmt.Errorf("%w: benchmark id is required", ErrBenchmark)
+	}
+	run, err := m.Get(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	samples, err := m.DB.ListBenchmarkTelemetry(ctx, run.GetId(), req.GetPhase(), req.GetDeviceId())
+	if err != nil {
+		return nil, err
+	}
+	total := uint32(len(samples))
+	downsampled := false
+	if maxPts := int(req.GetMaxPoints()); maxPts > 0 && len(samples) > maxPts {
+		samples = downsampleTelemetry(samples, maxPts)
+		downsampled = true
+	}
+	var spans []*v1.BenchmarkPhaseSpan
+	for _, sp := range run.GetHardware().GetPhaseSpans() {
+		if req.GetPhase() != v1.BenchmarkPhase_BENCHMARK_PHASE_UNSPECIFIED && sp.GetPhase() != req.GetPhase() {
+			continue
+		}
+		spans = append(spans, proto.Clone(sp).(*v1.BenchmarkPhaseSpan))
+	}
+	return &v1.GetBenchmarkTelemetryResponse{
+		BenchmarkId:  run.GetId(),
+		TotalSamples: total,
+		Samples:      samples,
+		PhaseSpans:   spans,
+		Downsampled:  downsampled,
+	}, nil
+}
+
+func (m *Manager) applyPerfPreflight(ctx context.Context, run *v1.BenchmarkRun) string {
+	if m.Host == nil || run == nil || !run.GetHardwareOptions().GetSamplePerf() {
+		return ""
+	}
+	prof, err := m.Host.Profile(ctx, false)
+	if err != nil || prof == nil {
+		return ""
+	}
+	tel := prof.GetTelemetry()
+	if tel == nil || tel.GetPerfAvailable() {
+		return ""
+	}
+	if m.PerfBin != "" {
+		want := probes.FindPerfBinary(m.PerfBin)
+		got := strings.TrimSpace(tel.GetPerfBinary())
+		if want != "" && (got == "" || filepath.Clean(want) != filepath.Clean(got)) {
+			return ""
+		}
+	}
+	reason := strings.TrimSpace(tel.GetPerfUnavailableReason())
+	if reason == "" {
+		reason = "Linux perf hardware counters unavailable on this host"
+	}
+	notice := reason
+	if hint := strings.TrimSpace(tel.GetPerfHint()); hint != "" {
+		notice = fmt.Sprintf("%s (%s)", reason, hint)
+	}
+	run.Hardware = &v1.BenchmarkHardwareSummary{
+		PerfSampled:           false,
+		PerfUnavailableReason: reason,
+		Warnings:              []string{notice},
+	}
+	return notice
+}
+
+func (m *Manager) saveTelemetry(benchmarkID string, samples []*v1.BenchmarkTelemetrySample) {
+	if m.DB == nil || benchmarkID == "" || len(samples) == 0 {
+		return
+	}
+	if err := m.DB.PutBenchmarkTelemetry(context.Background(), benchmarkID, samples); err != nil {
+		m.log().Warn("benchmark telemetry write failed", "id", benchmarkID, "samples", len(samples), "err", err)
+	}
+}
+
+func downsampleTelemetry(samples []*v1.BenchmarkTelemetrySample, maxPoints int) []*v1.BenchmarkTelemetrySample {
+	n := len(samples)
+	if maxPoints <= 0 || n <= maxPoints {
+		return samples
+	}
+	if maxPoints == 1 {
+		return []*v1.BenchmarkTelemetrySample{samples[0]}
+	}
+	if maxPoints == 2 {
+		return []*v1.BenchmarkTelemetrySample{samples[0], samples[n-1]}
+	}
+
+	// Collect endpoints and phase-transition boundaries (both sides of every phase change).
+	pinnedMap := map[int]bool{0: true, n - 1: true}
+	var boundaries []int
+	for i := 1; i < n; i++ {
+		if samples[i].GetPhase() != samples[i-1].GetPhase() {
+			for _, idx := range []int{i - 1, i} {
+				if !pinnedMap[idx] {
+					pinnedMap[idx] = true
+					boundaries = append(boundaries, idx)
+				}
+			}
+		}
+	}
+
+	// If phase boundaries exceed the budget, sample them uniformly so endpoints stay pinned.
+	if len(pinnedMap) > maxPoints {
+		budget := maxPoints - 2
+		kept := map[int]bool{0: true, n - 1: true}
+		if budget > 0 && len(boundaries) > 0 {
+			step := float64(len(boundaries)-1) / float64(max(budget-1, 1))
+			for i := range budget {
+				bi := int(float64(i)*step + 0.5)
+				if bi >= len(boundaries) {
+					bi = len(boundaries) - 1
+				}
+				kept[boundaries[bi]] = true
+			}
+		}
+		pinnedMap = kept
+	}
+
+	pinned := make([]int, 0, len(pinnedMap))
+	for idx := range pinnedMap {
+		pinned = append(pinned, idx)
+	}
+	slices.Sort(pinned)
+
+	// Fill remaining point budget across interior intervals by selecting the peak-activity sample
+	// in each bucket so transient utilization/power/PCIe spikes are retained.
+	remaining := maxPoints - len(pinned)
+	if remaining > 0 {
+		type gap struct {
+			start int // inclusive interior start
+			end   int // exclusive interior end
+		}
+		var gaps []gap
+		totalInterior := 0
+		for i := 0; i+1 < len(pinned); i++ {
+			lo, hi := pinned[i]+1, pinned[i+1]
+			if hi > lo {
+				gaps = append(gaps, gap{start: lo, end: hi})
+				totalInterior += hi - lo
+			}
+		}
+		if totalInterior > 0 {
+			alloc := make([]int, len(gaps))
+			used := 0
+			for i, g := range gaps {
+				share := int(float64(remaining)*float64(g.end-g.start)/float64(totalInterior) + 0.5)
+				if share > g.end-g.start {
+					share = g.end - g.start
+				}
+				alloc[i] = share
+				used += share
+			}
+			// Rebalance rounding drift against remaining budget.
+			for used > remaining {
+				best := -1
+				for i := range alloc {
+					if alloc[i] > 0 && (best < 0 || alloc[i] > alloc[best]) {
+						best = i
+					}
+				}
+				if best < 0 {
+					break
+				}
+				alloc[best]--
+				used--
+			}
+			for used < remaining {
+				best := -1
+				for i, g := range gaps {
+					if alloc[i] < g.end-g.start && (best < 0 || (g.end-g.start)-alloc[i] > (gaps[best].end-gaps[best].start)-alloc[best]) {
+						best = i
+					}
+				}
+				if best < 0 {
+					break
+				}
+				alloc[best]++
+				used++
+			}
+			for i, g := range gaps {
+				k := alloc[i]
+				if k <= 0 {
+					continue
+				}
+				width := float64(g.end-g.start) / float64(k)
+				for b := range k {
+					bLo := g.start + int(float64(b)*width)
+					bHi := g.start + int(float64(b+1)*width)
+					if b == k-1 || bHi > g.end {
+						bHi = g.end
+					}
+					if bHi <= bLo {
+						bHi = min(bLo+1, g.end)
+					}
+					bestIdx := bLo
+					bestScore := telemetryActivityScore(samples[bLo])
+					for j := bLo + 1; j < bHi; j++ {
+						if sc := telemetryActivityScore(samples[j]); sc > bestScore {
+							bestScore = sc
+							bestIdx = j
+						}
+					}
+					pinnedMap[bestIdx] = true
+				}
+			}
+		}
+	}
+
+	indices := make([]int, 0, len(pinnedMap))
+	for idx := range pinnedMap {
+		indices = append(indices, idx)
+	}
+	slices.Sort(indices)
+
+	out := make([]*v1.BenchmarkTelemetrySample, 0, len(indices))
+	for _, idx := range indices {
+		out = append(out, samples[idx])
+	}
+	return out
+}
+
+func telemetryActivityScore(s *v1.BenchmarkTelemetrySample) float64 {
+	if s == nil {
+		return 0
+	}
+	var score float64
+	for _, g := range s.GetGpus() {
+		score += g.GetGpuUtilPct() + g.GetPowerWatts() + g.GetPcieTxMbps() + g.GetPcieRxMbps() + float64(g.GetVramUsedBytes())/float64(1<<30)
+	}
+	if cpu := s.GetCpu(); cpu != nil {
+		score += cpu.GetUtilPct()
+	}
+	return score
+}
+
+// Sanitize returns a copy of run with secret parameters, extra args, errors,
+// trial errors/params, measurements, and raw profile JSON redacted.
+func Sanitize(run *v1.BenchmarkRun) *v1.BenchmarkRun {
+	if run == nil {
+		return nil
+	}
+	out := proto.Clone(run).(*v1.BenchmarkRun)
+	if len(out.Params) > 0 {
+		out.Params = redact.Params(out.Params)
+	}
+	if out.Error != "" {
+		out.Error = redact.String(out.Error)
+	}
+	if out.RawProfileJson != "" {
+		out.RawProfileJson = redact.JSON(out.RawProfileJson)
+	}
+	if out.Offline != nil && out.Offline.ExtraArgs != "" {
+		out.Offline.ExtraArgs = redact.String(out.Offline.ExtraArgs)
+	}
+	if out.Online != nil {
+		for _, c := range out.Online.Candidates {
+			if c == nil {
+				continue
+			}
+			if len(c.Params) > 0 {
+				c.Params = redact.Params(c.Params)
+			}
+			if c.Args != "" {
+				c.Args = redact.String(c.Args)
+			}
+		}
+	}
+	for _, snap := range out.CandidateSnapshots {
+		if snap == nil {
+			continue
+		}
+		if len(snap.Params) > 0 {
+			snap.Params = redact.Params(snap.Params)
+		}
+		if snap.Args != "" {
+			snap.Args = redact.String(snap.Args)
+		}
+		if snap.Error != "" {
+			snap.Error = redact.String(snap.Error)
+		}
+		for _, meas := range snap.Measurements {
+			if meas.Line != "" {
+				meas.Line = redact.String(meas.Line)
+			}
+		}
+	}
+	for _, t := range out.Trials {
+		if t.Error != "" {
+			t.Error = redact.String(t.Error)
+		}
+		if len(t.PointParams) > 0 {
+			t.PointParams = redact.Params(t.PointParams)
+		}
+		sanitizeHardwareSummary(t.Hardware)
+		sanitizeReliabilityWarnings(t.ReliabilityWarnings)
+	}
+	sanitizeReliabilityWarnings(out.ReliabilityWarnings)
+	sanitizeHardwareSummary(out.Hardware)
+	for _, meas := range out.Measurements {
+		if meas.Line != "" {
+			meas.Line = redact.String(meas.Line)
+		}
+	}
+	if d := out.Diagnostics; d != nil {
+		if len(d.Command) > 0 {
+			d.Command = redact.Args(d.Command)
+		}
+		if d.Stdout != "" {
+			d.Stdout = redact.String(d.Stdout)
+		}
+		if d.Stderr != "" {
+			d.Stderr = redact.String(d.Stderr)
+		}
+	}
+	if p := out.Provenance; p != nil {
+		if len(p.Command) > 0 {
+			p.Command = redact.Args(p.Command)
+		}
+		if len(p.EnvOverrides) > 0 {
+			p.EnvOverrides = redact.Env(p.EnvOverrides)
+		}
+		if len(p.BuildVars) > 0 {
+			p.BuildVars = redact.Params(p.BuildVars)
+		}
+		for i, patch := range p.BuildPatches {
+			p.BuildPatches[i] = redact.String(patch)
+		}
+		if len(p.RuntimeDefaults) > 0 {
+			p.RuntimeDefaults = redact.Params(p.RuntimeDefaults)
+		}
+	}
+	if pr := out.Parity; pr != nil {
+		sanitizeParitySettings(pr.Inherited)
+		sanitizeParitySettings(pr.Overridden)
+		sanitizeParitySettings(pr.Omitted)
+	}
+	if prog := out.Progress; prog != nil && len(prog.CurrentParams) > 0 {
+		prog.CurrentParams = redact.Params(prog.CurrentParams)
+	}
+	for i, w := range out.Warnings {
+		out.Warnings[i] = redact.String(w)
+	}
+	return out
+}
+
+func sanitizeHardwareSummary(hw *v1.BenchmarkHardwareSummary) {
+	if hw == nil {
+		return
+	}
+	if hw.PerfUnavailableReason != "" {
+		hw.PerfUnavailableReason = redact.String(hw.PerfUnavailableReason)
+	}
+	if hw.PcieUnavailableReason != "" {
+		hw.PcieUnavailableReason = redact.String(hw.PcieUnavailableReason)
+	}
+	for i, w := range hw.Warnings {
+		hw.Warnings[i] = redact.String(w)
+	}
+}
+
+func sanitizeParitySettings(settings []*v1.BenchmarkParitySetting) {
+	for _, s := range settings {
+		if s == nil {
+			continue
+		}
+		if s.Value != "" {
+			s.Value = redactParityValue(s.Name, s.Value)
+		}
+		if s.Reason != "" {
+			s.Reason = redact.String(s.Reason)
+		}
+	}
+}
+
+// SanitizeComparison returns a copy of cmp with both runs and parameter diffs
+// redacted.
+func SanitizeComparison(cmp *v1.BenchmarkComparison) *v1.BenchmarkComparison {
+	if cmp == nil {
+		return nil
+	}
+	out := proto.Clone(cmp).(*v1.BenchmarkComparison)
+	out.Baseline = Sanitize(out.Baseline)
+	out.Candidate = Sanitize(out.Candidate)
+	for _, d := range out.ParamDiffs {
+		secret := redact.IsSecretKey(d.GetKey())
+		if !secret {
+			if envName, ok := strings.CutPrefix(d.GetKey(), "env."); ok {
+				secret = redact.IsSecretKey(envName)
+			}
+		}
+		if secret {
+			if d.Baseline != "" {
+				d.Baseline = redact.Placeholder
+			}
+			if d.Candidate != "" {
+				d.Candidate = redact.Placeholder
+			}
+		} else {
+			d.Baseline = redact.String(d.Baseline)
+			d.Candidate = redact.String(d.Candidate)
+		}
+	}
+	for i, w := range out.CompatibilityWarnings {
+		out.CompatibilityWarnings[i] = redact.String(w)
+	}
+	sanitizeReliabilityWarnings(out.ReliabilityWarnings)
+	for _, t := range out.Trials {
+		if t == nil {
+			continue
+		}
+		if len(t.MatchedParams) > 0 {
+			t.MatchedParams = redact.Params(t.MatchedParams)
+		}
+		sanitizeReliabilityWarnings(t.ReliabilityWarnings)
+	}
+	return out
+}
+
+func sanitizeReliabilityWarnings(warnings []*v1.BenchmarkReliabilityWarning) {
+	for _, w := range warnings {
+		if w != nil && w.Message != "" {
+			w.Message = redact.String(w.Message)
+		}
+	}
+}
+
+func (m *Manager) acquireSlotSweep(slotID, benchID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.slotSweeps == nil {
+		m.slotSweeps = map[string]string{}
+	}
+	if active, busy := m.slotSweeps[slotID]; busy {
+		return fmt.Errorf("%w: slot %s already has an active online sweep (%s)", ErrBenchmarkBusy, slotID, active)
+	}
+	m.slotSweeps[slotID] = benchID
+	return nil
+}
+
+func (m *Manager) releaseSlotSweep(slotID, benchID string) {
+	m.mu.Lock()
+	if m.slotSweeps[slotID] == benchID {
+		delete(m.slotSweeps, slotID)
+	}
+	m.mu.Unlock()
 }
 
 func (m *Manager) track(id string, task *v1.Task) {
@@ -267,15 +769,33 @@ func (m *Manager) isRunning(id string) bool {
 }
 
 func (m *Manager) save(ctx context.Context, run *v1.BenchmarkRun, action v1.EventAction) error {
-	if err := m.DB.PutBenchmark(ctx, run); err != nil {
+	clean := Sanitize(run)
+	if err := m.DB.PutBenchmark(ctx, clean); err != nil {
 		return err
 	}
-	m.Events.Publish(v1.EventKind_EVENT_KIND_BENCHMARK, action, run.GetId(), run)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_BENCHMARK, action, clean.GetId(), clean)
 	return nil
 }
 
 func (m *Manager) finish(ctx context.Context, run *v1.BenchmarkRun, err error) error {
 	run.FinishedAt = timestamppb.Now()
+	if len(run.Trials) > 0 {
+		for _, tr := range run.Trials {
+			if tr != nil && len(tr.ReliabilityWarnings) == 0 {
+				tr.ReliabilityWarnings = evaluateTrialReliability(tr)
+			}
+		}
+		run.Summary = summarizeTrials(run.Trials)
+		run.ReliabilityWarnings = mergeRunReliability(run.Trials, run.ReliabilityWarnings)
+	}
+	if run.Progress != nil && run.StartedAt != nil {
+		if elapsed := run.FinishedAt.AsTime().Sub(run.StartedAt.AsTime()).Milliseconds(); elapsed > 0 {
+			run.Progress.ElapsedMs = uint64(elapsed)
+		}
+		if err == nil {
+			run.Progress.EstimatedRemainingMs = 0
+		}
+	}
 	switch {
 	case err == nil:
 		run.State = v1.BenchmarkState_BENCHMARK_STATE_SUCCEEDED

@@ -3,12 +3,14 @@
 	import { bytes, enumLabel, num, uptime, when } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { RouteState } from '#lib/proto/nebu/v1/gateway_pb.js';
-	import { InstanceStateSchema, ToolSupportSchema, type Instance, type LoadedAdapter } from '#lib/proto/nebu/v1/instance_pb.js';
+	import { PoolKind } from '#lib/proto/nebu/v1/host_pb.js';
+	import { InstanceStateSchema, ToolSupportSchema, type AllocationDelta, type Instance, type LoadedAdapter } from '#lib/proto/nebu/v1/instance_pb.js';
 	import type { Runtime } from '#lib/proto/nebu/v1/runtime_pb.js';
 	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 
 	import Bar from '#lib/ui/Bar.svelte';
+	import Collapse from '#lib/ui/Collapse.svelte';
 	import Conditions from '#lib/ui/Conditions.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
 	import KeyRows, { type KeyRow } from '#lib/ui/KeyRows.svelte';
@@ -126,24 +128,87 @@
 		const plan = inst.plan;
 		if (!plan || plan.remote) return [];
 		const bd = planBreakdown(plan);
-		return [
+		const out: KeyRow[] = [
 			{ label: 'weights', value: bd.weights > 0n ? bytes(bd.weights) : '' },
 			{ label: 'KV cache', value: bd.cache > 0n ? bytes(bd.cache) : '' },
 			{ label: 'compute buffers', value: bd.compute > 0n ? bytes(bd.compute) : '' },
 			{ label: 'overhead', value: bd.overhead > 0n ? bytes(bd.overhead) : '' },
 			{ label: 'host reserve', value: bd.reserve > 0n ? bytes(bd.reserve) : '' }
 		];
+		if (plan.deviceExpertLayers.length) {
+			out.push({ label: 'device expert layers', value: `${formatRanges(plan.deviceExpertLayers)} (${plan.deviceExpertLayers.length})`, mono: true });
+		}
+		if (plan.hostExpertLayers.length) {
+			out.push({ label: 'host expert layers', value: `${formatRanges(plan.hostExpertLayers)} (${plan.hostExpertLayers.length})`, mono: true });
+		}
+		return out;
+	});
+
+	// Placement parameters comparing requested overrides, effective values, and unconstrained planner recommendations
+	const placementParamRows = $derived.by(() => {
+		const plan = inst.plan;
+		if (!plan || plan.remote) return [];
+		const req = plan.requestedParams ?? {};
+		const rec = plan.recommendedParams ?? {};
+		const eff = Object.keys(plan.effectiveParams ?? {}).length ? plan.effectiveParams : plan.params;
+		const keys = new Set<string>(Object.keys(rec));
+		for (const k of Object.keys(req)) {
+			if (k in rec || k === 'n_cpu_moe' || k === 'n_gpu_layers' || k === 'cpu_moe' || k === 'n_ctx' || k === 'kv_offload' || k === 'moe_cache_mib') keys.add(k);
+		}
+		const sorted = [...keys].sort();
+		let hasDiffOrReq = false;
+		const rows = sorted.map((name) => {
+			const requested = req[name] ?? '';
+			const effective = eff[name] ?? '';
+			const recommended = rec[name] ?? '';
+			if (requested !== '' || (recommended !== '' && effective !== recommended)) hasDiffOrReq = true;
+			return { name, requested: requested || 'auto', effective: effective || '-', recommended: recommended || '-', differs: recommended !== '' && effective !== recommended };
+		});
+		return hasDiffOrReq ? rows : [];
+	});
+
+	function formatDelta(d: AllocationDelta): string {
+		const sign = d.deltaBytes < 0n ? '-' : '+';
+		const abs = d.deltaBytes < 0n ? -d.deltaBytes : d.deltaBytes;
+		const pct = d.estimatedBytes > 0n ? ` (${d.errorPercent >= 0 ? '+' : ''}${d.errorPercent.toFixed(1)}%)` : '';
+		return `${sign}${bytes(abs)}${pct}`;
+	}
+
+	const allocationRows = $derived.by(() => {
+		const alloc = inst.allocation;
+		if (!alloc) return [];
+		const entries: Array<{ label: string; delta: AllocationDelta }> = [];
+		const push = (label: string, delta: AllocationDelta | undefined) => {
+			if (delta) entries.push({ label, delta });
+		};
+		push('device total', alloc.deviceTotal);
+		push('host total', alloc.hostTotal);
+		push('device weights', alloc.deviceWeights);
+		push('host weights', alloc.hostWeights);
+		push('device cache', alloc.deviceCache);
+		push('host cache', alloc.hostCache);
+		push('device compute', alloc.deviceCompute);
+		for (const detail of alloc.details) push(detail.key, detail);
+		return entries;
 	});
 
 	// Planned and measured bytes per pool the plan touches, measured by the processes the host attributes
 	const poolBars = $derived.by(() => {
 		const plan = inst.plan;
 		if (!plan) return [];
+		const hostPools = plan.pools.filter((p) => p.kind === PoolKind.HOST).length;
+		const devPools = plan.pools.filter((p) => p.kind !== PoolKind.HOST).length;
 		return plan.pools.map((pu) => {
 			const devices = (live.host?.devices ?? []).filter((d) => d.poolId === pu.poolId);
 			const ids = devices.map((d) => d.id);
 			const measured = (live.host?.processes ?? []).filter((p) => p.instanceId === inst.id && ids.includes(p.deviceId)).reduce((n, p) => n + Number(p.bytes), 0);
-			const sample = inst.measurements.find((m) => m.key === pu.poolId || m.key === `device.used.${pu.poolId}`);
+			const sample = inst.measurements.find(
+				(m) =>
+					m.key === pu.poolId ||
+					m.key === `device.used.${pu.poolId}` ||
+					(pu.kind === PoolKind.HOST && hostPools === 1 && m.key === 'host.used') ||
+					(pu.kind !== PoolKind.HOST && devPools === 1 && m.key === 'device.used')
+			);
 			return {
 				id: pu.poolId,
 				label: devices.map((d) => deviceLabel(live.host, d)).join(' ') || pu.poolId,
@@ -299,6 +364,31 @@
 						{/each}
 						{#if planRows.some((r) => r.value !== '')}
 							<KeyRows dense rows={planRows} />
+						{/if}
+						{#if placementParamRows.length || allocationRows.length}
+							<Collapse label="Placement & allocation details" quiet indent={false}>
+								<Stack gap={12}>
+									{#if placementParamRows.length}
+										<List head={{ primary: 'Placement param', facts: ['Requested', 'Effective', 'Recommended'] }}>
+											{#each placementParamRows as pr (pr.name)}
+												<ListRow lamp={pr.differs ? 'warning' : undefined} primary={pr.name} primaryWidth="16ch" facts={[{ value: pr.requested, mono: true }, { value: pr.effective, mono: true }, { value: pr.recommended, mono: true }]} />
+											{/each}
+										</List>
+									{/if}
+									{#if allocationRows.length}
+										<List head={{ primary: 'Estimated vs measured', facts: ['Estimated', 'Measured', 'Delta'] }}>
+											{#each allocationRows as ar (ar.label)}
+												<ListRow primary={ar.label} primaryWidth="16ch" facts={[{ value: bytes(ar.delta.estimatedBytes), mono: true }, { value: bytes(ar.delta.measuredBytes), mono: true }, { value: formatDelta(ar.delta), mono: true }]} />
+											{/each}
+										</List>
+									{/if}
+								</Stack>
+							</Collapse>
+						{/if}
+						{#if inst.allocation?.weightsMismatch}
+							<List>
+								<ListRow lamp="warning" primary="Measured weight placement diverges from planned placement" primaryKind="message" />
+							</List>
 						{/if}
 					</Stack>
 				</Section>

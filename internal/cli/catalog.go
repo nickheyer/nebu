@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,8 +33,11 @@ func runDoctor(ctx context.Context, e *env, args []string) error {
 func runHost(ctx context.Context, e *env, args []string) error {
 	fs := e.flags("host")
 	refresh := fs.Bool("refresh", false, "probe again instead of using the cached profile")
+	compactFlag := fs.Bool("compact", false, "return compact topology and memory summaries")
+	var fields multi
+	fs.Var(&fields, "field", "select top-level profile section, comma separated or repeatable (devices, pools, storage, numa, memory, gpu_topology, telemetry, processes, probes, facts)")
 	label := fs.String("label", "", "host display name. Set an empty value to use the hostname.")
-	if _, err := e.parse(fs, args, 0, 0, "host [--refresh] [--label NAME]"); err != nil {
+	if _, err := e.parse(fs, args, 0, 0, "host [--refresh] [--compact] [--field F]... [--label NAME]"); err != nil {
 		return err
 	}
 	// An explicit flag sets the label, including an empty value
@@ -51,7 +56,11 @@ func runHost(ctx context.Context, e *env, args []string) error {
 		}
 		settings = saved.Msg.GetSettings()
 	}
-	resp, err := e.cl.host.GetProfile(ctx, connect.NewRequest(&v1.GetProfileRequest{Refresh: *refresh}))
+	resp, err := e.cl.host.GetProfile(ctx, connect.NewRequest(&v1.GetProfileRequest{
+		Refresh: *refresh,
+		Compact: *compactFlag,
+		Fields:  parseCSVStrings(fields),
+	}))
 	if err != nil {
 		return err
 	}
@@ -80,35 +89,116 @@ func runHost(ctx context.Context, e *env, args []string) error {
 			rows = append(rows, []string{st.GetPath(), st.GetFilesystem(), estimate.Human(st.GetTotalBytes()), estimate.Human(st.GetFreeBytes()), strings.Join(st.GetUses(), " ")})
 		}
 		table(w, []string{"MOUNT", "FS", "TOTAL", "FREE", "USED BY"}, rows)
+		if mem := p.GetMemory(); mem != nil {
+			section(w, "memory")
+			var mRows [][]string
+			if mem.GetPopulatedDimms() > 0 || mem.GetTotalSlots() > 0 {
+				dimmStr := strconv.FormatUint(uint64(mem.GetPopulatedDimms()), 10)
+				if mem.GetTotalSlots() > 0 {
+					dimmStr = fmt.Sprintf("%d/%d populated", mem.GetPopulatedDimms(), mem.GetTotalSlots())
+				}
+				mRows = append(mRows, []string{"dimms", dimmStr})
+			}
+			if mem.GetMemoryType() != "" || mem.GetConfiguredSpeedMts() > 0 {
+				spec := strings.TrimSpace(mem.GetMemoryType())
+				if mem.GetConfiguredSpeedMts() > 0 {
+					speed := fmt.Sprintf("%d MT/s", mem.GetConfiguredSpeedMts())
+					if spec != "" {
+						spec += " @ " + speed
+					} else {
+						spec = speed
+					}
+				}
+				mRows = append(mRows, []string{"speed", spec})
+			}
+			if mem.GetChannelsPerSocket() > 0 || mem.GetSockets() > 0 {
+				ch := fmt.Sprintf("%d ch/socket", mem.GetChannelsPerSocket())
+				if mem.GetSockets() > 0 {
+					ch += fmt.Sprintf(" x %d socket(s)", mem.GetSockets())
+				}
+				mRows = append(mRows, []string{"channels", ch})
+			}
+			if mem.GetTheoreticalBandwidthGbps() > 0 {
+				bw := fmt.Sprintf("%.1f GB/s total", mem.GetTheoreticalBandwidthGbps())
+				if mem.GetPerSocketBandwidthGbps() > 0 && mem.GetSockets() > 1 {
+					bw += fmt.Sprintf(" (%.1f GB/s/socket)", mem.GetPerSocketBandwidthGbps())
+				}
+				mRows = append(mRows, []string{"bandwidth", bw})
+			}
+			if mem.GetPopulatedDimms() > 0 {
+				mRows = append(mRows, []string{"ecc", yes(mem.GetEccEnabled())})
+			}
+			if mem.GetSource() != "" {
+				mRows = append(mRows, []string{"source", mem.GetSource()})
+			}
+			if mem.GetUnavailableReason() != "" {
+				mRows = append(mRows, []string{"status", mem.GetUnavailableReason()})
+			}
+			table(w, nil, mRows)
+		}
 		if numa := p.GetNuma(); numa != nil && len(numa.GetNodes()) > 0 {
 			section(w, "numa")
 			rows = nil
 			var ccdRows [][]string
+			hasDistances := len(numa.GetNodes()) > 1
 			for _, n := range numa.GetNodes() {
 				nodeID := strconv.FormatUint(uint64(n.GetId()), 10)
-				rows = append(rows, []string{
+				cpusRange := n.GetCpusRange()
+				if cpusRange == "" {
+					cpusRange = affinity.FormatList(n.GetCpus())
+				}
+				physRange := n.GetPhysicalCpusRange()
+				if physRange == "" {
+					physRange = affinity.FormatList(n.GetPhysicalCpus())
+				}
+				avail := "-"
+				if n.GetMemoryAvailableBytes() > 0 {
+					avail = estimate.Human(n.GetMemoryAvailableBytes())
+				}
+				domSummary := n.GetCacheDomainSummary()
+				if domSummary == "" {
+					domSummary = cacheDomainSummary(n.GetCacheDomains())
+				}
+				row := []string{
 					nodeID,
-					affinity.FormatList(n.GetCpus()),
-					affinity.FormatList(n.GetPhysicalCpus()),
-					cacheDomainSummary(n.GetCacheDomains()),
+					orDash(cpusRange),
+					orDash(physRange),
+					domSummary,
 					estimate.Human(n.GetMemoryTotalBytes()),
+					avail,
 					estimate.Human(n.GetMemoryFreeBytes()),
-				})
+				}
+				if hasDistances {
+					row = append(row, formatUint32List(n.GetDistances()))
+				}
+				rows = append(rows, row)
 				for _, dom := range n.GetCacheDomains() {
 					l3 := "-"
 					if dom.GetSizeBytes() > 0 {
 						l3 = estimate.Human(dom.GetSizeBytes())
 					}
+					dCPUs := dom.GetCpusRange()
+					if dCPUs == "" {
+						dCPUs = affinity.FormatList(dom.GetCpus())
+					}
+					dPhys := dom.GetPhysicalCpusRange()
+					if dPhys == "" {
+						dPhys = affinity.FormatList(dom.GetPhysicalCpus())
+					}
 					ccdRows = append(ccdRows, []string{
 						nodeID,
 						strconv.FormatUint(uint64(dom.GetId()), 10),
 						l3,
-						orDash(affinity.FormatList(dom.GetCpus())),
-						orDash(affinity.FormatList(dom.GetPhysicalCpus())),
+						orDash(dCPUs),
+						orDash(dPhys),
 					})
 				}
 			}
-			table(w, []string{"NODE", "CPUS", "PHYSICAL CPUS", "CACHE DOMAINS", "TOTAL", "FREE"}, rows)
+			headers := []string{"NODE", "CPUS", "PHYSICAL CPUS", "CACHE DOMAINS", "TOTAL", "AVAILABLE", "FREE"}
+			if hasDistances {
+				headers = append(headers, "DISTANCES")
+			}
+			table(w, headers, rows)
 			if len(ccdRows) > 0 {
 				section(w, "cache domains")
 				table(w, []string{"NODE", "DOMAIN", "L3", "CPUS", "PHYSICAL CPUS"}, ccdRows)
@@ -123,6 +213,54 @@ func runHost(ctx context.Context, e *env, args []string) error {
 			}
 			fmt.Fprintf(w, "sched_setaffinity: %s | set_mempolicy: %s\n", cpuPerm, memPerm)
 		}
+		if len(p.GetGpuTopology()) > 0 {
+			section(w, "gpu topology")
+			rows = nil
+			for _, g := range p.GetGpuTopology() {
+				numaNode := "-"
+				if g.GetNumaNode() >= 0 {
+					numaNode = strconv.FormatInt(int64(g.GetNumaNode()), 10)
+				}
+				rows = append(rows, []string{
+					g.GetDeviceId(),
+					orDash(g.GetPciBusId()),
+					numaNode,
+					orDash(g.GetLocalCpusRange()),
+					orDash(g.GetPcieRootComplex()),
+					orDash(formatPeerLinks(g.GetPeerLinks())),
+				})
+			}
+			table(w, []string{"DEVICE", "PCI BUS", "NUMA", "LOCAL CPUS", "ROOT COMPLEX", "PEER LINKS"}, rows)
+		}
+		if tel := p.GetTelemetry(); tel != nil {
+			section(w, "telemetry")
+			var tRows [][]string
+			if tel.GetPerfAvailable() {
+				scope := "user counters"
+				if tel.GetPerfKernelCounters() {
+					scope = "kernel + user counters"
+				}
+				val := fmt.Sprintf("available (%s, %s)", orDash(tel.GetPerfBackend()), scope)
+				if tel.GetPerfBinary() != "" {
+					val += " [" + tel.GetPerfBinary() + "]"
+				}
+				tRows = append(tRows, []string{"perf", val})
+			} else {
+				val := orDash(tel.GetPerfUnavailableReason())
+				if tel.GetPerfHint() != "" {
+					val += " — " + tel.GetPerfHint()
+				}
+				tRows = append(tRows, []string{"perf", "unavailable: " + val})
+			}
+			if tel.GetPcieThroughputAvailable() {
+				tRows = append(tRows, []string{"pcie throughput", "available (NVML)"})
+			} else if tel.GetPcieUnavailableReason() != "" {
+				tRows = append(tRows, []string{"pcie throughput", "unavailable: " + tel.GetPcieUnavailableReason()})
+			} else if tel.GetNvmlAvailable() {
+				tRows = append(tRows, []string{"pcie throughput", "unavailable"})
+			}
+			table(w, nil, tRows)
+		}
 		if len(p.GetProcesses()) > 0 {
 			section(w, "processes")
 			rows = nil
@@ -131,12 +269,14 @@ func runHost(ctx context.Context, e *env, args []string) error {
 			}
 			table(w, []string{"PID", "COMMAND", "DEVICE", "MEMORY", "INSTANCE"}, rows)
 		}
-		section(w, "probes")
-		rows = nil
-		for _, pr := range p.GetProbes() {
-			rows = append(rows, []string{pr.GetProbeId(), text.Enum(pr.GetStatus()), pr.GetDetail()})
+		if len(p.GetProbes()) > 0 {
+			section(w, "probes")
+			rows = nil
+			for _, pr := range p.GetProbes() {
+				rows = append(rows, []string{pr.GetProbeId(), text.Enum(pr.GetStatus()), pr.GetDetail()})
+			}
+			table(w, []string{"ID", "STATUS", "DETAIL"}, rows)
 		}
-		table(w, []string{"ID", "STATUS", "DETAIL"}, rows)
 	})
 }
 
@@ -246,6 +386,14 @@ func sourceRow(w io.Writer, st *v1.SourceStatus) {
 		{"updated", when(s.GetUpdatedAt(), time.RFC3339)},
 	}
 	for _, f := range c.GetFields() {
+		if f.GetType() == v1.ConfigType_CONFIG_TYPE_SECRET {
+			value := "-"
+			if slices.Contains(s.GetSecretFieldsSet(), f.GetName()) || s.GetConfig()[f.GetName()] != "" {
+				value = "configured"
+			}
+			rows = append(rows, []string{f.GetName(), value})
+			continue
+		}
 		value, set := s.GetConfig()[f.GetName()]
 		if !set {
 			value = orDash(f.GetDefault())
@@ -359,6 +507,7 @@ func runSourcesUpdate(ctx context.Context, e *env, args []string) error {
 	}
 	for _, k := range unset {
 		delete(src.Config, k)
+		src.SecretFieldsSet = slices.DeleteFunc(src.SecretFieldsSet, func(name string) bool { return name == k })
 	}
 	resp, err := e.cl.sources.UpdateSource(ctx, connect.NewRequest(&v1.UpdateSourceRequest{Source: src}))
 	if err != nil {
@@ -709,16 +858,56 @@ func devicePCIeText(d *v1.Device) string {
 	f := d.GetFacts()
 	cur := formatPCIeLink(strings.TrimSpace(f["pcie_gen"]), strings.TrimSpace(f["pcie_width"]))
 	maxLink := formatPCIeLink(strings.TrimSpace(f["pcie_max_gen"]), strings.TrimSpace(f["pcie_max_width"]))
-	switch {
-	case cur == "" && maxLink == "":
+	peakLink := formatPCIeLink(strings.TrimSpace(f["pcie_peak_gen"]), strings.TrimSpace(f["pcie_peak_width"]))
+	pstate := strings.TrimSpace(f["pstate"])
+	util := strings.TrimSpace(f["gpu_util_pct"])
+
+	if cur == "" && maxLink == "" {
 		return "-"
-	case cur != "" && maxLink != "" && cur != maxLink:
-		return cur + " (max " + maxLink + ")"
-	case cur != "":
-		return cur
-	default:
-		return "max " + maxLink
 	}
+	base := cur
+	if base == "" {
+		base = "max " + maxLink
+	}
+	var notes []string
+	if cur != "" && maxLink != "" && cur != maxLink {
+		notes = append(notes, "max "+maxLink)
+	}
+	if peakLink != "" && peakLink != cur {
+		notes = append(notes, "peak "+peakLink)
+	}
+	if pstate != "" {
+		notes = append(notes, pstate)
+	}
+	if util != "" {
+		notes = append(notes, util+"%")
+	}
+	if len(notes) > 0 {
+		return fmt.Sprintf("%s (%s)", base, strings.Join(notes, ", "))
+	}
+	return base
+}
+
+func formatUint32List(vals []uint32) string {
+	if len(vals) == 0 {
+		return "-"
+	}
+	parts := make([]string, len(vals))
+	for i, v := range vals {
+		parts[i] = strconv.FormatUint(uint64(v), 10)
+	}
+	return strings.Join(parts, ",")
+}
+
+func formatPeerLinks(links map[string]string) string {
+	if len(links) == 0 {
+		return ""
+	}
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(links)) {
+		parts = append(parts, k+"="+links[k])
+	}
+	return strings.Join(parts, ", ")
 }
 
 func formatPCIeLink(gen, width string) string {

@@ -23,9 +23,20 @@ const (
 	FactSpecTypes = "spec_types"
 	// FactFeatures is the install fact listing comma-separated compiled backend and CPU ISA features.
 	FactFeatures = "features"
+	// FactMoeCacheFit is the install fact recording the --moe-cache-fit flag spelling.
+	FactMoeCacheFit = "moe_cache_fit"
+	// FactMoeCacheCPUShare is the install fact recording the --moe-cache-cpu-share flag spelling.
+	FactMoeCacheCPUShare = "moe_cache_cpu_share"
+	// FactMmprojDevice is the install fact recording the --mmproj-device flag spelling.
+	FactMmprojDevice = "mmproj_device"
+	// FactChonkCaps is the install fact listing comma-separated chonk.cpp capabilities.
+	FactChonkCaps = "chonk_caps"
 )
 
-var _ InstallChoices = LlamaCpp{}
+var (
+	_ InstallChoices    = LlamaCpp{}
+	_ InstallParamFlags = LlamaCpp{}
+)
 
 // Install facts the llama.cpp shapes and flags depend on, the rpc server beside llama-server
 // and the spelling its help lists for each flag that has been renamed across builds
@@ -81,6 +92,9 @@ var llamaFlags = map[string][]string{
 	factNoMmap:            {"--no-mmap"},
 	factMlock:             {"--mlock"},
 	factMoeCache:          {"--moe-cache-mib"},
+	FactMoeCacheFit:       {"--moe-cache-fit"},
+	FactMoeCacheCPUShare:  {"--moe-cache-cpu-share"},
+	FactMmprojDevice:      {"--mmproj-device"},
 }
 
 // A flag as the install's help spelled it, the newest spelling when the help was not read
@@ -107,14 +121,34 @@ func rpcServerCandidates(in Install) []string {
 	return out
 }
 
-// Paths where an install keeps llama-bench: beside llama-server, or in the source tree of a build
-// made before the recipe kept the tool among its outputs.
+// benchCandidates returns paths inside the install artifact directory where llama-bench may reside.
 func benchCandidates(in Install) []string {
-	name := "llama-bench"
+	return toolCandidatesInArtifact(in, "llama-bench")
+}
+
+// toolCandidatesInArtifact returns unique candidate paths for name inside the install artifact directory.
+func toolCandidatesInArtifact(in Install, name string) []string {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	return []string{filepath.Join(filepath.Dir(in.Path), name), filepath.Join(in.Dir, "..", "src", "build", "bin", name)}
+	var out []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		cand := filepath.Join(filepath.Clean(dir), name)
+		if !slices.Contains(out, cand) {
+			out = append(out, cand)
+		}
+	}
+	if strings.TrimSpace(in.Path) != "" {
+		add(filepath.Dir(in.Path))
+	}
+	if strings.TrimSpace(in.Dir) != "" {
+		add(in.Dir)
+	}
+	return out
 }
 
 // BenchTool returns the probed path to the install's llama-bench binary, or empty when absent.
@@ -124,38 +158,146 @@ func (LlamaCpp) BenchTool(in *v1.Install) string {
 
 // Choices returns install-specific parameter choices parsed from llama-server help output.
 func (LlamaCpp) Choices(in *v1.Install) map[string][]string {
-	raw := strings.TrimSpace(in.GetFacts()[FactSpecTypes])
-	if raw == "" {
+	if in == nil || len(in.GetFacts()) == 0 {
 		return nil
 	}
-	var specTypes []string
-	for _, item := range strings.Split(raw, ",") {
-		if item = strings.TrimSpace(item); item != "" {
-			specTypes = append(specTypes, item)
+	var out map[string][]string
+	if raw := strings.TrimSpace(in.GetFacts()[FactSpecTypes]); raw != "" {
+		var specTypes []string
+		for _, item := range strings.Split(raw, ",") {
+			if item = strings.TrimSpace(item); item != "" {
+				specTypes = append(specTypes, item)
+			}
+		}
+		if len(specTypes) > 0 {
+			out = map[string][]string{"spec_type": specTypes}
 		}
 	}
-	if len(specTypes) == 0 {
+	if !usesLoadModeFlag(in) && in.GetFacts()[factLoadMode] != "--direct-io" {
+		if out == nil {
+			out = map[string][]string{}
+		}
+		modes := make([]string, 0, len(llamaLoadModes))
+		for _, m := range llamaLoadModes {
+			if m != "dio" {
+				modes = append(modes, m)
+			}
+		}
+		out["load_mode"] = modes
+	}
+	return out
+}
+
+// ParamFlags returns install-specific CLI flag spellings derived from probed llama-server facts.
+func (LlamaCpp) ParamFlags(in *v1.Install) map[string]string {
+	if in == nil || len(in.GetFacts()) == 0 {
 		return nil
 	}
-	return map[string][]string{"spec_type": specTypes}
+	if usesLoadModeFlag(in) {
+		return map[string]string{"load_mode": "--load-mode"}
+	}
+	var legacy []string
+	if has(in, factNoMmap) {
+		legacy = append(legacy, in.GetFacts()[factNoMmap])
+	}
+	if has(in, factMlock) {
+		legacy = append(legacy, in.GetFacts()[factMlock])
+	}
+	if in.GetFacts()[factLoadMode] == "--direct-io" {
+		legacy = append(legacy, "--direct-io")
+	}
+	if len(legacy) == 0 {
+		return nil
+	}
+	return map[string]string{"load_mode": strings.Join(legacy, " / ")}
+}
+
+// SupportsFlag reports whether in's probed help output recorded a flag spelling for factKey.
+func SupportsFlag(in *v1.Install, factKey string) bool {
+	return has(in, factKey)
+}
+
+// InstallHasChonkCap reports whether in records capability in FactChonkCaps.
+func InstallHasChonkCap(in *v1.Install, capability string) bool {
+	want := strings.ToLower(strings.TrimSpace(capability))
+	if want == "" {
+		return false
+	}
+	for _, item := range strings.Split(in.GetFacts()[FactChonkCaps], ",") {
+		if strings.ToLower(strings.TrimSpace(item)) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// IsChonkCapable reports whether in is a chonk.cpp-capable build via origin,
+// probed capabilities, or applied patch facts.
+func IsChonkCapable(in *v1.Install) bool {
+	if in == nil {
+		return false
+	}
+	if strings.Contains(strings.ToLower(in.GetOrigin()), "chonk") {
+		return true
+	}
+	for _, c := range []string{"chonk", "prefetch", "graph_cache", "cache_fill"} {
+		if InstallHasChonkCap(in, c) {
+			return true
+		}
+	}
+	for _, patch := range strings.FieldsFunc(in.GetFacts()["patches"], func(r rune) bool {
+		return r == ',' || r == ' ' || r == '\t' || r == '\n'
+	}) {
+		p := strings.ToLower(strings.TrimSpace(patch))
+		if strings.HasPrefix(p, "chonk-") || strings.Contains(p, "llama-mmap-prefetch") {
+			return true
+		}
+	}
+	return false
 }
 
 // Probes recording whether this build ships helper tools, how its help spells renamed flags, which
-// speculative methods it supports, and which CPU/backend features it reports on --version.
+// speculative methods it supports, llama-bench capabilities, and which CPU/backend features it reports on --version.
 func llamaShapeProbes() []Probe {
 	return []Probe{
 		{Key: factRPC, Files: rpcServerCandidates},
 		{Key: factFitParams, Files: fitParamsCandidates},
 		{Key: FactBench, Files: benchCandidates},
 		llamaHelpProbe(),
+		llamaBenchHelpProbe(),
 		{Key: FactFeatures, Args: []string{"--version"}, Parse: parseFeatures},
 	}
 }
 
-// Reads every renamed flag spelling and supported --spec-type values from one --help invocation.
+// Probes llama-bench --help independently from llama-server using only binaries inside the install directory.
+func llamaBenchHelpProbe() Probe {
+	return Probe{
+		Key:  FactBenchCaps,
+		Keys: []string{FactBenchCaps, FactBenchLoadMode},
+		Command: func(in Install) string {
+			return resolveArtifactBinary(in, "llama-bench")
+		},
+		Args: []string{"--help"},
+		Facts: func(out string) map[string]string {
+			caps := ParseBenchHelp(out)
+			if caps == nil || len(caps.Flags) == 0 {
+				return nil
+			}
+			facts := map[string]string{
+				FactBenchCaps: EncodeBenchCapabilities(caps),
+			}
+			if summary := caps.LoadModeSummary(); summary != "" {
+				facts[FactBenchLoadMode] = summary
+			}
+			return facts
+		},
+	}
+}
+
+// Reads every renamed flag spelling, --spec-type values, and chonk capabilities from one --help invocation.
 func llamaHelpProbe() Probe {
 	base := helpProbe([]string{"--help"}, llamaFlags)
-	keys := append(append([]string(nil), base.Keys...), FactSpecTypes)
+	keys := append(append([]string(nil), base.Keys...), FactSpecTypes, FactChonkCaps)
 	sort.Strings(keys)
 	return Probe{
 		Key:  keys[0],
@@ -166,9 +308,77 @@ func llamaHelpProbe() Probe {
 			if types := parseSpecTypes(out); len(types) > 0 {
 				facts[FactSpecTypes] = strings.Join(types, ",")
 			}
+			if caps := parseChonkCaps(out); len(caps) > 0 {
+				facts[FactChonkCaps] = strings.Join(caps, ",")
+			}
 			return facts
 		},
 	}
+}
+
+func parseChonkCaps(out string) []string {
+	found := map[string]bool{}
+	lower := strings.ToLower(out)
+	if listsFlag(out, "--moe-cache-fit") {
+		found["moe_cache_fit"] = true
+	}
+	if listsFlag(out, "--moe-cache-cpu-share") {
+		found["moe_cache_cpu_share"] = true
+	}
+	if listsFlag(out, "--mmproj-device") {
+		found["mmproj_device"] = true
+	}
+	if listsFlag(out, "--pin-experts") || strings.Contains(out, "LLAMA_MOE_PIN_EXPERTS") {
+		found["pin_experts"] = true
+	}
+	if listsFlag(out, "--disk-stream") || strings.Contains(out, "LLAMA_MOE_CACHE_WILLNEED") {
+		found["disk_stream"] = true
+	}
+	if strings.Contains(out, "LLAMA_CHONK_MOE_PREFETCH") || strings.Contains(out, "LLAMA_NEMOCHONK_MOE_PREFETCH") || strings.Contains(lower, "chonk-prefetch") {
+		found["prefetch"] = true
+	}
+	if strings.Contains(out, "LLAMA_CHONK_GRAPH_CACHE") || strings.Contains(out, "LLAMA_CUDA_GRAPH_SLOTS") {
+		found["graph_cache"] = true
+	}
+	if strings.Contains(out, "LLAMA_MOE_CACHE_FILL_CTAS") || strings.Contains(out, "LLAMA_MOE_CACHE_BORROW") || strings.Contains(out, "LLAMA_MOE_CACHE_MAX_IN_GRAPH") {
+		found["cache_fill"] = true
+	}
+	if strings.Contains(out, "LLAMA_MOE_PREFILL_STREAM") {
+		found["prefill_stream"] = true
+	}
+	if strings.Contains(out, "LLAMA_MOE_CACHE_SPLIT_JOIN") {
+		found["split_join"] = true
+	}
+	if strings.Contains(out, "LLAMA_MOE_CACHE_STATS") {
+		found["moe_cache_stats"] = true
+	}
+	if strings.Contains(out, "LLAMA_CHONK_PROFILE") {
+		found["chonk_profile"] = true
+	}
+	if strings.Contains(out, "LLAMA_NEMOCHONK_GDP3") {
+		found["gdp3"] = true
+	}
+	if strings.Contains(out, "LLAMA_SPEC_VERIFY_BUCKETS") {
+		found["spec_verify_buckets"] = true
+	}
+	if strings.Contains(out, "LLAMA_TARGET_GREEDY_ARGMAX") {
+		found["target_greedy_argmax"] = true
+	}
+	if strings.Contains(out, "LLAMA_DRAFT_GPU_ARGMAX") {
+		found["draft_gpu_argmax"] = true
+	}
+	if strings.Contains(lower, "chonk") {
+		found["chonk"] = true
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	caps := make([]string, 0, len(found))
+	for cap := range found {
+		caps = append(caps, cap)
+	}
+	sort.Strings(caps)
+	return caps
 }
 
 // A probe reading one help text for every flag spelling the map lists, the first listed
@@ -208,26 +418,39 @@ func listsFlag(help, flag string) bool {
 	}
 }
 
+// Reports whether in accepts the unified --load-mode flag rather than legacy separate load flags.
+func usesLoadModeFlag(in *v1.Install) bool {
+	if in.GetFacts()[factLoadMode] == "--load-mode" {
+		return true
+	}
+	return in.GetFacts()[factLoadMode] == "" && !has(in, factNoMmap) && !has(in, factMlock)
+}
+
 // The arguments that load weights the way a load mode names on this build. A build listing
 // --load-mode takes the mode itself. Older builds spell the modes as separate flags, direct io
 // as --direct-io, mmap off as --no-mmap, and locking as --mlock, and take mmap and auto as
-// their own default
-func loadModeArgs(in *v1.Install, mode string) []string {
-	if flag := flagOf(in, factLoadMode); flag == "--load-mode" {
-		return []string{flag, mode}
+// their own default.
+func loadModeArgs(in *v1.Install, mode string) ([]string, error) {
+	if usesLoadModeFlag(in) {
+		return []string{"--load-mode", mode}, nil
 	}
-	var args []string
 	switch mode {
+	case "auto", "mmap":
+		return nil, nil
 	case "dio":
-		args = append(args, "--direct-io")
+		if in.GetFacts()[factLoadMode] != "--direct-io" {
+			return nil, fmt.Errorf("%w: load_mode %q is not supported by this llama.cpp install (missing --load-mode and --direct-io)", ErrParam, mode)
+		}
+		return []string{"--direct-io"}, nil
 	case "none":
-		args = append(args, flagOf(in, factNoMmap))
+		return []string{flagOf(in, factNoMmap)}, nil
 	case "mlock":
-		args = append(args, flagOf(in, factNoMmap), flagOf(in, factMlock))
+		return []string{flagOf(in, factNoMmap), flagOf(in, factMlock)}, nil
 	case "mmap+mlock":
-		args = append(args, flagOf(in, factMlock))
+		return []string{flagOf(in, factMlock)}, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported load_mode %q", ErrParam, mode)
 	}
-	return args
 }
 
 func (LlamaCpp) Shapes(in *v1.Install) []v1.Shape {
@@ -636,10 +859,9 @@ func startsNewOption(trimmed string) bool {
 	if strings.HasSuffix(word, ":") {
 		return false
 	}
-	flag := strings.TrimSuffix(word, ",")
+	flag, _, _ := strings.Cut(strings.TrimSuffix(word, ","), "=")
 	for i := 1; i < len(flag); i++ {
-		c := flag[i]
-		if !(isASCIIAlpha(c) || c >= '0' && c <= '9' || c == '-') {
+		if !isFlagWordChar(flag[i]) {
 			return false
 		}
 	}

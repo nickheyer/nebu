@@ -108,6 +108,7 @@ type Patch struct {
 	Strip       int      // Leading path components to strip, one when zero
 	Older       [][]byte // The same change as diffs against older layouts of the source
 	Optional    bool     // Whether a build goes on without the change when no form of it fits the tree
+	OptIn       bool     // Whether a build leaves the patch out unless the caller explicitly requests it
 }
 
 // Runtime build recipe

@@ -467,3 +467,216 @@ func TestEvaluateCacheDomainReportAndEscape(t *testing.T) {
 		t.Fatalf("expected achieved=false when observed CPUs escape target CCD, detail=%q", escapeRep.GetDetail())
 	}
 }
+
+func TestEffectiveCPUCount(t *testing.T) {
+	cases := []struct {
+		name string
+		topo *v1.NumaTopology
+		want int
+	}{
+		{name: "nil topology", topo: nil, want: 0},
+		{name: "empty topology", topo: &v1.NumaTopology{}, want: 0},
+		{name: "total cpus without cgroup cap", topo: &v1.NumaTopology{TotalCpus: 16}, want: 16},
+		{name: "total cpus capped by cgroup", topo: &v1.NumaTopology{TotalCpus: 16, CgroupEffectiveCpus: 4}, want: 4},
+		{name: "cgroup cap above total cpus", topo: &v1.NumaTopology{TotalCpus: 4, CgroupEffectiveCpus: 8}, want: 4},
+		{name: "allowed cpus fallback with cgroup cap", topo: &v1.NumaTopology{AllowedCpus: []uint32{0, 1, 2, 3}, CgroupEffectiveCpus: 2}, want: 2},
+		{name: "allowed cpus fallback without cgroup cap", topo: &v1.NumaTopology{AllowedCpus: []uint32{0, 1, 2, 3}}, want: 4},
+		{name: "cgroup cap only", topo: &v1.NumaTopology{CgroupEffectiveCpus: 3}, want: 3},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := affinity.EffectiveCPUCount(tc.topo); got != tc.want {
+				t.Fatalf("EffectiveCPUCount = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAutoPinnedMemoryAffinity(t *testing.T) {
+	dual := dualSocketTopology(true)
+	dual.Nodes[0].MemoryAvailableBytes = 48 << 30
+	dual.Nodes[1].MemoryAvailableBytes = 48 << 30
+
+	t.Run("nil topology", func(t *testing.T) {
+		if got := affinity.AutoPinnedMemoryAffinity(nil, []*v1.Device{gpuOnNode("gpu0", "0")}, 8<<30); got != nil {
+			t.Fatalf("got %+v, want nil", got)
+		}
+	})
+
+	t.Run("mempolicy not permitted", func(t *testing.T) {
+		blocked := dualSocketTopology(false)
+		if got := affinity.AutoPinnedMemoryAffinity(blocked, []*v1.Device{gpuOnNode("gpu0", "0")}, 8<<30); got != nil {
+			t.Fatalf("got %+v, want nil", got)
+		}
+	})
+
+	t.Run("fits local node binds GPU-local", func(t *testing.T) {
+		got := affinity.AutoPinnedMemoryAffinity(dual, []*v1.Device{gpuOnNode("gpu0", "0")}, 32<<30)
+		if got == nil {
+			t.Fatal("got nil, want bind affinity")
+		}
+		if got.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_GPU_LOCAL || got.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_BIND || got.GetNumaNode() != affinity.Auto || got.GetStrict() {
+			t.Fatalf("unexpected affinity: %+v", got)
+		}
+	})
+
+	t.Run("zero pinned bytes still binds when local node known", func(t *testing.T) {
+		got := affinity.AutoPinnedMemoryAffinity(dual, []*v1.Device{gpuOnNode("gpu1", "1")}, 0)
+		if got == nil || got.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_BIND || got.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_GPU_LOCAL || got.GetNumaNode() != affinity.Auto {
+			t.Fatalf("unexpected affinity: %+v", got)
+		}
+	})
+
+	t.Run("exceeds single local node interleaves across nodes without cpu policy", func(t *testing.T) {
+		got := affinity.AutoPinnedMemoryAffinity(dual, []*v1.Device{gpuOnNode("gpu0", "0")}, 64<<30)
+		if got == nil {
+			t.Fatal("got nil, want interleave affinity")
+		}
+		if got.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_INTERLEAVE || got.GetNumaNode() != "0-1" || got.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_UNSPECIFIED || got.GetStrict() {
+			t.Fatalf("unexpected affinity: %+v", got)
+		}
+	})
+
+	t.Run("exceeds multi-node local sum leaves cpu policy unset", func(t *testing.T) {
+		devs := []*v1.Device{gpuOnNode("gpu0", "0"), gpuOnNode("gpu1", "1")}
+		got := affinity.AutoPinnedMemoryAffinity(dual, devs, 128<<30)
+		if got == nil {
+			t.Fatal("got nil, want interleave affinity")
+		}
+		if got.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_INTERLEAVE || got.GetNumaNode() != "0-1" || got.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_UNSPECIFIED {
+			t.Fatalf("unexpected affinity: %+v", got)
+		}
+	})
+
+	t.Run("falls back to free bytes when available is zero", func(t *testing.T) {
+		freeOnly := dualSocketTopology(true)
+		got := affinity.AutoPinnedMemoryAffinity(freeOnly, []*v1.Device{gpuOnNode("gpu0", "0")}, 45<<30)
+		if got == nil || got.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_INTERLEAVE || got.GetNumaNode() != "0-1" {
+			t.Fatalf("unexpected affinity: %+v", got)
+		}
+	})
+
+	t.Run("unknown gpu node on multi-node returns nil", func(t *testing.T) {
+		if got := affinity.AutoPinnedMemoryAffinity(dual, []*v1.Device{gpuOnNode("gpu0", "-1")}, 16<<30); got != nil {
+			t.Fatalf("got %+v, want nil", got)
+		}
+	})
+
+	t.Run("cpu affinity not permitted leaves cpu policy unspecified on bind", func(t *testing.T) {
+		noCPU := dualSocketTopology(true)
+		noCPU.CpuAffinityPermitted = false
+		noCPU.Nodes[0].MemoryAvailableBytes = 48 << 30
+		got := affinity.AutoPinnedMemoryAffinity(noCPU, []*v1.Device{gpuOnNode("gpu0", "0")}, 32<<30)
+		if got == nil {
+			t.Fatal("got nil, want bind affinity")
+		}
+		if got.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_UNSPECIFIED || got.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_BIND || got.GetNumaNode() != affinity.Auto || got.GetStrict() {
+			t.Fatalf("unexpected affinity: %+v", got)
+		}
+	})
+
+	t.Run("multi-node restricted to one allowed node stays bind", func(t *testing.T) {
+		restricted := dualSocketTopology(true)
+		restricted.AllowedNodes = []uint32{0}
+		restricted.Nodes[0].MemoryAvailableBytes = 32 << 30
+		got := affinity.AutoPinnedMemoryAffinity(restricted, []*v1.Device{gpuOnNode("gpu0", "0")}, 64<<30)
+		if got == nil {
+			t.Fatal("got nil, want bind affinity")
+		}
+		if got.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_BIND || got.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_GPU_LOCAL || got.GetNumaNode() != affinity.Auto {
+			t.Fatalf("unexpected affinity: %+v", got)
+		}
+	})
+
+	t.Run("three-node host interleaves allowed subset", func(t *testing.T) {
+		tri := &v1.NumaTopology{
+			Nodes: []*v1.NumaNode{
+				{Id: 0, Cpus: []uint32{0, 1}, MemoryAvailableBytes: 32 << 30},
+				{Id: 1, Cpus: []uint32{2, 3}, MemoryAvailableBytes: 32 << 30},
+				{Id: 2, Cpus: []uint32{4, 5}, MemoryAvailableBytes: 32 << 30},
+			},
+			AllowedNodes:          []uint32{0, 2},
+			CpuAffinityPermitted:  true,
+			MemoryPolicyPermitted: true,
+		}
+		got := affinity.AutoPinnedMemoryAffinity(tri, []*v1.Device{gpuOnNode("gpu0", "0")}, 64<<30)
+		if got == nil {
+			t.Fatal("got nil, want interleave affinity")
+		}
+		if got.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_INTERLEAVE || got.GetNumaNode() != "0,2" || got.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_UNSPECIFIED {
+			t.Fatalf("unexpected affinity: %+v", got)
+		}
+	})
+
+	t.Run("gpu on disallowed node returns nil", func(t *testing.T) {
+		restricted := dualSocketTopology(true)
+		restricted.AllowedNodes = []uint32{0}
+		if got := affinity.AutoPinnedMemoryAffinity(restricted, []*v1.Device{gpuOnNode("gpu1", "1")}, 16<<30); got != nil {
+			t.Fatalf("got %+v, want nil", got)
+		}
+	})
+
+	t.Run("partial unknown gpu node on multi-node returns nil", func(t *testing.T) {
+		devs := []*v1.Device{gpuOnNode("gpu0", "0"), gpuOnNode("gpu1", "-1")}
+		if got := affinity.AutoPinnedMemoryAffinity(dual, devs, 16<<30); got != nil {
+			t.Fatalf("got %+v, want nil", got)
+		}
+	})
+
+	t.Run("single-node fallback binds auto non-strict", func(t *testing.T) {
+		single := &v1.NumaTopology{
+			Nodes:                 []*v1.NumaNode{{Id: 0, Cpus: []uint32{0, 1, 2, 3}, MemoryAvailableBytes: 32 << 30}},
+			AllowedNodes:          []uint32{0},
+			CpuAffinityPermitted:  true,
+			MemoryPolicyPermitted: true,
+		}
+		got := affinity.AutoPinnedMemoryAffinity(single, []*v1.Device{gpuOnNode("gpu0", "-1")}, 64<<30)
+		if got == nil {
+			t.Fatal("got nil, want bind affinity")
+		}
+		if got.GetCpuPolicy() != v1.CpuPolicy_CPU_POLICY_GPU_LOCAL || got.GetMemoryPolicy() != v1.MemoryPolicy_MEMORY_POLICY_BIND || got.GetNumaNode() != affinity.Auto || got.GetStrict() {
+			t.Fatalf("unexpected affinity: %+v", got)
+		}
+	})
+}
+
+func TestRecommendFillCTAs(t *testing.T) {
+	cases := []struct {
+		name       string
+		smCount    int
+		computeCap string
+		pcieGen    uint32
+		pcieWidth  uint32
+		wantMin    int
+		wantMax    int
+	}{
+		{name: "RTX 3090 sm_86 Gen4 x16", smCount: 82, computeCap: "8.6", pcieGen: 4, pcieWidth: 16, wantMin: 4, wantMax: 4},
+		{name: "RTX 4090 sm_89 Gen4 x16", smCount: 128, computeCap: "8.9", pcieGen: 4, pcieWidth: 16, wantMin: 8, wantMax: 8},
+		{name: "RTX 5090 sm_120 Gen5 x16", smCount: 170, computeCap: "sm_120", pcieGen: 5, pcieWidth: 16, wantMin: 8, wantMax: 64},
+		{name: "Hopper sm_90 Gen5 x16", smCount: 132, computeCap: "9.0", pcieGen: 5, pcieWidth: 16, wantMin: 8, wantMax: 16},
+		{name: "older Pascal sm_61 Gen3 x16", smCount: 28, computeCap: "6.1", pcieGen: 3, pcieWidth: 16, wantMin: 2, wantMax: 2},
+		{name: "unknown compute cap Gen4 x16", smCount: 0, computeCap: "", pcieGen: 4, pcieWidth: 16, wantMin: 4, wantMax: 4},
+		{name: "pcieGen zero neutral scaling", smCount: 128, computeCap: "8.9", pcieGen: 0, pcieWidth: 16, wantMin: 8, wantMax: 8},
+		{name: "pcieWidth zero neutral scaling", smCount: 128, computeCap: "8.9", pcieGen: 5, pcieWidth: 0, wantMin: 8, wantMax: 8},
+		{name: "sm_90a suffix Gen4 x16", smCount: 132, computeCap: "sm_90a", pcieGen: 4, pcieWidth: 16, wantMin: 8, wantMax: 8},
+		{name: "sm_100a suffix Gen5 x16", smCount: 148, computeCap: "sm_100a", pcieGen: 5, pcieWidth: 16, wantMin: 8, wantMax: 64},
+		{name: "sm_120a suffix Gen5 x16", smCount: 170, computeCap: "sm_120a", pcieGen: 5, pcieWidth: 16, wantMin: 8, wantMax: 64},
+		{name: "sm_120f suffix Gen4 x16", smCount: 170, computeCap: "sm_120f", pcieGen: 4, pcieWidth: 16, wantMin: 8, wantMax: 8},
+		{name: "signed compute cap rejected to default", smCount: 0, computeCap: "+6.1", pcieGen: 4, pcieWidth: 16, wantMin: 4, wantMax: 4},
+		{name: "signed sm prefix rejected to default", smCount: 0, computeCap: "sm_+61", pcieGen: 4, pcieWidth: 16, wantMin: 4, wantMax: 4},
+		{name: "negative minor rejected to default", smCount: 0, computeCap: "6.-1", pcieGen: 4, pcieWidth: 16, wantMin: 4, wantMax: 4},
+		{name: "tight SM count cap 16", smCount: 16, computeCap: "8.9", pcieGen: 5, pcieWidth: 16, wantMin: 2, wantMax: 2},
+		{name: "tight SM count cap 24", smCount: 24, computeCap: "8.9", pcieGen: 5, pcieWidth: 16, wantMin: 3, wantMax: 3},
+		{name: "PCIe Gen3 x4 reduction on Ada", smCount: 128, computeCap: "8.9", pcieGen: 3, pcieWidth: 4, wantMin: 2, wantMax: 4},
+		{name: "PCIe Gen3 x4 lower bound clamp", smCount: 82, computeCap: "8.6", pcieGen: 3, pcieWidth: 4, wantMin: 2, wantMax: 2},
+		{name: "high bandwidth clamped to 64", smCount: 1024, computeCap: "12.0", pcieGen: 99, pcieWidth: 256, wantMin: 64, wantMax: 64},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := affinity.RecommendFillCTAs(tc.smCount, tc.computeCap, tc.pcieGen, tc.pcieWidth)
+			if got < tc.wantMin || got > tc.wantMax {
+				t.Fatalf("RecommendFillCTAs(%d, %q, %d, %d) = %d, want [%d, %d]", tc.smCount, tc.computeCap, tc.pcieGen, tc.pcieWidth, got, tc.wantMin, tc.wantMax)
+			}
+		})
+	}
+}

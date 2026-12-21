@@ -5,6 +5,7 @@
 	import type { Install, RuntimeStatus } from '#lib/proto/nebu/v1/runtime_pb.js';
 	import FieldRow from '#lib/ui/fields/FieldRow.svelte';
 	import Select from '#lib/ui/fields/Select.svelte';
+	import { fieldTip } from '#lib/ui/fields/tip.js';
 	import { installLabel } from '#lib/pages/serve/serve.js';
 
 	// A runtime and one of its installs, an empty install standing for the newest
@@ -60,8 +61,8 @@
 </script>
 
 <FieldRow>
-	<Select bind:value={() => (runtimes ? runtimeId || undefined : undefined), (v) => setRuntime(v ?? '')} options={runtimeOptions} label="Runtime" loading={!runtimes} clearable={optional} unset={optional && runtimes ? 'Choose automatically for each model' : undefined} error={known && runtimeId !== '' && installs.length === 0 ? 'Not installed' : undefined} />
+	<Select bind:value={() => (runtimes ? runtimeId || undefined : undefined), (v) => setRuntime(v ?? '')} options={runtimeOptions} label="Runtime" info={fieldTip('runtime_id', 'Inference engine used to serve the model')} loading={!runtimes} clearable={optional} unset={optional && runtimes ? 'Auto per model' : undefined} error={known && runtimeId !== '' && installs.length === 0 ? 'Not installed' : undefined} />
 	{#if running}
-		<Select bind:value={() => installId || undefined, (v) => (installId = v ?? '')} options={installOptions} label="Install" clearable unset={`Latest: ${name(installs[0]!)}`} error={unmet(running) || undefined} />
+		<Select bind:value={() => installId || undefined, (v) => (installId = v ?? '')} options={installOptions} label="Install" info={fieldTip('install_id', 'Specific binary build, or newest when unset')} clearable unset={`Latest: ${name(installs[0]!)}`} error={unmet(running) || undefined} />
 	{/if}
 </FieldRow>

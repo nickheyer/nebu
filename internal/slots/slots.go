@@ -21,6 +21,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/text"
 	"google.golang.org/protobuf/proto"
@@ -354,7 +355,7 @@ func (m *Manager) persist(moved []*v1.Slot) {
 		if err := m.DB.PutSlot(context.Background(), s); err != nil {
 			m.Log.Warn("slot record write failed", "id", s.GetId(), "err", err)
 		}
-		m.Events.Publish(v1.EventKind_EVENT_KIND_SLOT, v1.EventAction_EVENT_ACTION_UPDATED, s.GetId(), s)
+		m.Events.Publish(v1.EventKind_EVENT_KIND_SLOT, v1.EventAction_EVENT_ACTION_UPDATED, s.GetId(), Sanitize(s))
 	}
 }
 
@@ -442,7 +443,7 @@ func (m *Manager) update(id string, fn func(*v1.Slot)) *v1.Slot {
 	if err := m.DB.PutSlot(context.Background(), snapshot); err != nil {
 		m.Log.Warn("slot record write failed", "id", id, "err", err)
 	}
-	m.Events.Publish(v1.EventKind_EVENT_KIND_SLOT, v1.EventAction_EVENT_ACTION_UPDATED, id, snapshot)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_SLOT, v1.EventAction_EVENT_ACTION_UPDATED, id, Sanitize(snapshot))
 	return snapshot
 }
 
@@ -912,7 +913,7 @@ func (m *Manager) Create(ctx context.Context, req *v1.CreateSlotRequest) (*v1.Sl
 		m.mu.Unlock()
 		return nil, err
 	}
-	m.Events.Publish(v1.EventKind_EVENT_KIND_SLOT, v1.EventAction_EVENT_ACTION_CREATED, s.GetId(), snapshot)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_SLOT, v1.EventAction_EVENT_ACTION_CREATED, s.GetId(), Sanitize(snapshot))
 	if req.GetPosition() > 0 {
 		m.place(s.GetId(), req.GetPosition())
 	}
@@ -1046,6 +1047,8 @@ func (m *Manager) Update(ctx context.Context, req *v1.UpdateSlotRequest) (*v1.Sl
 			return nil, fmt.Errorf("%w: slot %s is swapping, rename it once that settles", ErrSlot, s.GetName())
 		}
 	}
+	params := preserveSlotParams(req.GetParams(), s.GetParams())
+	args = preserveSlotArgs(args, s.GetArgs())
 	next := m.update(s.GetId(), func(sl *v1.Slot) {
 		sl.Name = name
 		sl.Description = strings.TrimSpace(req.GetDescription())
@@ -1058,7 +1061,7 @@ func (m *Manager) Update(ctx context.Context, req *v1.UpdateSlotRequest) (*v1.Sl
 		sl.PoolBytes = caps
 		sl.RuntimeId = runtime
 		sl.InstallId = req.GetInstallId()
-		sl.Params = req.GetParams()
+		sl.Params = params
 		sl.Args = args
 		sl.Policy = req.GetPolicy()
 		sl.Profile = req.GetProfile()
@@ -1196,7 +1199,7 @@ func (m *Manager) Delete(ctx context.Context, id string, force bool) (*v1.Slot, 
 	sortSlots(heirs)
 	m.persist(heirs)
 	m.dropRoutes(ctx, s)
-	m.Events.Publish(v1.EventKind_EVENT_KIND_SLOT, v1.EventAction_EVENT_ACTION_DELETED, s.GetId(), s)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_SLOT, v1.EventAction_EVENT_ACTION_DELETED, s.GetId(), Sanitize(s))
 	m.renumber()
 	if err := m.reclaimAll(ctx, heirs); err != nil {
 		return s, fmt.Errorf("%w: slot %s is deleted, and routes of slots that inherited from it were not named again: %v", ErrSlot, s.GetName(), err)
@@ -1822,6 +1825,172 @@ func (m *Manager) Refs() []*v1.SlotRef {
 	var out []*v1.SlotRef
 	for _, s := range m.List() {
 		out = append(out, &v1.SlotRef{Id: s.GetId(), Name: s.GetName(), FormationId: s.GetFormationId(), DeviceIds: s.GetDeviceIds()})
+	}
+	return out
+}
+
+// Sanitize returns a copy of s with secret parameters, launch arguments,
+// errors, and saved run request fields redacted.
+func Sanitize(s *v1.Slot) *v1.Slot {
+	if s == nil {
+		return nil
+	}
+	out := proto.Clone(s).(*v1.Slot)
+	if len(out.Params) > 0 {
+		out.Params = redact.Params(out.Params)
+	}
+	if out.Args != "" {
+		out.Args = redact.String(out.Args)
+	}
+	if out.Error != "" {
+		out.Error = redact.String(out.Error)
+	}
+	out.Request = instances.SanitizeRunRequest(out.Request)
+	return out
+}
+
+// preserveSlotParams restores existing raw values for params whose incoming
+// values are redacted placeholders.
+func preserveSlotParams(incoming, existing map[string]string) map[string]string {
+	if len(incoming) == 0 {
+		return incoming
+	}
+	out := make(map[string]string, len(incoming))
+	for k, v := range incoming {
+		if raw, ok := existing[k]; ok && raw != "" {
+			if v == redact.Placeholder || v == redact.Params(map[string]string{k: raw})[k] {
+				out[k] = raw
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+type argToken struct {
+	start int
+	end   int
+	raw   string
+	text  string
+}
+
+// preserveSlotArgs restores secret CLI flag values and inline redacted tokens
+// from existing when incoming keeps redacted placeholders during partial edits.
+func preserveSlotArgs(incoming, existing string) string {
+	if incoming == "" || existing == "" {
+		return incoming
+	}
+	if incoming == redact.String(existing) {
+		return existing
+	}
+	if !strings.Contains(incoming, redact.Placeholder) {
+		return incoming
+	}
+	existingToks := scanArgTokens(existing)
+	flagVals := map[string][]string{}
+	tokenVals := map[string][]string{}
+	for i := 0; i < len(existingToks); i++ {
+		if i+1 < len(existingToks) &&
+			strings.HasPrefix(existingToks[i].text, "-") &&
+			!strings.Contains(existingToks[i].text, "=") &&
+			!strings.HasPrefix(existingToks[i+1].text, "-") &&
+			existingToks[i+1].text != redact.Placeholder {
+			pair := existing[existingToks[i].start:existingToks[i+1].end]
+			pairToks := scanArgTokens(redact.String(pair))
+			if len(pairToks) == 2 && pairToks[0].raw == existingToks[i].raw && pairToks[1].text == redact.Placeholder {
+				flagVals[existingToks[i].text] = append(flagVals[existingToks[i].text], existingToks[i+1].raw)
+				i++
+				continue
+			}
+		}
+		if r := redact.String(existingToks[i].raw); r != existingToks[i].raw {
+			tokenVals[r] = append(tokenVals[r], existingToks[i].raw)
+		}
+	}
+	incomingToks := scanArgTokens(incoming)
+	var b strings.Builder
+	pos := 0
+	for i := 0; i < len(incomingToks); i++ {
+		tok := incomingToks[i]
+		if i+1 < len(incomingToks) && incomingToks[i+1].text == redact.Placeholder {
+			if vals := flagVals[tok.text]; len(vals) > 0 {
+				next := incomingToks[i+1]
+				b.WriteString(incoming[pos:next.start])
+				b.WriteString(vals[0])
+				pos = next.end
+				flagVals[tok.text] = vals[1:]
+				i++
+				continue
+			}
+		}
+		if strings.Contains(tok.raw, redact.Placeholder) {
+			if vals := tokenVals[tok.raw]; len(vals) > 0 {
+				b.WriteString(incoming[pos:tok.start])
+				b.WriteString(vals[0])
+				pos = tok.end
+				tokenVals[tok.raw] = vals[1:]
+				continue
+			}
+		}
+	}
+	if pos == 0 {
+		return incoming
+	}
+	b.WriteString(incoming[pos:])
+	return b.String()
+}
+
+// scanArgTokens splits shell-quoted argument strings while preserving byte spans.
+func scanArgTokens(s string) []argToken {
+	var out []argToken
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		var quote byte
+		var text strings.Builder
+		for i < len(s) {
+			c := s[i]
+			if quote != 0 {
+				if c == quote {
+					quote = 0
+					i++
+					continue
+				}
+				if quote == '"' && c == '\\' && i+1 < len(s) {
+					i++
+					text.WriteByte(s[i])
+					i++
+					continue
+				}
+				text.WriteByte(c)
+				i++
+				continue
+			}
+			if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+				break
+			}
+			if c == '\'' || c == '"' {
+				quote = c
+				i++
+				continue
+			}
+			if c == '\\' && i+1 < len(s) {
+				i++
+				text.WriteByte(s[i])
+				i++
+				continue
+			}
+			text.WriteByte(c)
+			i++
+		}
+		out = append(out, argToken{start: start, end: i, raw: s[start:i], text: text.String()})
 	}
 	return out
 }

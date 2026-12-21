@@ -1,0 +1,115 @@
+diff --git a/ggml/src/ggml-cuda/internal-ops.cu b/ggml/src/ggml-cuda/internal-ops.cu
+index 62ac0ce14e6d622dbc5ea816027dbe1f172b2fa2..a53c9f3170b3b13963c628ef9ead70337a368e4e 100644
+--- a/ggml/src/ggml-cuda/internal-ops.cu
++++ b/ggml/src/ggml-cuda/internal-ops.cu
+@@ -5,6 +5,7 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <cstdlib>
+ #include <thread>
+ 
+ #if defined(__x86_64__) || defined(_M_X64)
+@@ -502,10 +503,27 @@ static __global__ void cache_fill(
+     ggml_cuda_pdl_lc();
+     ggml_cuda_pdl_sync();
+ 
++    // The copy list is sparse. Vote on up to a warp of entries at once, after
++    // the producer dependency. A negative first entry alone is not a hit-only layer.
++    const int lane = threadIdx.x % WARP_SIZE;
++    int first = 0;
++    while (true) {
++        const int k = first + lane;
++        const unsigned mask = __ballot_sync(0xffffffffu, k < n && fills[n + k] >= 0);
++        if (mask) {
++            first += __ffs(mask) - 1;
++            break;
++        }
++        first += WARP_SIZE;
++        if (first >= n) {
++            return;
++        }
++    }
++
+     const int64_t i0 = (int64_t) blockIdx.x*blockDim.x + threadIdx.x;
+     const int64_t di = (int64_t) gridDim.x*blockDim.x;
+ 
+-    for (int k = 0; k < n; ++k) {
++    for (int k = first; k < n; ++k) {
+         const int32_t src_row = fills[n + k];
+         if (src_row < 0) {
+             continue;
+@@ -515,23 +533,23 @@ static __global__ void cache_fill(
+ 
+         int64_t n_vec = 0;
+         if ((((uintptr_t) s | (uintptr_t) d) & 15) == 0) {
+-            const int4 * s4 = (const int4 *) s;
+-            int4       * d4 = (int4 *) d;
++            const uint4 * s4 = (const uint4 *) s;
++            uint4       * d4 = (uint4 *) d;
+             n_vec = row_size/16;
+             int64_t i = i0;
+             // several loads in flight
+             for (; i + 3*di < n_vec; i += 4*di) {
+-                const int4 a0 = s4[i + 0*di];
+-                const int4 a1 = s4[i + 1*di];
+-                const int4 a2 = s4[i + 2*di];
+-                const int4 a3 = s4[i + 3*di];
++                const uint4 a0 = __ldcs(&s4[i + 0*di]);
++                const uint4 a1 = __ldcs(&s4[i + 1*di]);
++                const uint4 a2 = __ldcs(&s4[i + 2*di]);
++                const uint4 a3 = __ldcs(&s4[i + 3*di]);
+                 d4[i + 0*di] = a0;
+                 d4[i + 1*di] = a1;
+                 d4[i + 2*di] = a2;
+                 d4[i + 3*di] = a3;
+             }
+             for (; i < n_vec; i += di) {
+-                d4[i] = s4[i];
++                d4[i] = __ldcs(&s4[i]);
+             }
+         }
+         for (int64_t i = 16*n_vec + i0; i < row_size; i += di) {
+@@ -561,7 +579,33 @@ static bool ggml_cuda_internal_host_mapped(const void * ptr) {
+     return attr.type == cudaMemoryTypeHost && attr.devicePointer == ptr;
+ }
+ 
++// Accept decimal digits only. Saturate as we parse so even an arbitrarily long value cannot overflow.
++static int cache_parse_fill_ctas(const char * value) {
++    int count = 0;
++    for (; *value; ++value) {
++        if (*value < '0' || *value > '9') {
++            return CUDA_CACHE_FILL_BLOCKS;
++        }
++        count = std::min(64, count*10 + (*value - '0'));
++    }
++    return std::max(2, count);
++}
++
++static int cache_fill_ctas() {
++    static const int count = []() {
++        const char * env = std::getenv("LLAMA_MOE_CACHE_FILL_CTAS");
++        if (!env) {
++            return CUDA_CACHE_FILL_BLOCKS;
++        }
++        const int blocks = cache_parse_fill_ctas(env);
++        GGML_LOG_INFO("ggml_cuda: LLAMA_MOE_CACHE_FILL_CTAS=%d (effective)\n", blocks);
++        return blocks;
++    }();
++    return count;
++}
++
+ static bool ggml_cuda_internal_cache_fill_supported(const ggml_tensor * op) {
++    (void) cache_fill_ctas(); // initialize once during cache setup, before graph capture
+     const ggml_tensor * fills = op->src[0];
+     const ggml_tensor * rows  = op->src[1];
+     const int32_t       dim   = op->op_params[GGML_INTERNAL_OP_PARAMS + 2];
+@@ -628,7 +672,7 @@ static void ggml_cuda_internal_cache_fill(ggml_backend_cuda_context & ctx, ggml_
+     as.fills.push_back(dst);
+ 
+     // the result is the list, in place
+-    const ggml_cuda_kernel_launch_params launch_params(dim3(CUDA_CACHE_FILL_BLOCKS), dim3(CUDA_CACHE_BLOCK_SIZE), 0, side);
++    const ggml_cuda_kernel_launch_params launch_params(dim3(cache_fill_ctas()), dim3(CUDA_CACHE_BLOCK_SIZE), 0, side);
+     ggml_cuda_kernel_launch(cache_fill, launch_params,
+         (const int32_t *) dst->data, host, (char *) rows->data, (int) dst->ne[0], (int64_t) rows->nb[dim]);
+ }

@@ -18,6 +18,7 @@ import (
 	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -225,7 +226,7 @@ func (r *Recorder) prune(retention time.Duration) {
 // Records a trace as it starts under its owner, answering the ring slot it took
 func (r *Recorder) start(t *v1.Trace, owner string) uint64 {
 	t.Owner = owner
-	snap := proto.Clone(t).(*v1.Trace)
+	snap := sanitizeTrace(t)
 	slot := r.next.Add(1) - 1
 	r.ring[slot%uint64(len(r.ring))].Store(&record{t: snap, owner: owner})
 	r.events.Publish(v1.EventKind_EVENT_KIND_TRACE, v1.EventAction_EVENT_ACTION_CREATED, snap.GetId(), summary(snap))
@@ -238,7 +239,7 @@ func (r *Recorder) finish(t *v1.Trace, owner string, slot uint64) {
 		t.FinishedAt = timestamppb.Now()
 	}
 	t.Owner = owner
-	snap := proto.Clone(t).(*v1.Trace)
+	snap := sanitizeTrace(t)
 	cell := &r.ring[slot%uint64(len(r.ring))]
 	if cur := cell.Load(); cur != nil && cur.t.GetId() == snap.GetId() {
 		cell.CompareAndSwap(cur, &record{t: snap, owner: owner})
@@ -294,7 +295,7 @@ func (r *Recorder) List(ctx context.Context, v Viewer, f TraceFilter, offset, li
 		for _, t := range stored {
 			if !seen[t.GetId()] && f.admits(t) {
 				seen[t.GetId()] = true
-				out = append(out, t)
+				out = append(out, summary(t))
 			}
 		}
 		if len(stored) < traceChunk {
@@ -325,15 +326,61 @@ func (r *Recorder) Get(ctx context.Context, v Viewer, id string) (*v1.Trace, boo
 	if err != nil {
 		return nil, false, err
 	}
-	return t, true, nil
+	return sanitizeTrace(t), true, nil
+}
+
+// sanitizeTrace returns a copy of t with request/response bodies, reasoning, errors,
+// tool call arguments/results, and fallback reasons scrubbed of credentials.
+func sanitizeTrace(t *v1.Trace) *v1.Trace {
+	if t == nil {
+		return nil
+	}
+	out := proto.Clone(t).(*v1.Trace)
+	if out.Request != "" {
+		out.Request = redact.JSON(out.Request)
+	}
+	if out.UpstreamRequest != "" {
+		out.UpstreamRequest = redact.JSON(out.UpstreamRequest)
+	}
+	if out.Response != "" {
+		out.Response = redact.JSON(out.Response)
+	}
+	if out.Reasoning != "" {
+		out.Reasoning = redact.String(out.Reasoning)
+	}
+	if out.Error != "" {
+		out.Error = redact.String(out.Error)
+	}
+	for _, c := range out.ToolCalls {
+		if c.Arguments != "" {
+			c.Arguments = redact.JSON(c.Arguments)
+		}
+		if c.Result != "" {
+			c.Result = redact.JSON(c.Result)
+		}
+	}
+	for _, f := range out.Fallbacks {
+		if f.Reason != "" {
+			f.Reason = redact.String(f.Reason)
+		}
+	}
+	return out
 }
 
 // Trace metadata for lists and events, the request, response and tool call bodies left out
 func summary(t *v1.Trace) *v1.Trace {
 	out := proto.Clone(t).(*v1.Trace)
 	out.Request, out.UpstreamRequest, out.Response, out.Reasoning = "", "", "", ""
+	if out.Error != "" {
+		out.Error = redact.String(out.Error)
+	}
 	for _, c := range out.ToolCalls {
 		c.Arguments, c.Result = "", ""
+	}
+	for _, f := range out.Fallbacks {
+		if f.Reason != "" {
+			f.Reason = redact.String(f.Reason)
+		}
 	}
 	return out
 }

@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/nickheyer/nebu/internal/doctor"
 	"github.com/nickheyer/nebu/internal/inspect"
+	"github.com/nickheyer/nebu/internal/instances"
 	"github.com/nickheyer/nebu/internal/pull"
 	"github.com/nickheyer/nebu/internal/settings"
 	"github.com/nickheyer/nebu/pkg/events"
@@ -21,6 +22,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/sources"
 	"github.com/nickheyer/nebu/pkg/store"
@@ -51,7 +53,34 @@ func NewHostService(prober *host.Prober, doc *doctor.Doctor, recent *launch.Log,
 
 func (s *HostService) GetProfile(ctx context.Context, req *connect.Request[v1.GetProfileRequest]) (*connect.Response[v1.GetProfileResponse], error) {
 	profile, err := s.prober.Profile(ctx, req.Msg.GetRefresh())
-	return reply(&v1.GetProfileResponse{Profile: profile}, err)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	fields := req.Msg.GetFields()
+	wantProbes := false
+	for _, f := range fields {
+		if strings.EqualFold(strings.TrimSpace(f), "probes") {
+			wantProbes = true
+			break
+		}
+	}
+	if len(fields) > 0 {
+		profile, err = host.SelectProfileFields(profile, fields)
+		if err != nil {
+			return nil, wrap(err)
+		}
+	}
+	if req.Msg.GetCompact() {
+		var savedProbes []*v1.ProbeResult
+		if wantProbes {
+			savedProbes = profile.GetProbes()
+		}
+		profile = host.CompactProfile(profile)
+		if wantProbes {
+			profile.Probes = savedProbes
+		}
+	}
+	return reply(&v1.GetProfileResponse{Profile: profile}, nil)
 }
 
 func (s *HostService) Doctor(ctx context.Context, req *connect.Request[v1.DoctorRequest]) (*connect.Response[v1.DoctorResponse], error) {
@@ -241,6 +270,14 @@ func NewSettingsService(m *settings.Manager, webhooks WebhookTester) *SettingsSe
 
 func (s *SettingsService) TestWebhook(ctx context.Context, req *connect.Request[v1.TestWebhookRequest]) (*connect.Response[v1.TestWebhookResponse], error) {
 	hook := proto.Clone(req.Msg.GetWebhook()).(*v1.Webhook)
+	if id := hook.GetId(); id != "" && s.settings != nil {
+		if stored := findStoredWebhook(s.settings, id); stored != nil {
+			u := strings.TrimSpace(hook.GetUrl())
+			if u == "" || u == redact.URL(stored.GetUrl()) {
+				hook.Url = stored.GetUrl()
+			}
+		}
+	}
 	if err := settings.CheckWebhookTarget(hook); err != nil {
 		return reply(&v1.TestWebhookResponse{}, err)
 	}
@@ -249,6 +286,17 @@ func (s *SettingsService) TestWebhook(ctx context.Context, req *connect.Request[
 		return nil, connect.NewError(connect.CodeUnavailable, err)
 	}
 	return reply(&v1.TestWebhookResponse{Status: uint32(status)}, nil)
+}
+
+func findStoredWebhook(m *settings.Manager, id string) *v1.Webhook {
+	for _, s := range []*v1.Settings{m.GetRaw(), m.BaseRaw()} {
+		for _, w := range s.GetNotifications().GetWebhooks() {
+			if w.GetId() == id {
+				return w
+			}
+		}
+	}
+	return nil
 }
 
 func (s *SettingsService) GetSettings(ctx context.Context, req *connect.Request[v1.GetSettingsRequest]) (*connect.Response[v1.GetSettingsResponse], error) {
@@ -560,11 +608,26 @@ func NewEstimateService(insp *inspect.Inspector) *EstimateService {
 }
 
 func (s *EstimateService) Inspect(ctx context.Context, req *connect.Request[v1.InspectRequest]) (*connect.Response[v1.InspectResponse], error) {
-	return reply(s.inspector.Inspect(ctx, req.Msg))
+	resp, err := s.inspector.Inspect(ctx, req.Msg)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := proto.Clone(resp).(*v1.InspectResponse)
+	for _, row := range out.Rows {
+		row.Plan = instances.SanitizePlan(row.Plan)
+		row.Free = instances.SanitizePlan(row.Free)
+	}
+	return reply(out, nil)
 }
 
 func (s *EstimateService) Estimate(ctx context.Context, req *connect.Request[v1.EstimateRequest]) (*connect.Response[v1.EstimateResponse], error) {
-	return reply(s.inspector.Estimate(ctx, req.Msg))
+	resp, err := s.inspector.Estimate(ctx, req.Msg)
+	if err != nil {
+		return nil, wrap(err)
+	}
+	out := proto.Clone(resp).(*v1.EstimateResponse)
+	out.Plan = instances.SanitizePlan(out.Plan)
+	return reply(out, nil)
 }
 
 // Lists resolved blueprint parts for a group.

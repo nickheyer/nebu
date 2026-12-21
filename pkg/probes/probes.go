@@ -1,4 +1,3 @@
-// Package probes reads host information from system files and vendor tools.
 package probes
 
 import (
@@ -19,15 +18,30 @@ import (
 
 const defaultTimeout = 5 * time.Second
 
-// Every probe nebu ships, the prober keeping the ones for this OS and architecture
+// Options configures optional executable path overrides for host probes.
+type Options struct {
+	// PerfBin overrides the Linux perf binary path checked by the telemetry probe.
+	PerfBin string
+	// NvidiaSMIBin overrides the nvidia-smi binary path used by the NVIDIA GPU probe.
+	NvidiaSMIBin string
+}
+
+// All returns every host probe with default tool paths.
 func All() []host.Probe {
+	return AllWithOptions(Options{})
+}
+
+// AllWithOptions returns every host probe configured with opts.
+func AllWithOptions(opts Options) []host.Probe {
 	return []host.Probe{
-		nvidiaSMI{},
+		nvidiaSMI{bin: opts.NvidiaSMIBin},
 		rocmSMI{},
 		drmSysfs{},
 		cpuinfo{},
 		meminfo{},
+		memoryHW{},
 		numaTopology{},
+		telemetryProbe{perfBin: opts.PerfBin},
 		darwinCPU{},
 		darwinGPU{},
 		darwinMemory{},

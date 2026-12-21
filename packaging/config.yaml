@@ -38,6 +38,9 @@ logging:
 # ffmpeg samples video attachments. Defaults to ffmpeg on PATH.
 # discord:
 #   ffmpeg: /usr/bin/ffmpeg
+# benchmarks:
+#   perf_bin: /usr/bin/perf           # or NEBU_BENCHMARKS_PERF_BIN
+#   nvidia_smi_bin: /usr/bin/nvidia-smi # or NEBU_BENCHMARKS_NVIDIA_SMI_BIN
 # auth:
 #   disabled: false # if true, sso/accounts/token requirements all bypassed or disabled
 #   session_ttl: 24h

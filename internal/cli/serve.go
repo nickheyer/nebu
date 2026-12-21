@@ -38,8 +38,9 @@ func runRun(ctx context.Context, e *env, args []string) error {
 	var params multi
 	fs.Var(&params, "param", "runtime parameter as name=value. Repeatable. Overrides and updates the saved slot setting.")
 	snapshot := fs.Bool("snapshot", false, "snapshot the process with CRIU once ready, later launches restoring it instead of starting cold")
+	preview := fs.Bool("preview", false, "preview the launch command, resolved parameters, and memory plan without starting the model")
 	readRoute := runRouteFlags(fs)
-	positional, err := e.parse(fs, args, 1, 1, "run <repo> [flags] [--snapshot] [--max-in-flight N] [--rps R] [--burst N] [--timeout D] [--upstream-timeout D] [--tool-server REF]... [--mutating-tools] [--idle-unload D]")
+	positional, err := e.parse(fs, args, 1, 1, "run <repo> [flags] [--preview] [--snapshot] [--max-in-flight N] [--rps R] [--burst N] [--timeout D] [--upstream-timeout D] [--tool-server REF]... [--mutating-tools] [--idle-unload D]")
 	if err != nil {
 		return err
 	}
@@ -69,13 +70,38 @@ func runRun(ctx context.Context, e *env, args []string) error {
 		if err != nil {
 			return err
 		}
-		return e.runFormation(ctx, route(&v1.RunRequest{SourceId: sourceID, Repo: positional[0], Group: groupName, RuntimeId: *runtimeID, InstallId: *installID, Name: *name, Params: paramMap, SlotId: *slot, Span: parseSpan(*span), Shape: shapeValue, Profile: profileValue}))
+		req := route(&v1.RunRequest{SourceId: sourceID, Repo: positional[0], Group: groupName, RuntimeId: *runtimeID, InstallId: *installID, Name: *name, Params: paramMap, SlotId: *slot, Span: parseSpan(*span), Shape: shapeValue, Profile: profileValue})
+		if *preview {
+			resp, err := e.cl.mesh.PlanFormation(ctx, connect.NewRequest(&v1.PlanFormationRequest{Run: req}))
+			if err != nil {
+				return err
+			}
+			return e.print(resp.Msg, func(w io.Writer) {
+				plan := resp.Msg.GetPlan()
+				section(w, "formation plan")
+				if plan.GetDetail() != "" {
+					fmt.Fprintln(w, plan.GetDetail())
+				}
+				if mem := plan.GetMemory(); mem != nil {
+					renderPlanDetails(w, mem)
+				}
+				candidateTable(w, plan)
+			})
+		}
+		return e.runFormation(ctx, req)
 	}
 	sourceID, groupName, err := e.storedModel(ctx, *source, positional[0], *group)
 	if err != nil {
 		return err
 	}
 	req := route(&v1.RunRequest{SourceId: sourceID, Repo: positional[0], Group: groupName, RuntimeId: *runtimeID, InstallId: *installID, Name: *name, Params: paramMap, SlotId: *slot, Snapshot: *snapshot})
+	if *preview {
+		prev, err := e.cl.instances.PreviewRun(ctx, connect.NewRequest(&v1.PreviewRunRequest{Run: req}))
+		if err != nil {
+			return err
+		}
+		return e.print(prev.Msg, func(w io.Writer) { renderPreviewRun(w, prev.Msg) })
+	}
 	resp, err := e.cl.instances.Run(ctx, connect.NewRequest(req))
 	if err != nil {
 		return err
@@ -262,7 +288,10 @@ func renderInstance(w io.Writer, in *v1.Instance, profile *v1.HostProfile) {
 	}
 	if plan := in.GetPlan(); plan != nil {
 		section(w, "plan")
-		fmt.Fprintln(w, planLine(plan))
+		renderPlanDetails(w, plan)
+	}
+	if alloc := in.GetAllocation(); alloc != nil {
+		renderAllocation(w, alloc)
 	}
 	section(w, "params")
 	table(w, nil, rowsOf(in.GetParams()))
@@ -288,6 +317,140 @@ func renderInstance(w io.Writer, in *v1.Instance, profile *v1.HostProfile) {
 	fmt.Fprintln(w, strings.Join(in.GetCommand(), " "))
 }
 
+func renderPreviewRun(w io.Writer, prev *v1.PreviewRunResponse) {
+	if plan := prev.GetPlan(); plan != nil {
+		section(w, "plan")
+		renderPlanDetails(w, plan)
+	}
+	if len(prev.GetParams()) > 0 {
+		section(w, "params")
+		table(w, nil, rowsOf(prev.GetParams()))
+	}
+	section(w, "command")
+	fmt.Fprintln(w, strings.Join(prev.GetCommand(), " "))
+}
+
+func renderPlanDetails(w io.Writer, plan *v1.MemoryPlan) {
+	fmt.Fprintln(w, planLine(plan))
+	if len(plan.GetDeviceExpertLayers()) > 0 || len(plan.GetHostExpertLayers()) > 0 {
+		var expertRows [][]string
+		if dev := plan.GetDeviceExpertLayers(); len(dev) > 0 {
+			expertRows = append(expertRows, []string{"device expert layers", fmt.Sprintf("%s (%d)", formatLayerRanges(dev), len(dev))})
+		}
+		if host := plan.GetHostExpertLayers(); len(host) > 0 {
+			expertRows = append(expertRows, []string{"host expert layers", fmt.Sprintf("%s (%d)", formatLayerRanges(host), len(host))})
+		}
+		table(w, nil, expertRows)
+	}
+	paramRows := placementParamRows(plan)
+	if len(paramRows) > 0 {
+		table(w, []string{"PLACEMENT PARAM", "REQUESTED", "EFFECTIVE", "RECOMMENDED"}, paramRows)
+	}
+}
+
+func placementParamRows(plan *v1.MemoryPlan) [][]string {
+	req := plan.GetRequestedParams()
+	rec := plan.GetRecommendedParams()
+	eff := plan.GetEffectiveParams()
+	if len(eff) == 0 {
+		eff = plan.GetParams()
+	}
+	keys := map[string]bool{}
+	for k := range rec {
+		keys[k] = true
+	}
+	for k := range req {
+		if _, isRec := rec[k]; isRec || k == "n_cpu_moe" || k == "n_gpu_layers" || k == "cpu_moe" || k == "n_ctx" || k == "kv_offload" || k == "moe_cache_mib" {
+			keys[k] = true
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var rows [][]string
+	show := false
+	for _, k := range slices.Sorted(maps.Keys(keys)) {
+		rq, ef, rc := req[k], eff[k], rec[k]
+		if rq != "" || (rc != "" && ef != rc) {
+			show = true
+		}
+		rows = append(rows, []string{k, orDash(rq), orDash(ef), orDash(rc)})
+	}
+	if !show {
+		return nil
+	}
+	return rows
+}
+
+func renderAllocation(w io.Writer, alloc *v1.AllocationComparison) {
+	section(w, "allocation")
+	if alloc.GetSummary() != "" {
+		fmt.Fprintln(w, alloc.GetSummary())
+	}
+	var rows [][]string
+	add := func(label string, d *v1.AllocationDelta) {
+		if d == nil {
+			return
+		}
+		errText := "-"
+		if d.GetEstimatedBytes() > 0 {
+			errText = fmt.Sprintf("%+.1f%%", d.GetErrorPercent())
+		}
+		rows = append(rows, []string{label, estimate.Human(d.GetEstimatedBytes()), estimate.Human(d.GetMeasuredBytes()), formatSignedBytesDelta(d.GetDeltaBytes()), errText})
+	}
+	add("device total", alloc.GetDeviceTotal())
+	add("host total", alloc.GetHostTotal())
+	add("device weights", alloc.GetDeviceWeights())
+	add("host weights", alloc.GetHostWeights())
+	add("device cache", alloc.GetDeviceCache())
+	add("host cache", alloc.GetHostCache())
+	add("device compute", alloc.GetDeviceCompute())
+	for _, d := range alloc.GetDetails() {
+		add(d.GetKey(), d)
+	}
+	if len(rows) > 0 {
+		table(w, []string{"CATEGORY", "ESTIMATED", "MEASURED", "DELTA", "ERROR"}, rows)
+	}
+	if alloc.GetWeightsMismatch() {
+		fmt.Fprintln(w, "warning: measured weight allocation diverges from planned placement")
+	}
+}
+
+func formatSignedBytesDelta(delta int64) string {
+	if delta < 0 {
+		return "-" + estimate.Human(uint64(-delta))
+	}
+	return "+" + estimate.Human(uint64(delta))
+}
+
+func formatLayerRanges(layers []int32) string {
+	if len(layers) == 0 {
+		return ""
+	}
+	sorted := slices.Clone(layers)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+	var parts []string
+	start, prev := sorted[0], sorted[0]
+	flush := func() {
+		if start == prev {
+			parts = append(parts, strconv.Itoa(int(start)))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d-%d", start, prev))
+		}
+	}
+	for _, cur := range sorted[1:] {
+		if cur == prev+1 {
+			prev = cur
+			continue
+		}
+		flush()
+		start, prev = cur, cur
+	}
+	flush()
+	return strings.Join(parts, ",")
+}
+
 // renderAffinityReport prints process CPU, CCD, and NUMA placement details and warnings.
 func renderAffinityReport(w io.Writer, aff *v1.AffinityReport) {
 	section(w, "affinity")
@@ -306,30 +469,60 @@ func renderAffinityReport(w io.Writer, aff *v1.AffinityReport) {
 		[]string{"observed cpus", orDash(aff.GetObservedCpus())},
 		[]string{"observed policy", orDash(aff.GetObservedMemoryPolicy())},
 	)
-	if len(aff.GetMemoryNodes()) > 0 {
+	hasTargets := len(aff.GetTargetNodes()) > 0
+	if hasTargets && len(aff.GetMemoryNodes()) > 0 {
 		affRows = append(affRows, []string{"local memory", fmt.Sprintf("%.1f%% (anon %.1f%%)", aff.GetLocalMemoryRatio()*100, aff.GetLocalAnonRatio()*100)})
 	}
 	if aff.GetPeakRssBytes() > 0 {
-		peakStr := fmt.Sprintf("%s (%.1f%% local", estimate.Human(aff.GetPeakRssBytes()), aff.GetPeakRssLocalRatio()*100)
-		if aff.GetMinLocalRatioAfterWarmup() > 0 {
-			peakStr += fmt.Sprintf(", min post-warmup %.1f%%", aff.GetMinLocalRatioAfterWarmup()*100)
+		var details []string
+		if hasTargets {
+			details = append(details, fmt.Sprintf("%.1f%% local", aff.GetPeakRssLocalRatio()*100))
+			if aff.GetMinLocalRatioAfterWarmup() > 0 {
+				details = append(details, fmt.Sprintf("min post-warmup %.1f%%", aff.GetMinLocalRatioAfterWarmup()*100))
+			}
 		}
 		if aff.GetResidencySamples() > 0 {
-			peakStr += fmt.Sprintf(", %d samples", aff.GetResidencySamples())
+			details = append(details, fmt.Sprintf("%d samples", aff.GetResidencySamples()))
 		}
-		peakStr += ")"
+		peakStr := estimate.Human(aff.GetPeakRssBytes())
+		if len(details) > 0 {
+			peakStr += " (" + strings.Join(details, ", ") + ")"
+		}
 		affRows = append(affRows, []string{"peak rss", peakStr})
+	}
+	if aff.GetSteadyStateRssBytes() > 0 {
+		steadyStr := estimate.Human(aff.GetSteadyStateRssBytes())
+		if hasTargets {
+			steadyStr = fmt.Sprintf("%s (%.1f%% local)", steadyStr, aff.GetSteadyStateLocalRatio()*100)
+		}
+		affRows = append(affRows, []string{"steady-state rss", steadyStr})
 	}
 	if aff.GetDetail() != "" {
 		affRows = append(affRows, []string{"detail", aff.GetDetail()})
 	}
 	table(w, nil, affRows)
 	if len(aff.GetMemoryNodes()) > 0 {
+		steadyByNode := map[uint32]*v1.NumaMemory{}
+		for _, nm := range aff.GetSteadyStateMemoryNodes() {
+			steadyByNode[nm.GetNode()] = nm
+		}
 		var memRows [][]string
 		for _, nm := range aff.GetMemoryNodes() {
-			memRows = append(memRows, []string{strconv.FormatUint(uint64(nm.GetNode()), 10), estimate.Human(nm.GetBytes()), estimate.Human(nm.GetAnonBytes()), estimate.Human(nm.GetFileBytes())})
+			row := []string{strconv.FormatUint(uint64(nm.GetNode()), 10), estimate.Human(nm.GetBytes()), estimate.Human(nm.GetAnonBytes()), estimate.Human(nm.GetFileBytes())}
+			if len(steadyByNode) > 0 {
+				if sn := steadyByNode[nm.GetNode()]; sn != nil {
+					row = append(row, estimate.Human(sn.GetBytes()))
+				} else {
+					row = append(row, "-")
+				}
+			}
+			memRows = append(memRows, row)
 		}
-		table(w, []string{"NUMA NODE", "TOTAL", "ANON", "FILE"}, memRows)
+		headers := []string{"NUMA NODE", "TOTAL", "ANON", "FILE"}
+		if len(steadyByNode) > 0 {
+			headers = append(headers, "STEADY-STATE")
+		}
+		table(w, headers, memRows)
 	}
 	for _, warn := range aff.GetWarnings() {
 		fmt.Fprintf(w, "warning: %s\n", warn)

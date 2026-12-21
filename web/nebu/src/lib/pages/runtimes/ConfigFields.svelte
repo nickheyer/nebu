@@ -8,7 +8,7 @@
 	import Switch from '#lib/ui/fields/Switch.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
 
-	let { fields, values = $bindable({}), disabled = false }: { fields: ConfigField[]; values?: Record<string, string>; disabled?: boolean } = $props();
+	let { fields, values = $bindable({}), secretSet = $bindable<string[]>([]), disabled = false }: { fields: ConfigField[]; values?: Record<string, string>; secretSet?: string[]; disabled?: boolean } = $props();
 
 	$effect(() => {
 		for (const f of fields) {
@@ -40,7 +40,15 @@
 			{:else if f.type === ConfigType.PATH}
 				<Path value={values[f.name] ?? ''} label={f.label || f.name} info={f.description || undefined} {disabled} onchange={(v) => (values[f.name] = v)} />
 			{:else if f.type === ConfigType.SECRET}
-				<Secret bind:value={() => values[f.name] ?? '', (v) => (values[f.name] = v)} label={f.label || f.name} info={f.description || undefined} {disabled} />
+				<Secret
+					bind:value={() => values[f.name] ?? '', (v) => (values[f.name] = v)}
+					set={secretSet.includes(f.name)}
+					required={f.required && !secretSet.includes(f.name)}
+					onclear={secretSet.includes(f.name) ? () => (secretSet = secretSet.filter((k) => k !== f.name)) : undefined}
+					label={f.label || f.name}
+					info={f.description || undefined}
+					{disabled}
+				/>
 			{:else}
 				<Text value={values[f.name] ?? ''} label={f.label || f.name} info={f.description || undefined} type={f.type === ConfigType.URL ? 'url' : 'text'} required={f.required} {disabled} onchange={(v) => (values[f.name] = v)} />
 			{/if}

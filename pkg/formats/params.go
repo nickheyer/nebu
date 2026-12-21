@@ -2,6 +2,7 @@ package formats
 
 import (
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -40,6 +41,24 @@ type Params struct {
 	HeadsKVLayers []float64
 	// Whether each layer keeps a sliding window, when the header marks them layer by layer
 	SlidingLayers []bool
+	// Leading dense layers before routed MoE layers begin.
+	LeadingDenseBlocks float64
+	// Zero-indexed stride between routed MoE layers (layer i is MoE when i%freq == 0).
+	MoeLayerFreq float64
+	// One-indexed stride between routed MoE layers (layer i is MoE when (i+1)%step == 0).
+	MoeLayerStep float64
+	// Feed-forward widths per layer when headers specify them per layer; zero marks layers without FFN.
+	FeedForwardLayers []float64
+	// Sorted layer indices that use dense MLP layers instead of routed experts.
+	MLPOnlyLayers []int32
+	// State dimension per SSM or GDP head (S_k).
+	SSMStateSize float64
+	// Total value dimension across all SSM or GDP heads in a recurrent layer.
+	SSMInnerSize float64
+	// Group or head count for SSM or GDP state layers.
+	SSMGroupCount float64
+	// Householder reflection count for GDP recurrent layers (for example, 3 for GDP3).
+	SSMHouseholderCount float64
 }
 
 // Fills the parameters that follow from others, layersSeen being the layers counted among the tensors
@@ -103,6 +122,22 @@ func (p Params) Map() map[string]float64 {
 			put(slidingKey+strconv.Itoa(il), 1)
 		}
 	}
+	put("leading_dense_blocks", p.LeadingDenseBlocks)
+	put("moe_layer_freq", p.MoeLayerFreq)
+	put("moe_layer_step", p.MoeLayerStep)
+	put("n_ff_layers", float64(len(p.FeedForwardLayers)))
+	for il, n := range p.FeedForwardLayers {
+		put(feedForwardKey+strconv.Itoa(il), n)
+	}
+	for _, il := range p.MLPOnlyLayers {
+		if il >= 0 {
+			put(mlpOnlyKey+strconv.Itoa(int(il)), 1)
+		}
+	}
+	put("ssm_state_size", p.SSMStateSize)
+	put("ssm_inner_size", p.SSMInnerSize)
+	put("ssm_group_count", p.SSMGroupCount)
+	put("ssm_householder_count", p.SSMHouseholderCount)
 	return out
 }
 
@@ -112,34 +147,84 @@ const headsKVKey = "n_head_kv."
 // Prefix of the per layer sliding window marks in the map, one key per layer that keeps a window
 const slidingKey = "swa."
 
+// Prefix of per-layer feed-forward widths in the map.
+const feedForwardKey = "n_ff."
+
+// Prefix of dense-only layer marks in the map.
+const mlpOnlyKey = "mlp_only."
+
 // Reads the parameters back from the map a descriptor carries
 func ParamsOf(m map[string]float64) Params {
 	return Params{
-		Layers:            m["n_layer"],
-		Embedding:         m["n_embd"],
-		Heads:             m["n_head"],
-		HeadsKV:           m["n_head_kv"],
-		HeadDim:           m["head_dim"],
-		HeadDimV:          m["head_dim_v"],
-		ContextTrain:      m["n_ctx_train"],
-		AttentionInterval: m["attn_interval"],
-		Vocab:             m["n_vocab"],
-		Experts:           m["n_expert"],
-		ExpertsUsed:       m["n_expert_used"],
-		DraftLayers:       m["n_layer_draft"],
-		KVLoraRank:        m["kv_lora_rank"],
-		RopeDim:           m["rope_dim"],
-		SlidingWindow:     m["n_swa"],
-		SlidingPattern:    m["swa_pattern"],
-		NoSliding:         m["no_swa"] != 0,
-		HeadDimSWA:        m["head_dim_swa"],
-		HeadDimVSWA:       m["head_dim_v_swa"],
-		LoopStart:         m["loop_start"],
-		LoopEnd:           m["loop_end"],
-		LoopCount:         m["loop_count"],
-		HeadsKVLayers:     headsKVLayers(m),
-		SlidingLayers:     slidingLayers(m),
+		Layers:              m["n_layer"],
+		Embedding:           m["n_embd"],
+		Heads:               m["n_head"],
+		HeadsKV:             m["n_head_kv"],
+		HeadDim:             m["head_dim"],
+		HeadDimV:            m["head_dim_v"],
+		ContextTrain:        m["n_ctx_train"],
+		AttentionInterval:   m["attn_interval"],
+		Vocab:               m["n_vocab"],
+		Experts:             m["n_expert"],
+		ExpertsUsed:         m["n_expert_used"],
+		DraftLayers:         m["n_layer_draft"],
+		KVLoraRank:          m["kv_lora_rank"],
+		RopeDim:             m["rope_dim"],
+		SlidingWindow:       m["n_swa"],
+		SlidingPattern:      m["swa_pattern"],
+		NoSliding:           m["no_swa"] != 0,
+		HeadDimSWA:          m["head_dim_swa"],
+		HeadDimVSWA:         m["head_dim_v_swa"],
+		LoopStart:           m["loop_start"],
+		LoopEnd:             m["loop_end"],
+		LoopCount:           m["loop_count"],
+		HeadsKVLayers:       headsKVLayers(m),
+		SlidingLayers:       slidingLayers(m),
+		LeadingDenseBlocks:  m["leading_dense_blocks"],
+		MoeLayerFreq:        m["moe_layer_freq"],
+		MoeLayerStep:        m["moe_layer_step"],
+		FeedForwardLayers:   feedForwardLayers(m),
+		MLPOnlyLayers:       mlpOnlyLayers(m),
+		SSMStateSize:        m["ssm_state_size"],
+		SSMInnerSize:        m["ssm_inner_size"],
+		SSMGroupCount:       m["ssm_group_count"],
+		SSMHouseholderCount: m["ssm_householder_count"],
 	}
+}
+
+func feedForwardLayers(m map[string]float64) []float64 {
+	n := int(m["n_ff_layers"])
+	if n <= 0 {
+		return nil
+	}
+	out := make([]float64, n)
+	for k, v := range m {
+		if rest, ok := strings.CutPrefix(k, feedForwardKey); ok {
+			if il, err := strconv.Atoi(rest); err == nil && il >= 0 && il < n {
+				out[il] = v
+			}
+		}
+	}
+	return out
+}
+
+func mlpOnlyLayers(m map[string]float64) []int32 {
+	var out []int32
+	for k, v := range m {
+		if v == 0 {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(k, mlpOnlyKey); ok {
+			if il, err := strconv.Atoi(rest); err == nil && il >= 0 {
+				out = append(out, int32(il))
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // Rebuilds the per layer sliding window marks, layers absent from the map keeping the full context
@@ -215,4 +300,27 @@ func Marks(list string) []bool {
 		}
 	}
 	return out
+}
+
+// IntList parses a comma-separated list of non-negative integers into sorted unique layer indices.
+func IntList(list string) []int32 {
+	trimmed := strings.TrimSpace(list)
+	if trimmed == "" {
+		return nil
+	}
+	parts := strings.Split(trimmed, ",")
+	out := make([]int32, 0, len(parts))
+	for _, part := range parts {
+		s := strings.TrimSpace(part)
+		if s == "" {
+			return nil
+		}
+		n, err := strconv.ParseInt(s, 10, 32)
+		if err != nil || n < 0 {
+			return nil
+		}
+		out = append(out, int32(n))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }

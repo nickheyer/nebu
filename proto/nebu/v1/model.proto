@@ -159,6 +159,8 @@ message Descriptor {
   repeated string generates = 13;
   // Every kind the model is when it is more than one, kind first: a speech model that also transcribes names both.
   repeated ModelKind kinds = 14;
+  // Sorted layer indices holding routed MoE expert weights.
+  repeated int32 expert_layers = 15;
 }
 
 // Supported weight format and display metadata.

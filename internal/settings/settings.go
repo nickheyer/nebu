@@ -16,6 +16,7 @@ import (
 	"github.com/nickheyer/nebu/internal/tools"
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -83,14 +84,41 @@ func follow(next, base *v1.Settings) {
 	}
 }
 
-// What the config file gives every setting left unset, a copy
+// Sanitize returns a copy of s with tool server secrets omitted, configured
+// indicators set, webhook URLs redacted, and secret runtime default values masked.
+func Sanitize(s *v1.Settings) *v1.Settings {
+	if s == nil {
+		return nil
+	}
+	out := proto.Clone(s).(*v1.Settings)
+	for i, ts := range out.ToolServers {
+		out.ToolServers[i] = tools.SanitizeToolServer(ts)
+	}
+	for _, w := range out.GetNotifications().GetWebhooks() {
+		w.UrlSet = w.GetUrl() != "" || w.GetUrlSet()
+		if w.Url != "" {
+			w.Url = redact.URL(w.Url)
+		}
+	}
+	for _, d := range out.GetRuntimeDefaults() {
+		d.Params = redact.Params(d.GetParams())
+	}
+	return out
+}
+
+// What the config file gives every setting left unset, a sanitized copy.
 func (m *Manager) Base() *v1.Settings {
+	return Sanitize(m.BaseRaw())
+}
+
+// BaseRaw returns an unsanitized copy of the config file defaults for internal daemon callers.
+func (m *Manager) BaseRaw() *v1.Settings {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return proto.Clone(m.base).(*v1.Settings)
 }
 
-// The settings in force, the stored ones over the config file's
+// The settings in force, the stored ones over the config file's (unsanitized, for internal daemon consumers).
 func (m *Manager) Effective() *v1.Settings {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -109,7 +137,7 @@ func (m *Manager) Rebase(base *v1.Settings) error {
 	}
 	m.mu.Lock()
 	m.base = proto.Clone(base).(*v1.Settings)
-	shown := proto.Clone(m.current).(*v1.Settings)
+	shown := Sanitize(m.current)
 	m.mu.Unlock()
 	if m.Events != nil {
 		m.Events.Publish(v1.EventKind_EVENT_KIND_SETTINGS, v1.EventAction_EVENT_ACTION_UPDATED, ID, shown)
@@ -171,8 +199,13 @@ func (m *Manager) legacySearch(ctx context.Context, s *v1.Settings) (*v1.ToolSer
 	return &v1.ToolServer{Name: name, Enabled: true, Kind: v1.ToolServerKind_TOOL_SERVER_KIND_SEARCH, Provider: w.Provider, SearxngUrl: w.SearxngURL, BraveKey: w.BraveKey}, nil
 }
 
-// A copy of the settings
+// A sanitized copy of the settings.
 func (m *Manager) Get() *v1.Settings {
+	return Sanitize(m.GetRaw())
+}
+
+// GetRaw returns an unsanitized copy of the stored settings for internal daemon callers.
+func (m *Manager) GetRaw() *v1.Settings {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return proto.Clone(m.current).(*v1.Settings)
@@ -213,9 +246,12 @@ func tidyDefaults(in map[string]*v1.RuntimeDefaults) map[string]*v1.RuntimeDefau
 	return out
 }
 
-// Replaces the settings after checking them, keeping a tool server something attaches
+// Replaces the settings after merging preserved secrets and checking them, keeping a tool server something attaches
 func (m *Manager) Update(ctx context.Context, in *v1.Settings) (*v1.Settings, error) {
 	next := proto.Clone(in).(*v1.Settings)
+	prev := m.GetRaw()
+	base := m.BaseRaw()
+	preserveSecrets(next, prev, base)
 	next.HostLabel = strings.Join(strings.Fields(next.GetHostLabel()), " ")
 	next.RuntimeDefaults = tidyDefaults(next.GetRuntimeDefaults())
 	if utf8.RuneCountInString(next.GetHostLabel()) > labelMax {
@@ -224,13 +260,12 @@ func (m *Manager) Update(ctx context.Context, in *v1.Settings) (*v1.Settings, er
 	if err := tools.Check(next.ToolServers); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrSetting, err)
 	}
-	if err := m.removable(next); err != nil {
+	if err := m.removable(next, prev); err != nil {
 		return nil, err
 	}
 	if err := tidySections(next); err != nil {
 		return nil, err
 	}
-	base := m.Base()
 	follow(next, base)
 	effective := merge(next, base)
 	if m.Check != nil {
@@ -252,11 +287,160 @@ func (m *Manager) Update(ctx context.Context, in *v1.Settings) (*v1.Settings, er
 	if m.OnUpdate != nil {
 		m.OnUpdate(ctx, proto.Clone(next).(*v1.Settings))
 	}
-	shown := proto.Clone(next).(*v1.Settings)
+	shown := Sanitize(next)
 	if m.Events != nil {
 		m.Events.Publish(v1.EventKind_EVENT_KIND_SETTINGS, v1.EventAction_EVENT_ACTION_UPDATED, ID, shown)
 	}
 	return shown, nil
+}
+
+// preserveSecrets merges stored raw secrets into incoming sanitized settings before validation and persistence.
+func preserveSecrets(next, prev, base *v1.Settings) {
+	tsByID := map[string]*v1.ToolServer{}
+	tsByName := map[string]*v1.ToolServer{}
+	for _, ts := range prev.GetToolServers() {
+		if ts.GetId() != "" {
+			tsByID[ts.GetId()] = ts
+		}
+		if ts.GetName() != "" {
+			tsByName[ts.GetName()] = ts
+		}
+	}
+	for _, ts := range next.ToolServers {
+		var existing *v1.ToolServer
+		if ts.GetId() != "" {
+			existing = tsByID[ts.GetId()]
+		} else {
+			existing = tsByName[strings.TrimSpace(ts.GetName())]
+		}
+		if existing != nil {
+			if strings.TrimSpace(ts.GetBraveKey()) == "" && ts.GetBraveKeySet() {
+				ts.BraveKey = existing.GetBraveKey()
+			}
+			ts.Env = mergeSecretMap(existing.GetEnv(), ts.GetEnv(), ts.GetEnvKeysSet())
+			ts.Headers = mergeSecretMap(existing.GetHeaders(), ts.GetHeaders(), ts.GetHeaderKeysSet())
+			if u := strings.TrimSpace(ts.GetUrl()); u != "" && existing.GetUrl() != "" && u == redact.URL(existing.GetUrl()) {
+				ts.Url = existing.GetUrl()
+			}
+			if su := strings.TrimRight(strings.TrimSpace(ts.GetSearxngUrl()), "/"); su != "" && existing.GetSearxngUrl() != "" && su == strings.TrimRight(redact.URL(existing.GetSearxngUrl()), "/") {
+				ts.SearxngUrl = existing.GetSearxngUrl()
+			}
+			if len(ts.GetArgs()) > 0 && len(existing.GetArgs()) > 0 {
+				ts.Args = preserveArgs(ts.GetArgs(), existing.GetArgs())
+			}
+		}
+		ts.BraveKeySet = false
+		ts.EnvKeysSet = nil
+		ts.HeaderKeysSet = nil
+	}
+
+	hookByID := map[string]*v1.Webhook{}
+	for _, w := range base.GetNotifications().GetWebhooks() {
+		if w.GetId() != "" {
+			hookByID[w.GetId()] = w
+		}
+	}
+	for _, w := range prev.GetNotifications().GetWebhooks() {
+		if w.GetId() != "" {
+			hookByID[w.GetId()] = w
+		}
+	}
+	for _, w := range next.GetNotifications().GetWebhooks() {
+		if w.GetId() != "" {
+			if existing := hookByID[w.GetId()]; existing != nil {
+				u := strings.TrimSpace(w.GetUrl())
+				redacted := redact.URL(existing.GetUrl())
+				if (w.GetUrlSet() && (u == "" || u == redacted)) || (u != "" && u == redacted) {
+					w.Url = existing.GetUrl()
+				}
+			}
+		}
+		w.UrlSet = false
+	}
+
+	for rtID, d := range next.GetRuntimeDefaults() {
+		prevD := prev.GetRuntimeDefaults()[rtID]
+		if prevD == nil {
+			continue
+		}
+		for k, v := range d.GetParams() {
+			if old, ok := prevD.GetParams()[k]; ok && old != "" {
+				if v == redact.Placeholder || v == redact.Params(map[string]string{k: old})[k] {
+					d.Params[k] = old
+				}
+			}
+		}
+	}
+}
+
+func mergeSecretMap(existing, incoming map[string]string, keptKeys []string) map[string]string {
+	merged := map[string]string{}
+	for _, k := range keptKeys {
+		if v, ok := existing[k]; ok {
+			merged[k] = v
+		}
+	}
+	for k, v := range incoming {
+		if v == redact.Placeholder {
+			if old, ok := existing[k]; ok {
+				merged[k] = old
+			}
+			continue
+		}
+		if v != "" {
+			merged[k] = v
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+// preserveArgs restores secret CLI flag values and inline redacted tokens from
+// existing when incoming retains their redacted placeholders alongside edited args.
+func preserveArgs(incoming, existing []string) []string {
+	redactedExisting := redact.Args(existing)
+	if slices.Equal(incoming, redactedExisting) {
+		return slices.Clone(existing)
+	}
+	flagVals := map[string][]string{}
+	tokenVals := map[string][]string{}
+	for i := 0; i < len(existing); i++ {
+		if i+1 < len(existing) &&
+			strings.HasPrefix(existing[i], "-") &&
+			!strings.Contains(existing[i], "=") &&
+			redactedExisting[i] == existing[i] &&
+			redactedExisting[i+1] == redact.Placeholder &&
+			existing[i+1] != redact.Placeholder {
+			flagVals[existing[i]] = append(flagVals[existing[i]], existing[i+1])
+			i++
+			continue
+		}
+		if redactedExisting[i] != existing[i] {
+			tokenVals[redactedExisting[i]] = append(tokenVals[redactedExisting[i]], existing[i])
+		}
+	}
+	out := make([]string, 0, len(incoming))
+	for i := 0; i < len(incoming); i++ {
+		if i+1 < len(incoming) && incoming[i+1] == redact.Placeholder {
+			if vals := flagVals[incoming[i]]; len(vals) > 0 {
+				out = append(out, incoming[i], vals[0])
+				flagVals[incoming[i]] = vals[1:]
+				i++
+				continue
+			}
+		}
+		if strings.Contains(incoming[i], redact.Placeholder) {
+			if vals := tokenVals[incoming[i]]; len(vals) > 0 {
+				out = append(out, vals[0])
+				tokenVals[incoming[i]] = vals[1:]
+				continue
+			}
+		}
+		out = append(out, incoming[i])
+	}
+	return out
 }
 
 // Trims a webhook and refuses one without a name, an http or https URL with a host, or an event, the format defaulting to the event document
@@ -336,7 +520,7 @@ func trimmed(in []string) []string {
 }
 
 // Refuses dropping a tool server something still attaches
-func (m *Manager) removable(next *v1.Settings) error {
+func (m *Manager) removable(next, prev *v1.Settings) error {
 	if m.Referenced == nil {
 		return nil
 	}
@@ -344,7 +528,7 @@ func (m *Manager) removable(next *v1.Settings) error {
 	for _, t := range next.GetToolServers() {
 		keep[t.GetName()] = true
 	}
-	for _, t := range m.Get().GetToolServers() {
+	for _, t := range prev.GetToolServers() {
 		if keep[t.GetName()] {
 			continue
 		}

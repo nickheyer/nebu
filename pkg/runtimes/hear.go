@@ -102,7 +102,7 @@ func (Hear) Params() []*v1.Param {
 		{Name: "threads", Label: "Threads", Type: v1.ParamType_PARAM_TYPE_INT, Min: 1, Step: 1, Group: "Compute", Flag: "--threads", Placeholder: "by ONNX Runtime",
 			Description: "CPU threads per graph"},
 		{Name: hearLibrary, Label: "ONNX Runtime", Type: v1.ParamType_PARAM_TYPE_PATH, Group: "Compute", Flag: "--library", Placeholder: "the install's own, else the host's",
-			Description: "ONNX Runtime's shared library, release 1.23 or later, such as /usr/lib/libonnxruntime.so"},
+			Description: "Path to libonnxruntime shared library (1.23+)"},
 	}
 }
 

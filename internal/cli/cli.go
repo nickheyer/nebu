@@ -80,6 +80,7 @@ func commands() []command {
 			{name: "list", summary: "list runtimes and host compatibility", run: runRuntimes, local: true},
 			{name: "show", summary: "show a runtime and its params", run: runRuntimesShow, local: true},
 			{name: "installs", summary: "list installs", run: runRuntimesInstalls, local: true},
+			{name: "inspect", summary: "run a read-only diagnostic query on an install", run: runRuntimesInspect, local: true},
 			{name: "adopt", summary: "record a binary already on the host", run: runRuntimesAdopt, local: true},
 			{name: "install", summary: "install a runtime", run: runRuntimesInstall, local: true},
 			{name: "remove", summary: "remove an install", run: runRuntimesRemove, local: true},
@@ -241,6 +242,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	defer closer.Close()
+	slog.SetDefault(log)
 	e := &env{cmd: cmd, cfg: cfg, log: log, level: level, configPath: *configPath, recent: recent, out: stdout, errw: stderr, in: os.Stdin, json: *jsonOut}
 	defer e.close()
 	if err := cmd.run(ctx, e, cmdArgs); err != nil {

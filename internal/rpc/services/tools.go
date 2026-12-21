@@ -13,6 +13,7 @@ import (
 	"github.com/nickheyer/nebu/internal/tools"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/text"
 )
 
@@ -24,10 +25,14 @@ var _ nebuv1connect.ToolServiceHandler = (*ToolService)(nil)
 type ToolService struct {
 	tools *tools.Registry
 	mesh  *mesh.Manager
+	log   *slog.Logger
 }
 
-func NewToolService(r *tools.Registry, m *mesh.Manager) *ToolService {
-	return &ToolService{tools: r, mesh: m}
+func NewToolService(r *tools.Registry, m *mesh.Manager, log *slog.Logger) *ToolService {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &ToolService{tools: r, mesh: m, log: log}
 }
 
 // Lists this node's tool servers and every reachable member's when asked, node qualified
@@ -51,15 +56,17 @@ func (s *ToolService) ListToolServers(ctx context.Context, req *connect.Request[
 				defer cancel()
 				cl, err := s.mesh.Client(pctx, n.GetId())
 				if err != nil {
-					slog.Warn("tool server list: mesh peer dial failed", "node", n.GetId(), "err", err)
+					s.log.Warn("tool server list: mesh peer dial failed", "node", n.GetId(), "err", err)
 					return
 				}
 				resp, err := nebuv1connect.NewToolServiceClient(cl.HTTP, cl.Base).ListToolServers(pctx, connect.NewRequest(&v1.ListToolServersRequest{}))
 				if err != nil {
-					slog.Warn("tool server list: mesh peer query failed", "node", n.GetId(), "err", err)
+					s.log.Warn("tool server list: mesh peer query failed", "node", n.GetId(), "err", err)
 					return
 				}
 				for _, st := range resp.Msg.GetServers() {
+					st.Server = tools.SanitizeToolServer(st.GetServer())
+					st.Error = redact.String(st.GetError())
 					st.NodeId, st.Ref = n.GetId(), n.GetId()+"/"+st.GetServer().GetName()
 					results[i] = append(results[i], st)
 				}
@@ -93,7 +100,7 @@ func (s *ToolService) CallTool(ctx context.Context, req *connect.Request[v1.Call
 		return nil, wrap(err)
 	}
 	if err != nil {
-		slog.Warn("tool call returned error with result", "tool", req.Msg.GetName(), "node", req.Msg.GetNodeId(), "err", err)
+		s.log.Warn("tool call returned error with result", "tool", req.Msg.GetName(), "node", req.Msg.GetNodeId(), "err", err)
 		res.Failed = true
 	}
 	return reply(&v1.CallToolResponse{Parts: tools.ToParts(res), Failed: res.Failed, TookMs: uint32(nowMillis() - start)}, nil)

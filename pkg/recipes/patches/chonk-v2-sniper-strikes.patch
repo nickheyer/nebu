@@ -1,0 +1,1114 @@
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+index 2faffda..6d60946 100644
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -214,6 +214,9 @@ struct common_speculative_impl {
+ 
+     virtual void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) = 0;
+ 
++    // (optional) notify implementation when its draft output is truncated after draft()
++    virtual void on_draft_truncated(llama_seq_id /*seq_id*/, size_t /*n_draft*/) {}
++
+     // (optional) serialize/restore per-seq internal state (e.g. eagle3's deferred boundary).
+     virtual bool get_state(llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) const { return false; }
+     virtual void set_state(llama_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {}
+@@ -2782,6 +2785,12 @@ struct common_speculative_impl_ngram_mod : public common_speculative_impl {
+         }
+     }
+ 
++    void on_draft_truncated(llama_seq_id seq_id, size_t n_draft) override {
++        if (seq_id >= 0 && seq_id < (llama_seq_id) sinfos.size()) {
++            sinfos[seq_id].n_draft_last = n_draft;
++        }
++    }
++
+     void accept(llama_seq_id seq_id, uint16_t n_accepted, bool is_other) override {
+         if (is_other) {
+             return;
+@@ -3643,6 +3652,49 @@ bool common_speculative_process(common_speculative * spec, const common_batch &
+     return result;
+ }
+ 
++static int common_speculative_bucket_draft_len(int len) {
++    static const std::vector<int> buckets = []() {
++        std::vector<int> out;
++        const char * env = std::getenv("LLAMA_SPEC_VERIFY_BUCKETS");
++        if (env == nullptr || *env == '\0') {
++            return out;
++        }
++        const char * p = env;
++        while (*p != '\0') {
++            while (*p == ' ' || *p == ',' || *p == ';') {
++                ++p;
++            }
++            if (*p == '\0') {
++                break;
++            }
++            char * end = nullptr;
++            const long v = std::strtol(p, &end, 10);
++            if (end == p) {
++                break;
++            }
++            if (v > 0 && v <= 1024) {
++                out.push_back((int) v);
++            }
++            p = end;
++        }
++        std::sort(out.begin(), out.end());
++        out.erase(std::unique(out.begin(), out.end()), out.end());
++        return out;
++    }();
++    if (buckets.empty() || len <= buckets.front()) {
++        return len;
++    }
++    int best = buckets.front();
++    for (int b : buckets) {
++        if (b <= len) {
++            best = b;
++        } else {
++            break;
++        }
++    }
++    return best;
++}
++
+ void common_speculative_draft(common_speculative * spec) {
+     if (spec == nullptr) {
+         return;
+@@ -3688,6 +3740,8 @@ void common_speculative_draft(common_speculative * spec) {
+             if (dp.drafting && !result.empty()) {
+                 dp.drafting = false;
+ 
++                const size_t n_draft_raw = result.size();
++
+                 if (dp.n_max > 0) {
+                     if (!result.empty() && (int) result.size() > dp.n_max) {
+                         SPC_DBG("truncating draft to %d tokens\n", dp.n_max);
+@@ -3700,6 +3754,26 @@ void common_speculative_draft(common_speculative * spec) {
+                     }
+                 }
+ 
++                if (!result.empty()) {
++                    const int bucketed = common_speculative_bucket_draft_len((int) result.size());
++                    if (bucketed > 0 && bucketed < (int) result.size()) {
++                        SPC_DBG("bucketing draft from %zu to %d tokens\n", result.size(), bucketed);
++                        result.resize(bucketed);
++                        if (dp.result_q && (int) dp.result_q->size() > bucketed) {
++                            dp.result_q->resize(bucketed);
++                        }
++                    }
++                }
++
++                if (dp.result_q != nullptr) {
++                    auto & result_q = *dp.result_q;
++                    GGML_ASSERT(result_q.empty() || result_q.size() == result.size());
++                }
++
++                if (result.size() != n_draft_raw) {
++                    impl->on_draft_truncated(seq_id, result.size());
++                }
++
+                 if (!result.empty()) {
+                     SPC_DBG("called impl %s, hist size = %zu, call_count = %zu, gen = %zu\n",
+                             common_speculative_type_to_str(impl.get()->type).c_str(), dp.prompt->size(),
+diff --git a/ggml/include/ggml-cuda.h b/ggml/include/ggml-cuda.h
+index ba2ba10..11448c0 100644
+--- a/ggml/include/ggml-cuda.h
++++ b/ggml/include/ggml-cuda.h
+@@ -30,9 +30,11 @@ GGML_API void ggml_backend_sched_set_prefill(ggml_backend_sched_t sched,
+ struct ggml_cuda_prefill;
+ GGML_BACKEND_API struct ggml_cuda_prefill * ggml_cuda_prefill_new(ggml_backend_t backend, bool bounce);
+ GGML_BACKEND_API bool ggml_cuda_prefill_reset(struct ggml_cuda_prefill * p, bool bounce);
++GGML_BACKEND_API bool ggml_cuda_prefill_set_device(struct ggml_cuda_prefill * p);
+ GGML_BACKEND_API bool ggml_cuda_prefill_begin(struct ggml_cuda_prefill * p, int bank);
+ GGML_BACKEND_API bool ggml_cuda_prefill_copy(struct ggml_cuda_prefill * p, void * dst, const void * src,
+         size_t bytes, bool device, bool pinned);
++GGML_BACKEND_API bool ggml_cuda_prefill_flush(struct ggml_cuda_prefill * p);
+ GGML_BACKEND_API bool ggml_cuda_prefill_ready_up(struct ggml_cuda_prefill * p, int bank);
+ GGML_BACKEND_API bool ggml_cuda_prefill_wait_up(struct ggml_cuda_prefill * p, int bank);
+ GGML_BACKEND_API bool ggml_cuda_prefill_ready(struct ggml_cuda_prefill * p, int bank);
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+index 28e0980..8b1bd27 100644
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -2564,10 +2564,21 @@ static bool ggml_cuda_graph_uid_valid(ggml_backend_cuda_context * ctx, const voi
+     }
+     for (const auto & w : graph->watches) {
+         const ggml_tensor * node = cgraph->nodes[w.idx];
+-        const ggml_tensor * s    = w.mmid ? node->src[0] : ggml_cuda_convert_scratch(node);
+-        if (w.mmid ? (node->op != GGML_OP_MUL_MAT_ID || !s || s->data != w.data || s->buffer != w.buf)
+-                   : ((s ? s->data : nullptr) != w.data)) {
+-            return false;
++        if (w.kind == 1) {
++            const ggml_tensor * s = node->src[0];
++            if (node->op != GGML_OP_MUL_MAT_ID || !s || s->data != w.data || s->buffer != w.buf) {
++                return false;
++            }
++        } else if (w.kind == 2) {
++            const ggml_tensor * s = node->src[1];
++            if (node->op != GGML_OP_CUSTOM || !s || s->data != w.data || s->buffer != w.buf) {
++                return false;
++            }
++        } else {
++            const ggml_tensor * s = ggml_cuda_convert_scratch(node);
++            if ((s ? s->data : nullptr) != w.data) {
++                return false;
++            }
+         }
+     }
+     return true;
+@@ -2604,9 +2615,11 @@ static bool ggml_cuda_graph_update_required(ggml_backend_cuda_context * cuda_ctx
+             prop.extra_data = scratch->data;
+         }
+         if (multi && (cgraph->nodes[i]->op == GGML_OP_MUL || scratch)) {
+-            graph->watches.push_back({ i, false, scratch ? scratch->data : nullptr, nullptr });
++            graph->watches.push_back({ i, 0, scratch ? scratch->data : nullptr, nullptr });
+         } else if (multi && cgraph->nodes[i]->op == GGML_OP_MUL_MAT_ID && cgraph->nodes[i]->src[0]) {
+-            graph->watches.push_back({ i, true, cgraph->nodes[i]->src[0]->data, cgraph->nodes[i]->src[0]->buffer });
++            graph->watches.push_back({ i, 1, cgraph->nodes[i]->src[0]->data, cgraph->nodes[i]->src[0]->buffer });
++        } else if (multi && cgraph->nodes[i]->op == GGML_OP_CUSTOM && cgraph->nodes[i]->src[1]) {
++            graph->watches.push_back({ i, 2, cgraph->nodes[i]->src[1]->data, cgraph->nodes[i]->src[1]->buffer });
+         }
+ 
+         for (int j = 0; j < GGML_MAX_SRC; ++j) {
+@@ -2904,6 +2917,24 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
+ 
+                 ggml_cuda_internal_async_join(*cuda_ctx, node);
+ 
++                // With split-join enabled, a fused gate+up+GLU MUL_MAT_ID kernel reads both up and gate banks
++                // in one launch while down_exps continues streaming; join an adjacent sibling MUL_MAT_ID sharing
++                // the same fill ids before attempting fusion.
++                if (!ggml_cuda_fusion_disabled() && node->op == GGML_OP_MUL_MAT_ID && ggml_cuda_internal_async_open(*cuda_ctx)) {
++                    for (int sib_off : { 1, 2 }) {
++                        if (i + sib_off < cgraph->n_nodes) {
++                            const ggml_tensor * sib = cgraph->nodes[i + sib_off];
++                            if (sib->op == GGML_OP_MUL_MAT_ID && sib->src[2] == node->src[2]) {
++                                ggml_cuda_internal_async_join(*cuda_ctx, sib);
++                                break;
++                            }
++                            if (sib->op != GGML_OP_ADD_ID) {
++                                break;
++                            }
++                        }
++                    }
++                }
++
+                 int nodes_to_skip = ggml_cuda_fusion_disabled() ? 0 : ggml_cuda_try_fuse(cuda_ctx, cgraph, i);
+ 
+                 // only the first node of a fused group can join
+diff --git a/ggml/src/ggml-cuda/graph.cuh b/ggml/src/ggml-cuda/graph.cuh
+index 9ece4fb..00788ee 100644
+--- a/ggml/src/ggml-cuda/graph.cuh
++++ b/ggml/src/ggml-cuda/graph.cuh
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <cstdlib>
+ #include <unordered_map>
+ #include <utility>
+ #include <vector>
+@@ -56,7 +57,7 @@ struct ggml_cuda_graph {
+     uint64_t uid = 0;
+     uint64_t buffer_epoch = 0;
+     int64_t last_used_time = 0;
+-    struct watch_entry { int idx; bool mmid; const void * data; const void * buf; };
++    struct watch_entry { int idx; uint8_t kind; const void * data; const void * buf; };
+     std::vector<watch_entry> watches;
+     struct node_properties {
+         ggml_tensor node;
+@@ -235,14 +236,34 @@ struct ggml_cuda_graph_shapes {
+         uint64_t shape = 14695981039346656037ULL;
+         uint64_t used = 0, uid = 0, epoch = 0;
+     };
+-    // 64 slots hold 58 multi-split prompt subgraphs plus steady decode/verify/draft shapes without eviction.
+-    std::array<slot, 64> slots = {};
++    static constexpr size_t max_slots = 128;
++
++    static size_t active_slots() {
++        static const size_t limit = []() -> size_t {
++            const char * env = std::getenv("LLAMA_CUDA_GRAPH_SLOTS");
++            if (env == nullptr || *env == '\0') {
++                return max_slots;
++            }
++            char * end = nullptr;
++            const long val = std::strtol(env, &end, 10);
++            if (end != env && *end == '\0' && val > 0) {
++                return std::clamp<size_t>(size_t(val), 1, max_slots);
++            }
++            return max_slots;
++        }();
++        return limit;
++    }
++
++    // 128 slots hold multi-split prompt subgraphs plus steady decode/verify/draft/ngram shapes without eviction.
++    std::array<slot, max_slots> slots = {};
+     uint64_t clock = 0;
+     uint64_t buffer_epoch = 0;
+ 
+     const void * select(ggml_backend_cuda_context & ctx, ggml_cgraph * graph, ggml_cuda_graph_profile & profile) {
++        const size_t n_slots = active_slots();
+         if (graph->uid != 0) {
+-            for (auto & e : slots) {
++            for (size_t i = 0; i < n_slots; ++i) {
++                auto & e = slots[i];
+                 if (e.uid == graph->uid && e.epoch == buffer_epoch && e.first == graph->nodes[0] &&
+                     e.n_nodes == graph->n_nodes && ctx.cuda_graphs.count(&e) != 0) {
+                     e.used = ++clock;
+@@ -263,7 +284,8 @@ struct ggml_cuda_graph_shapes {
+         }
+         key.used = ++clock;
+         slot * victim = nullptr;
+-        for (auto & entry : slots) {
++        for (size_t i = 0; i < n_slots; ++i) {
++            auto & entry = slots[i];
+             if (ctx.cuda_graphs.count(&entry) == 0) {
+                 entry.used = entry.uid = entry.epoch = 0;
+             } else if (entry.first == key.first && entry.n_nodes == key.n_nodes && entry.shape == key.shape) {
+diff --git a/ggml/src/ggml-cuda/internal-ops.cu b/ggml/src/ggml-cuda/internal-ops.cu
+index a53c9f3..80e1d6a 100644
+--- a/ggml/src/ggml-cuda/internal-ops.cu
++++ b/ggml/src/ggml-cuda/internal-ops.cu
+@@ -101,8 +101,12 @@ ggml_cuda_prefill * ggml_cuda_prefill_new(ggml_backend_t backend, bool bounce) {
+     return p;
+ }
+ 
++bool ggml_cuda_prefill_set_device(ggml_cuda_prefill * p) {
++    return p && cudaSetDevice(p->device) == cudaSuccess;
++}
++
+ bool ggml_cuda_prefill_begin(ggml_cuda_prefill * p, int bank) {
+-    return cudaSetDevice(p->device) == cudaSuccess &&
++    return ggml_cuda_prefill_set_device(p) &&
+            cudaStreamWaitEvent(p->transfer, p->free_bank[bank], 0) == cudaSuccess;
+ }
+ 
+@@ -132,6 +136,14 @@ bool ggml_cuda_prefill_copy(ggml_cuda_prefill * p, void * dst, const void * src,
+     return true;
+ }
+ 
++bool ggml_cuda_prefill_flush(ggml_cuda_prefill * p) {
++    if (!ggml_cuda_prefill_set_device(p) || !p->transfer) {
++        return false;
++    }
++    const cudaError_t err = cudaStreamQuery(p->transfer);
++    return err == cudaSuccess || err == cudaErrorNotReady;
++}
++
+ bool ggml_cuda_prefill_ready_up(ggml_cuda_prefill * p, int bank) {
+     return cudaEventRecord(p->ready_up[bank], p->transfer) == cudaSuccess;
+ }
+@@ -832,10 +844,98 @@ static cudaStream_t cache_side_stream(ggml_cuda_internal_async & as, const int i
+     return as.streams[i];
+ }
+ 
++static bool cache_split_join_enabled() {
++    static const bool enabled = []() {
++        const char * env = std::getenv("LLAMA_MOE_CACHE_SPLIT_JOIN");
++        return env == nullptr || *env == '\0' || strcmp(env, "0") != 0;
++    }();
++    return enabled;
++}
++
++static bool cache_is_fill(const ggml_tensor * node) {
++    const char * id = ggml_internal_op_id(node);
++    return id != nullptr && strcmp(id, "ggml_internal_cache_fill") == 0;
++}
++
++static const ggml_tensor * cache_fill_unwrap(const ggml_tensor * src) {
++    if (ggml_cuda_is_view_or_noop(src) || cache_is_fill(src)) {
++        return src->src[0];
++    }
++    return nullptr;
++}
++
++static bool cache_node_depends_on_fill(const ggml_tensor * node, const ggml_tensor * fill_op) {
++    for (int j = 0; j < GGML_MAX_SRC; ++j) {
++        for (const ggml_tensor * src = node->src[j]; src != nullptr; src = cache_fill_unwrap(src)) {
++            if (src == fill_op) {
++                return true;
++            }
++        }
++    }
++    return false;
++}
++
++static bool cache_node_reads_rows(const ggml_tensor * node, const ggml_tensor * rows) {
++    for (int j = 0; j < GGML_MAX_SRC; ++j) {
++        for (const ggml_tensor * src = node->src[j]; src != nullptr; src = ggml_cuda_is_view_or_noop(src) ? src->src[0] : nullptr) {
++            if (cache_overlap(src, rows)) {
++                return true;
++            }
++        }
++    }
++    return false;
++}
++
++static int cache_pick_fill_stream(ggml_cuda_internal_async & as) {
++    for (int s = 0; s < CUDA_CACHE_FILL_STREAMS; ++s) {
++        bool busy = false;
++        for (const auto & f : as.fills) {
++            if (f.stream == s) {
++                busy = true;
++                break;
++            }
++        }
++        if (!busy) {
++            return s;
++        }
++    }
++    const int s = as.fill_next % CUDA_CACHE_FILL_STREAMS;
++    as.fill_next = (as.fill_next + 1) % CUDA_CACHE_FILL_STREAMS;
++    return s;
++}
++
++static void cache_join_fill_at(ggml_backend_cuda_context & ctx, size_t idx) {
++    ggml_cuda_internal_async & as = *ctx.internal_async;
++    const int stream_idx = as.fills[idx].stream;
++    cache_stream_wait(as, ctx.stream(), as.streams[stream_idx]);
++    as.fills.erase(as.fills.begin() + idx);
++}
++
++// Per-tensor split-join: wait only on open fills whose destination rows are read by node
++// (e.g. join up_exps before mul_mat_id(up) while down_exps continues streaming on its side stream).
++static bool cache_join_fill_for(ggml_backend_cuda_context & ctx, const ggml_tensor * node) {
++    ggml_cuda_internal_async & as = *ctx.internal_async;
++    bool joined = false;
++    for (size_t i = 0; i < as.fills.size(); ) {
++        if (cache_node_depends_on_fill(node, as.fills[i].op) &&
++                cache_node_reads_rows(node, as.fills[i].rows)) {
++            cache_join_fill_at(ctx, i);
++            joined = true;
++        } else {
++            ++i;
++        }
++    }
++    return joined;
++}
++
+ static void cache_join_fills(ggml_backend_cuda_context & ctx) {
+     ggml_cuda_internal_async & as = *ctx.internal_async;
+-    for (int i = 0; i < std::min<int>(as.fills.size(), CUDA_CACHE_FILL_STREAMS); ++i) {
+-        cache_stream_wait(as, ctx.stream(), as.streams[i]);
++    bool waited[CUDA_CACHE_FILL_STREAMS] = {};
++    for (const auto & f : as.fills) {
++        if (f.stream >= 0 && f.stream < CUDA_CACHE_FILL_STREAMS && !waited[f.stream]) {
++            cache_stream_wait(as, ctx.stream(), as.streams[f.stream]);
++            waited[f.stream] = true;
++        }
+     }
+     as.fills.clear();
+ }
+@@ -850,16 +950,23 @@ static void ggml_cuda_internal_cache_fill(ggml_backend_cuda_context & ctx, ggml_
+     GGML_ASSERT(host != nullptr);
+ 
+     // a copy to the rows of an open copy runs after it
+-    for (const ggml_tensor * open : as.fills) {
+-        if (cache_overlap(open->src[1], rows)) {
+-            cache_join_fills(ctx);
+-            break;
++    for (size_t i = 0; i < as.fills.size(); ) {
++        if (cache_overlap(as.fills[i].rows, rows)) {
++            if (cache_split_join_enabled()) {
++                cache_join_fill_at(ctx, i);
++            } else {
++                cache_join_fills(ctx);
++                break;
++            }
++        } else {
++            ++i;
+         }
+     }
+ 
+-    cudaStream_t side = cache_side_stream(as, as.fills.size() % CUDA_CACHE_FILL_STREAMS);
++    const int stream_idx = cache_pick_fill_stream(as);
++    cudaStream_t side = cache_side_stream(as, stream_idx);
+     cache_stream_wait(as, side, ctx.stream());
+-    as.fills.push_back(dst);
++    as.fills.push_back({ dst, rows, stream_idx });
+ 
+     // the result is the list, in place
+     const ggml_cuda_kernel_launch_params launch_params(dim3(cache_fill_ctas()), dim3(CUDA_CACHE_BLOCK_SIZE), 0, side);
+@@ -891,22 +998,19 @@ static void ggml_cuda_internal_cache_book(ggml_backend_cuda_context & ctx, ggml_
+     ggml_cuda_kernel_launch(cache_book, launch_params, st, il);
+ }
+ 
+-static bool cache_is_fill(const ggml_tensor * node) {
+-    const char * id = ggml_internal_op_id(node);
+-    return id != nullptr && strcmp(id, "ggml_internal_cache_fill") == 0;
+-}
+-
+ // true if the node takes the result of an open copy, also through views
+ // a copy that takes it only passes the list on
+ static bool cache_reads_fill(const ggml_cuda_internal_async & as, const ggml_tensor * node) {
+     if (cache_is_fill(node)) {
+         return false;
+     }
+-    for (int j = 0; j < GGML_MAX_SRC; ++j) {
+-        for (const ggml_tensor * src = node->src[j]; src != nullptr; src = ggml_cuda_is_view_or_noop(src) ? src->src[0] : nullptr) {
+-            if (std::find(as.fills.begin(), as.fills.end(), src) != as.fills.end()) {
+-                return true;
+-            }
++    const bool split = cache_split_join_enabled() && node->op == GGML_OP_MUL_MAT_ID;
++    for (const auto & f : as.fills) {
++        if (!cache_node_depends_on_fill(node, f.op)) {
++            continue;
++        }
++        if (!split || cache_node_reads_rows(node, f.rows)) {
++            return true;
+         }
+     }
+     return false;
+@@ -1248,13 +1352,31 @@ void ggml_cuda_internal_async_join(ggml_backend_cuda_context & ctx, const ggml_t
+         as.books.clear();
+     }
+ 
+-    // a node that takes the result of an open copy, or writes to the list that an open copy reads
+-    join = node == nullptr || cache_reads_fill(as, node);
+-    for (size_t i = 0; i < as.fills.size() && !join && !cache_is_fill(node); ++i) {
+-        join = cache_overlap(node, as.fills[i]);
+-    }
+-    if (join && !as.fills.empty()) {
+-        cache_join_fills(ctx);
++    // a node that takes the result of an open copy, or writes to the list or rows of an open copy
++    if (!as.fills.empty()) {
++        if (node == nullptr) {
++            cache_join_fills(ctx);
++        } else if (!cache_is_fill(node)) {
++            for (size_t i = 0; i < as.fills.size(); ) {
++                if (cache_overlap(node, as.fills[i].op) || cache_overlap(node, as.fills[i].rows)) {
++                    if (cache_split_join_enabled()) {
++                        cache_join_fill_at(ctx, i);
++                    } else {
++                        cache_join_fills(ctx);
++                        break;
++                    }
++                } else {
++                    ++i;
++                }
++            }
++            if (!as.fills.empty()) {
++                if (cache_split_join_enabled() && node->op == GGML_OP_MUL_MAT_ID) {
++                    (void) cache_join_fill_for(ctx, node);
++                } else if (cache_reads_fill(as, node)) {
++                    cache_join_fills(ctx);
++                }
++            }
++        }
+     }
+ 
+     // a node that takes the result of an open host call waits for its function
+diff --git a/ggml/src/ggml-cuda/internal-ops.cuh b/ggml/src/ggml-cuda/internal-ops.cuh
+index b706bec..414e8ea 100644
+--- a/ggml/src/ggml-cuda/internal-ops.cuh
++++ b/ggml/src/ggml-cuda/internal-ops.cuh
+@@ -18,7 +18,14 @@ struct ggml_cuda_internal_async {
+     cudaEvent_t  event      = nullptr;
+     cudaEvent_t  event_call = nullptr; // the arguments of the last host call are in host memory
+ 
+-    std::vector<const ggml_tensor *> fills; // copies that did not join yet, in turn on the first streams
++    struct open_fill {
++        const ggml_tensor * op     = nullptr; // ggml_internal_cache_fill op tensor (dst)
++        const ggml_tensor * rows   = nullptr; // dst->src[1], destination cache bank tensor
++        int                 stream = 0;       // side stream index in [0, CUDA_CACHE_FILL_STREAMS)
++    };
++
++    std::vector<open_fill>           fills; // copies that did not join yet, in turn on the first streams
++    int                              fill_next = 0;
+     std::vector<const ggml_tensor *> books; // book ops that did not join yet, on the stream after them
+     std::vector<const ggml_tensor *> calls; // host calls that did not join yet, on the last stream
+ 
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 65a41c8..6891d49 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -867,6 +867,21 @@ void llama_context::sched_new(const sched_params & params) {
+     sched_params_cur = params;
+ }
+ 
++static size_t moe_borrow_margin(size_t need) {
++    return std::max<size_t>(need/4, size_t(64) << 20);
++}
++
++static size_t moe_borrow_budget(size_t have, size_t need, size_t margin, bool check_vram, size_t avail, size_t total) {
++    // Leave room outside the compute buffer for the borrowed group's lookup state and long-context reallocs.
++    if (check_vram && (avail <= (size_t(256) << 20) || avail > total || total == SIZE_MAX)) {
++        return 0;
++    }
++    if (!need || have <= need || have - need <= margin) {
++        return 0;
++    }
++    return have - need - margin;
++}
++
+ std::vector<std::pair<ggml_backend_t, size_t>> llama_context::moe_cache_borrow_reserve(const llama_memory_context_i * mctx) {
+     std::vector<std::pair<ggml_backend_t, size_t>> res;
+ 
+@@ -1079,13 +1094,26 @@ void llama_context::sched_reserve() {
+     }
+ 
+     // the margin covers the small graphs that need more than the measured one, and the alignment and padding of the banks
+-    for (const auto & [backend, need] : borrow_need) {
+-        const size_t ib     = std::find(backend_ptrs.begin(), backend_ptrs.end(), backend) - backend_ptrs.begin();
+-        const size_t have   = model.no_alloc() ? backend_buf_exp_size[ib] : ggml_backend_sched_get_buffer_size(sched.get(), backend);
+-        const size_t margin = need/4;
+-        LLAMA_LOG_INFO("%s: %s compute buffer = %.2f MiB, the small ubatches need %.2f MiB + %.2f MiB margin\n", __func__,
+-                ggml_backend_name(backend), have/1024.0/1024.0, need/1024.0/1024.0, margin/1024.0/1024.0);
+-        moe_cache->borrow(backend, have > need + margin ? have - need - margin : 0, model.no_alloc());
++    if (n_splits_pp > 1 && !borrow_need.empty()) {
++        LLAMA_LOG_INFO("%s: skipping MoE cache borrowing because pp graph has splits = %d > 1\n", __func__, n_splits_pp);
++    } else {
++        for (const auto & [backend, need] : borrow_need) {
++            const size_t ib     = std::find(backend_ptrs.begin(), backend_ptrs.end(), backend) - backend_ptrs.begin();
++            const size_t have   = model.no_alloc() ? backend_buf_exp_size[ib] : ggml_backend_sched_get_buffer_size(sched.get(), backend);
++            const size_t margin = moe_borrow_margin(need);
++            size_t avail = 0, total = 0;
++            if (!model.no_alloc()) {
++                ggml_backend_dev_memory(ggml_backend_get_device(backend), &avail, &total);
++            }
++            LLAMA_LOG_INFO("%s: %s compute buffer = %.2f MiB, the small ubatches need %.2f MiB + %.2f MiB margin\n", __func__,
++                    ggml_backend_name(backend), have/1024.0/1024.0, need/1024.0/1024.0, margin/1024.0/1024.0);
++            const size_t budget = moe_borrow_budget(have, need, margin, !model.no_alloc(), avail, total);
++            if (budget > 0) {
++                moe_cache->borrow(backend, budget, model.no_alloc());
++            } else {
++                LLAMA_LOG_INFO("%s: insufficient headroom for MoE cache borrowing\n", __func__);
++            }
++        }
+     }
+ 
+     // reserve with tg (token generation) graph to get the number of splits and nodes
+@@ -3463,13 +3491,18 @@ llm_graph_params llama_context::graph_params(
+ }
+ 
+ void llama_context::sched_graph_realloc(ggml_backend_sched_t sched, ggml_cgraph * gf, bool backend_ids_changed, bool graph_size_changed, void * user_data) {
++    auto * lctx = static_cast<llama_context *>(user_data);
++
++    // Any graph reallocation can move or overwrite compute-buffer slots aliased by borrowed MoE banks.
++    if (lctx != nullptr && lctx->moe_cache != nullptr) {
++        lctx->moe_cache->borrow_invalidate();
++    }
++
+     // reallocating after the backend assignments changed is expected, trace only the unexpected ones
+     if (backend_ids_changed) {
+         return;
+     }
+ 
+-    auto * lctx = static_cast<llama_context *>(user_data);
+-
+     if (graph_size_changed) {
+         lctx->n_reallocs_diff++;
+     } else {
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index f9c3386..7120a11 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1120,6 +1120,11 @@ struct llama_moe_cache::impl {
+         return env && strcmp(env, "1") == 0;
+     }
+ 
++    static bool enabled_default_true(const char * name) {
++        const char * env = getenv(name);
++        return !env || *env == '\0' || strcmp(env, "0") != 0;
++    }
++
+     static bool prefetch_enabled() {
+         if (const char * env = getenv("LLAMA_CHONK_MOE_PREFETCH")) {
+             return strcmp(env, "1") == 0;
+@@ -1129,13 +1134,15 @@ struct llama_moe_cache::impl {
+ 
+     struct prefill_stats {
+         size_t batches = 0, staged = 0, h2d = 0, d2d = 0, reused = 0, misses = 0, leased = 0, fallback = 0;
+-        size_t selected = 0, skipped = 0;
++        size_t selected = 0, skipped = 0, prestaged = 0, prestage_hits = 0;
+         double ids_ms = 0, stage_ms = 0, drain_ms = 0;
+-        bool selective = false;
++        bool selective = false, lookahead = false;
+     } bulk;
+     const bool stream_prefill = enabled("LLAMA_MOE_PREFILL_STREAM");
+     const bool stream_selective = stream_prefill && enabled("LLAMA_MOE_PREFILL_STREAM_SELECTIVE");
++    const bool stream_lookahead = stream_selective && enabled_default_true("LLAMA_MOE_PREFILL_STREAM_LOOKAHEAD");
+     const bool trace_prefill = enabled("LLAMA_MOE_PREFILL_TRACE");
++    std::vector<uint32_t> prefill_hits;
+ 
+ #ifdef GGML_USE_CUDA
+     struct prefill_plan {
+@@ -1152,12 +1159,16 @@ struct llama_moe_cache::impl {
+         int32_t head = 0;
+         int32_t stride = 0;
+         size_t pair_bytes = 0;
++        uint32_t ubatch_tokens = 0;
+         bool bounce = false;
+         bool selective = false;
++        bool lookahead = false;
+         std::vector<route> routes;
+         std::unordered_map<const ggml_tensor *, int> tags;
+         std::unordered_map<const ggml_tensor *, int> node_tags;
+         std::vector<int32_t> ids_buf;
++        std::vector<uint8_t> prestaged[2];
++        int64_t prestaged_ord[2] = { -1, -1 };
+         std::future<bool> producer;
+         size_t released = 0;
+         int phase = 0;
+@@ -1203,7 +1214,13 @@ struct llama_moe_cache::impl {
+                     return false;
+                 }
+                 p.phase = 2;
+-                return p.selective || j + 1 == p.routes.size() || cache.stage_layer(j + 1);
++                if (j + 1 == p.routes.size()) {
++                    return true;
++                }
++                if (p.selective) {
++                    return !p.lookahead || cache.prestage_layer(j + 1);
++                }
++                return cache.stage_layer(j + 1);
+             }
+             if (tag > 0 && kind == 3) {
+                 if (p.phase != 2 || !ggml_cuda_prefill_wait(p.cuda, bank)) {
+@@ -1285,8 +1302,11 @@ struct llama_moe_cache::impl {
+                << ",\"prefill_leased_mib\":" << double(bulk.leased)/1048576
+                << ",\"prefill_fallback_count\":" << bulk.fallback
+                << ",\"prefill_selective\":" << (bulk.selective ? 1 : 0)
++               << ",\"prefill_lookahead\":" << (bulk.lookahead ? 1 : 0)
+                << ",\"prefill_selected_pairs\":" << bulk.selected
+                << ",\"prefill_skipped_pairs\":" << bulk.skipped
++               << ",\"prefill_prestaged_pairs\":" << bulk.prestaged
++               << ",\"prefill_prestage_hit_pairs\":" << bulk.prestage_hits
+                << ",\"prefill_ids_sync_ms\":" << bulk.ids_ms
+                << ",\"prefill_stage_ms\":" << bulk.stage_ms
+                << ",\"prefill_drain_ms\":" << bulk.drain_ms << "}";
+@@ -1298,19 +1318,20 @@ struct llama_moe_cache::impl {
+ 
+     // tokens per ubatch that look up and fill the cache within the graph (see build_lookup)
+     static constexpr int64_t max_in_graph = 8;
++    static constexpr int64_t default_max_in_graph = max_batch;
+ 
+     static int64_t configured_max_in_graph() {
+         static const int64_t limit = []() -> int64_t {
+             const char * env = getenv("LLAMA_MOE_CACHE_MAX_IN_GRAPH");
+             if (env == nullptr || *env == '\0') {
+-                return max_in_graph;
++                return default_max_in_graph;
+             }
+             char * end = nullptr;
+             const long val = std::strtol(env, &end, 10);
+             if (end != env && *end == '\0' && val > 0) {
+                 return std::clamp<int64_t>(val, 1, max_batch);
+             }
+-            return max_in_graph;
++            return default_max_in_graph;
+         }();
+         return limit;
+     }
+@@ -2932,15 +2953,36 @@ struct llama_moe_cache::impl {
+                 gb.layers.insert(gb.layers.begin(), *it);
+             }
+         }
+-        gs.layers.erase(std::remove_if(gs.layers.begin(), gs.layers.end(), [&](int32_t il) {
+-            return std::find(gb.layers.begin(), gb.layers.end(), il) != gb.layers.end();
+-        }), gs.layers.end());
+         // nothing is cached yet, else an eviction in the source could write the slot map of a moved layer (see plan)
+         GGML_ASSERT(gs.lru.n_filled == 0 && !gs.dev.dev_newer);
+         gb.lru.init(layers.size(), n_expert, gb.n_slots);
+ 
+         const int32_t ib = (int32_t) groups.size();
++        const bool src_dev_ok = groups[igs].dev.ok;
+         groups.push_back(std::move(gb));
++        // Validate device lookup state before committing layer ownership so tight VRAM rolls back cleanly.
++        if (src_dev_ok) {
++            const size_t before = devices[id].buf_size;
++            devices[id].borrow.ig = ib;
++            try {
++                init_dev(ib, false);
++            } catch (const std::exception & e) {
++                LLAMA_LOG_WARN("%s: %s: %s, skipping MoE cache borrow\n", __func__, name, e.what());
++                groups[ib].dev = {};
++            }
++            if (!groups[ib].dev.ok) {
++                devices[id].borrow.ig = -1;
++                devices[id].borrow.n_bytes = 0;
++                devices[id].buf_size = before;
++                groups.pop_back();
++                return;
++            }
++        }
++        auto & source = groups[igs].layers;
++        const auto & moved = groups[ib].layers;
++        source.erase(std::remove_if(source.begin(), source.end(), [&](int32_t il) {
++            return std::find(moved.begin(), moved.end(), il) != moved.end();
++        }), source.end());
+         // the moved layers keep their bindings, get_experts gives them the banks of each graph
+         for (int32_t il : groups[ib].layers) {
+             layers[il].ig = ib;
+@@ -2956,16 +2998,6 @@ struct llama_moe_cache::impl {
+         devices[id].borrow.ig = ib;
+         LLAMA_LOG_INFO("%s: %s: moved %zu layers (%s) to the compute buffer, %d slots, for ubatches of up to %u tokens\n", __func__,
+             name, groups[ib].layers.size(), ggml_type_name(groups[ib].ref.back()->type), groups[ib].n_slots, borrow_n_tokens);
+-        // like the source, the moved layers are looked up within the graph, with their own state on the device
+-        // the device memory estimate (-fit) does not borrow, so without room for that state they are looked up on the host
+-        if (groups[igs].dev.ok) {
+-            try {
+-                init_dev(ib, false);
+-            } catch (const std::exception & e) {
+-                LLAMA_LOG_WARN("%s: %s: %s, the moved layers are looked up on the host\n", __func__, name, e.what());
+-                groups[ib].dev = {};
+-            }
+-        }
+     }
+ 
+     // once per context, before any graph is computed: the context does not create its scheduler again (see llama_context::sched_new)
+@@ -3253,6 +3285,12 @@ bool llama_moe_cache::begin_prefill(ggml_backend_sched_t sched, uint32_t tokens,
+         c.download(g);
+     }
+     p->selective = c.stream_selective;
++    p->lookahead = c.stream_lookahead;
++    p->ubatch_tokens = tokens;
++    const size_t hit_entries = c.layers.size() * size_t(pool.lru.n_expert);
++    if (c.prefill_hits.size() != hit_entries) {
++        c.prefill_hits.assign(hit_entries, 0);
++    }
+     if (!c.cuda_prefill) {
+         c.cuda_prefill = ggml_cuda_prefill_new(c.devices[0].backend, p->bounce);
+     } else if (!ggml_cuda_prefill_reset(c.cuda_prefill, p->bounce)) {
+@@ -3348,6 +3386,216 @@ bool llama_moe_cache::prepare_prefill(ggml_cgraph * graph) {
+ #endif
+ }
+ 
++bool llama_moe_cache::prestage_layer(size_t ordinal) {
++#ifdef GGML_USE_CUDA
++    auto & c = *pimpl;
++    auto & p = *c.plan;
++    if (!p.selective || !p.lookahead || ordinal >= p.routes.size()) {
++        return true;
++    }
++    const auto & r = p.routes[ordinal];
++    const auto & l = c.layers[r.il];
++    const auto & pool = *p.pool;
++    const auto & lru = pool.lru;
++    const int n_expert = lru.n_expert;
++    const int bank = int(ordinal & 1);
++    if (n_expert <= 0) {
++        p.prestaged_ord[bank] = -1;
++        p.prestaged[bank].clear();
++        return true;
++    }
++
++    auto resident = [&](int e) {
++        if (&c.groups[l.ig] != &pool) {
++            return -1;
++        }
++        const int s = lru.slot_map[r.il][e];
++        return s >= 0 && s < p.head && lru.key_of[s] == lru.make_key(r.il, e) ? s : -1;
++    };
++
++    size_t k_override = 0;
++    bool has_override = false;
++    if (const char * env = getenv("LLAMA_MOE_PREFILL_LOOKAHEAD_K")) {
++        if (*env != '\0') {
++            char * end = nullptr;
++            const long val = std::strtol(env, &end, 10);
++            if (end != env && *end == '\0' && val >= 0) {
++                has_override = true;
++                k_override = std::min<size_t>(size_t(val), size_t(n_expert));
++            }
++        }
++    }
++    if (has_override && k_override == 0) {
++        p.prestaged_ord[bank] = -1;
++        p.prestaged[bank].clear();
++        return true;
++    }
++
++    const size_t hit_base = size_t(r.il) * size_t(n_expert);
++    const bool have_hits = hit_base + size_t(n_expert) <= c.prefill_hits.size();
++    auto score_of = [&](int e) -> float {
++        const int32_t key = lru.make_key(r.il, e);
++        float sc = (key >= 0 && size_t(key) < lru.crf.size()) ? lru.crf[key] : 0.0f;
++        if (have_hits) {
++            sc += float(c.prefill_hits[hit_base + size_t(e)]);
++        }
++        return sc;
++    };
++
++    // Speculative hot-expert pre-stage:
++    // 1) Resident GPU-cache experts (fast D2D copy, zero PCIe H2D cost)
++    // 2) Top-K non-resident experts ranked by CRF + historical prefill frequency (or contiguous prefix if cold)
++    std::vector<uint8_t> pre(n_expert, 0);
++    size_t n_d2d = 0;
++    std::vector<int> non_res;
++    non_res.reserve(n_expert);
++    bool has_score = false;
++    for (int e = 0; e < n_expert; ++e) {
++        if (resident(e) >= 0) {
++            pre[e] = 1;
++            ++n_d2d;
++        } else {
++            if (score_of(e) > 0.0f) {
++                has_score = true;
++            }
++            non_res.push_back(e);
++        }
++    }
++
++    size_t h2d_budget = 0;
++    if (has_override) {
++        if (n_d2d > k_override) {
++            std::vector<int> res_list;
++            res_list.reserve(n_d2d);
++            for (int e = 0; e < n_expert; ++e) {
++                if (pre[e]) {
++                    res_list.push_back(e);
++                }
++            }
++            std::partial_sort(res_list.begin(), res_list.begin() + k_override, res_list.end(),
++                [&](int a, int b) {
++                    const float sa = score_of(a), sb = score_of(b);
++                    return sa != sb ? sa > sb : a < b;
++                });
++            pre.assign(n_expert, 0);
++            for (size_t i = 0; i < k_override; ++i) {
++                pre[res_list[i]] = 1;
++            }
++            n_d2d = k_override;
++        }
++        h2d_budget = k_override > n_d2d ? k_override - n_d2d : 0;
++    } else {
++        const size_t max_k = std::max<size_t>(1, size_t(n_expert) / 2);
++        const size_t min_k = std::min<size_t>(32, max_k);
++        const size_t k_tok = std::clamp<size_t>((size_t(p.ubatch_tokens) * size_t(n_expert)) / 8192, min_k, max_k);
++        const size_t half_k = std::max<size_t>(min_k / 2, k_tok / 2);
++        const size_t reduced = k_tok > n_d2d / 2 ? k_tok - n_d2d / 2 : 0;
++        h2d_budget = std::min<size_t>(k_tok, std::max<size_t>(half_k, reduced));
++    }
++    h2d_budget = std::min<size_t>(h2d_budget, non_res.size());
++
++    if (h2d_budget > 0) {
++        if (has_score && h2d_budget < non_res.size()) {
++            std::partial_sort(non_res.begin(), non_res.begin() + h2d_budget, non_res.end(),
++                [&](int a, int b) {
++                    const float sa = score_of(a), sb = score_of(b);
++                    return sa != sb ? sa > sb : a < b;
++                });
++        }
++        for (size_t i = 0; i < h2d_budget; ++i) {
++            pre[non_res[i]] = 1;
++        }
++    }
++
++    const size_t n_pre = n_d2d + h2d_budget;
++    if (n_pre == 0) {
++        p.prestaged_ord[bank] = -1;
++        p.prestaged[bank].clear();
++        return true;
++    }
++
++    p.prestaged[bank] = pre;
++    p.prestaged_ord[bank] = int64_t(ordinal);
++
++    auto submit = [&c, &p, ordinal, pre = std::move(pre), n_pre]() {
++        const int64_t t_st = ggml_time_us();
++        const auto & r = p.routes[ordinal];
++        const auto & l = c.layers[r.il];
++        const auto & pool = *p.pool;
++        const auto & lru = pool.lru;
++        const int bank = int(ordinal & 1);
++        if (!ggml_cuda_prefill_begin(p.cuda, bank)) {
++            return false;
++        }
++        auto resident = [&](int e) {
++            if (&c.groups[l.ig] != &pool) {
++                return -1;
++            }
++            const int s = lru.slot_map[r.il][e];
++            return s >= 0 && s < p.head && lru.key_of[s] == lru.make_key(r.il, e) ? s : -1;
++        };
++        for (int ip = 0; ip < 2; ++ip) {
++            for (int first = 0, last; first < lru.n_expert; first = last) {
++                if (!pre[first]) {
++                    last = first + 1;
++                    continue;
++                }
++                const int s = resident(first);
++                last = first + 1;
++                while (last < lru.n_expert && pre[last] &&
++                        resident(last) == (s < 0 ? -1 : s + last - first)) {
++                    ++last;
++                }
++                const size_t n = size_t(last - first);
++                const bool pad_next = last < lru.n_expert && !pre[last];
++                p.touched[bank] = std::max(p.touched[bank], pad_next ? last + 1 : last);
++                const auto * src = s < 0 ? l.experts[ip] : pool.banks[ip];
++                const size_t bytes = src->nb[2];
++                const size_t pad = pad_next ? std::min<size_t>(bytes, 512) : 0;
++                auto * dst = (char *) r.weights[ip]->data + first*bytes;
++                const auto * from = (const char *) src->data + (s < 0 ? first : s)*bytes;
++                const size_t copy_bytes = n*bytes + (s < 0 ? pad : 0);
++                if (!ggml_cuda_prefill_copy(p.cuda, dst, from, copy_bytes, s >= 0, r.pinned[ip])) {
++                    return false;
++                }
++                if (pad && s >= 0 && !ggml_cuda_prefill_copy(p.cuda, dst + n*bytes, nullptr, pad, false, false)) {
++                    return false;
++                }
++                (s < 0 ? c.bulk.h2d : c.bulk.d2d) += copy_bytes;
++                if (ip == 1) {
++                    (s < 0 ? c.bulk.misses : c.bulk.reused) += n;
++                }
++            }
++            if (!p.guard_zeroed[bank]) {
++                p.touched[bank] = p.stride;
++                auto * w = r.weights[ip];
++                if (!ggml_cuda_prefill_copy(p.cuda, (char *) w->data + ggml_nbytes(w), nullptr, w->nb[2], false, false)) {
++                    return false;
++                }
++            }
++            if (ip == 1) {
++                p.guard_zeroed[bank] = true;
++            }
++        }
++        c.bulk.prestaged += n_pre;
++        c.bulk.stage_ms += (ggml_time_us() - t_st)/1000.0;
++        return ggml_cuda_prefill_flush(p.cuda);
++    };
++    if (!p.bounce) {
++        return submit();
++    }
++    try {
++        p.producer = std::async(std::launch::async, submit);
++        return true;
++    } catch (const std::exception &) {
++        return false;
++    }
++#else
++    GGML_UNUSED(ordinal);
++    return false;
++#endif
++}
++
+ bool llama_moe_cache::stage_layer(size_t ordinal) {
+ #ifdef GGML_USE_CUDA
+     auto & c = *pimpl;
+@@ -3357,15 +3605,20 @@ bool llama_moe_cache::stage_layer(size_t ordinal) {
+         ++c.bulk.batches;
+         c.bulk.leased = size_t(2)*p.stride*p.pair_bytes;
+         c.bulk.selective = p.selective;
++        c.bulk.lookahead = p.lookahead;
+         if (p.selective) {
+-            return true;
++            return !p.lookahead || prestage_layer(0);
+         }
+     }
+     const auto & r = p.routes[ordinal];
+     const auto & pool = *p.pool;
+     const auto & lru = pool.lru;
++    const int bank = int(ordinal & 1);
+     std::vector<uint8_t> used;
++    std::vector<uint8_t> to_copy;
+     size_t n_used = lru.n_expert;
++    size_t pre_hits = 0;
++    bool has_prestage = false;
+     double ids_ms = 0.0;
+     if (p.selective) {
+         const int64_t t_ids = ggml_time_us();
+@@ -3375,8 +3628,14 @@ bool llama_moe_cache::stage_layer(size_t ordinal) {
+         if (!ggml_cuda_prefill_read_ids(p.cuda, r.ids->data, n_k*sizeof(int32_t), r.ids->nb[1], n_tok, p.ids_buf.data())) {
+             return false;
+         }
++        // Ensure any in-flight lookahead bounce producer finishes before accessing shared plan/stats/transfer state.
++        if (!p.join()) {
++            return false;
++        }
+         used.assign(lru.n_expert, 0);
+         n_used = 0;
++        const size_t hit_base = size_t(r.il) * size_t(lru.n_expert);
++        const bool have_hits = hit_base + size_t(lru.n_expert) <= c.prefill_hits.size();
+         for (int32_t id : p.ids_buf) {
+             if (id < 0 || id >= lru.n_expert) {
+                 return false;
+@@ -3384,8 +3643,24 @@ bool llama_moe_cache::stage_layer(size_t ordinal) {
+             if (!used[id]) {
+                 used[id] = 1;
+                 ++n_used;
++                if (have_hits) {
++                    ++c.prefill_hits[hit_base + size_t(id)];
++                }
+             }
+         }
++        to_copy = used;
++        has_prestage = p.prestaged_ord[bank] == int64_t(ordinal) && p.prestaged[bank].size() == size_t(lru.n_expert);
++        if (has_prestage) {
++            for (int e = 0; e < lru.n_expert; ++e) {
++                if (used[e] && p.prestaged[bank][e]) {
++                    to_copy[e] = 0;
++                    ++pre_hits;
++                }
++            }
++            c.bulk.prestage_hits += pre_hits;
++            p.prestaged_ord[bank] = -1;
++            p.prestaged[bank].clear();
++        }
+         ids_ms = (ggml_time_us() - t_ids)/1000.0;
+         c.bulk.ids_ms += ids_ms;
+         c.bulk.selected += n_used;
+@@ -3393,14 +3668,14 @@ bool llama_moe_cache::stage_layer(size_t ordinal) {
+     } else {
+         c.bulk.selected += size_t(lru.n_expert);
+     }
+-    auto submit = [&c, &p, ordinal, used = std::move(used), n_used, ids_ms]() {
++    auto submit = [&c, &p, ordinal, used = std::move(used), to_copy = std::move(to_copy), n_used, pre_hits, has_prestage, ids_ms]() {
+         const int64_t t_st = ggml_time_us();
+         const auto & r = p.routes[ordinal];
+         const auto & l = c.layers[r.il];
+         const auto & pool = *p.pool;
+         const auto & lru = pool.lru;
+         const int bank = int(ordinal & 1);
+-        if (!ggml_cuda_prefill_begin(p.cuda, bank)) {
++        if (has_prestage ? !ggml_cuda_prefill_set_device(p.cuda) : !ggml_cuda_prefill_begin(p.cuda, bank)) {
+             return false;
+         }
+         auto resident = [&](int e) {
+@@ -3413,17 +3688,18 @@ bool llama_moe_cache::stage_layer(size_t ordinal) {
+         size_t layer_h2d = 0, layer_d2d = 0;
+         for (int ip = 0; ip < 2; ++ip) {
+             for (int first = 0, last; first < lru.n_expert; first = last) {
+-                if (p.selective && !used[first]) {
++                if (p.selective && !to_copy[first]) {
+                     last = first + 1;
+                     continue;
+                 }
+                 const int s = resident(first);
+                 last = first + 1;
+-                while (last < lru.n_expert && (!p.selective || used[last]) &&
++                while (last < lru.n_expert && (!p.selective || to_copy[last]) &&
+                         resident(last) == (s < 0 ? -1 : s + last - first)) {
+                     ++last;
+                 }
+                 const size_t n = size_t(last - first);
++                // Pad only when expert `last` is truly unused by the router (!used[last]), never clobbering a pre-staged selected expert.
+                 const bool pad_next = p.selective && last < lru.n_expert && !used[last];
+                 p.touched[bank] = std::max(p.touched[bank], pad_next ? last + 1 : last);
+                 const auto * src = s < 0 ? l.experts[ip] : pool.banks[ip];
+@@ -3466,9 +3742,9 @@ bool llama_moe_cache::stage_layer(size_t ordinal) {
+         const double st_ms = (ggml_time_us() - t_st)/1000.0;
+         c.bulk.stage_ms += st_ms;
+         if (c.trace_prefill) {
+-            fprintf(stderr, "PREFILL_TRACE mode=%s ord=%zu il=%d used=%zu/%d h2d_mib=%.2f d2d_mib=%.2f ids_ms=%.3f stage_ms=%.3f\n",
+-                    p.selective ? "selective" : "dense", ordinal, r.il, n_used, lru.n_expert,
+-                    layer_h2d/1048576.0, layer_d2d/1048576.0, ids_ms, st_ms);
++            fprintf(stderr, "PREFILL_TRACE mode=%s ord=%zu il=%d used=%zu/%d pre_hit=%zu h2d_mib=%.2f d2d_mib=%.2f ids_ms=%.3f stage_ms=%.3f\n",
++                    p.selective ? (p.lookahead ? "selective_lookahead" : "selective") : "dense", ordinal, r.il, n_used, lru.n_expert,
++                    pre_hits, layer_h2d/1048576.0, layer_d2d/1048576.0, ids_ms, st_ms);
+         }
+         return true;
+     };
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index 29e0f08..916bd84 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -116,6 +116,7 @@ public:
+     bool begin_prefill(ggml_backend_sched_t sched, uint32_t tokens, bool eligible);
+     ggml_tensor * prefill_weight(const llm_graph_context & g, ggml_tensor * w, int32_t il) const;
+     bool prepare_prefill(ggml_cgraph * graph);
++    bool prestage_layer(size_t ordinal);
+     bool stage_layer(size_t ordinal);
+     bool end_prefill();
+ 

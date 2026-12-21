@@ -128,7 +128,7 @@ func New(d Deps) *mcp.Server {
 		imports:    services.NewPoolImportService(d.Mesh, d.Events),
 		tasks:      services.NewTaskService(d.Tasks),
 		mesh:       services.NewMeshService(d.Mesh, d.Formations, d.Puller, d.Tasks, d.Store, d.Perf, d.Instances, d.Guard),
-		tools:      services.NewToolService(d.Tools, d.Mesh),
+		tools:      services.NewToolService(d.Tools, d.Mesh, d.Log),
 		voices:     services.NewVoiceService(d.Voices, d.Gateway, d.Guard),
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "nebu", Title: "Nebu", Version: d.Version, Description: "Model weights, inference runtimes, routes, and the mesh they run on"}, &mcp.ServerOptions{
@@ -151,7 +151,7 @@ func New(d Deps) *mcp.Server {
 
 // The JSON of a protobuf message as every tool and resource answers it
 func protoJSON(msg proto.Message) []byte {
-	data, _ := protojson.MarshalOptions{UseProtoNames: true}.Marshal(msg)
+	data, _ := protojson.MarshalOptions{UseProtoNames: true}.Marshal(sanitizeMessage(msg))
 	return data
 }
 
@@ -187,6 +187,14 @@ type getRuntimeIn struct {
 
 type listInstallsIn struct {
 	RuntimeID string `json:"runtime_id,omitempty"`
+	fullIn
+}
+
+type inspectInstallIn struct {
+	InstallID string `json:"install_id,omitempty" jsonschema:"install id to inspect; uses the newest install for runtime_id when empty"`
+	RuntimeID string `json:"runtime_id,omitempty" jsonschema:"runtime id when install_id is omitted, such as llamacpp"`
+	Target    string `json:"target,omitempty" jsonschema:"binary target to inspect, such as server, bench, rpc, fit, or cli (default server)"`
+	Query     string `json:"query,omitempty" jsonschema:"allowlisted read-only query: capabilities (default, no subprocess), help, version, list_devices, or list_loaders"`
 	fullIn
 }
 
@@ -292,7 +300,8 @@ type listTracesIn struct {
 }
 
 type hostProfileIn struct {
-	Refresh bool `json:"refresh,omitempty" jsonschema:"probe the host again instead of using the last probe, for the memory free right now"`
+	Refresh bool     `json:"refresh,omitempty" jsonschema:"probe the host again instead of using the last probe, for the memory free right now"`
+	Fields  []string `json:"fields,omitempty" jsonschema:"optional top-level sections to return (devices, pools, storage, facts, probes, processes, numa, memory, gpu_topology, telemetry); omitted returns all sections"`
 	fullIn
 }
 
@@ -329,6 +338,7 @@ type imageIn struct {
 
 type listToolServersIn struct {
 	Mesh bool `json:"mesh,omitempty" jsonschema:"include every mesh member's servers"`
+	fullIn
 }
 
 type callToolIn struct {
@@ -396,6 +406,19 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.runtimes.ListInstalls(ctx, connect.NewRequest(&v1.ListInstallsRequest{RuntimeId: in.RuntimeID}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
+	mcp.AddTool(s, &mcp.Tool{Name: "inspect_install", Description: "Runs a read-only allowlisted diagnostic query (capabilities, help, version, list_devices, list_loaders) against an installed runtime binary without launching a model or benchmark. Returns raw stdout/stderr, exit code, persisted facts, and available targets.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in inspectInstallIn) (*mcp.CallToolResult, any, error) {
+		req, err := checked(&v1.InspectInstallRequest{
+			InstallId: in.InstallID,
+			RuntimeId: in.RuntimeID,
+			Target:    in.Target,
+			Query:     in.Query,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		r, err := n.runtimes.InspectInstall(ctx, req)
+		return n.as(in.Full)(msgOf(r, err))
+	})
 	mcp.AddTool(s, &mcp.Tool{Name: "install_runtime", Description: "Installs a runtime by one of its methods, a binary already on the host or a published build, and returns its task. To build one from source, use build_runtime"}, func(ctx context.Context, _ *mcp.CallToolRequest, in installRuntimeIn) (*mcp.CallToolResult, any, error) {
 		req, err := checked(&v1.InstallRequest{RuntimeId: in.RuntimeID, Method: in.Method, Settings: in.Settings})
 		if err != nil {
@@ -419,7 +442,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.instance.Run(ctx, req)
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "preview_run", Description: "Previews the launch command and resolved parameters without starting a model", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in runModelIn) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "preview_run", Description: "Previews the launch command, resolved parameters, and memory plan without starting a model", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in runModelIn) (*mcp.CallToolResult, any, error) {
 		run, err := in.request()
 		if err != nil {
 			return nil, nil, err
@@ -429,7 +452,14 @@ func (n *nebu) addTools(s *mcp.Server) {
 			return nil, nil, err
 		}
 		r, err := n.instance.PreviewRun(ctx, req)
-		return n.as(false)(msgOf(r, err))
+		if err != nil {
+			return n.as(false)(msgOf(r, err))
+		}
+		out := proto.Clone(r.Msg).(*v1.PreviewRunResponse)
+		if rtID := n.previewRuntimeID(ctx, run); rtID != "" {
+			n.trimPlan(out.GetPlan(), rtID)
+		}
+		return n.as(false)(out, nil)
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "stop_model", Description: "Stops a running or starting instance by id or name, which stays stopped until start_model starts it again"}, func(ctx context.Context, _ *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
 		req, err := checked(&v1.StopInstanceRequest{Id: in.ID})
@@ -530,9 +560,14 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.gateway.GetTrace(ctx, carry(req.Extra, &v1.GetTraceRequest{Id: in.ID}))
 		return n.as(false)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "host_profile", Description: "Reads the host's devices, memory pools with total and free bytes, storage, and the processes holding device memory", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in hostProfileIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.host.GetProfile(ctx, connect.NewRequest(&v1.GetProfileRequest{Refresh: in.Refresh}))
-		return n.as(in.Full)(msgOf(r, err))
+	mcp.AddTool(s, &mcp.Tool{Name: "host_profile", Description: "Reads the host's devices, memory pools, NUMA topology, physical memory subsystem, GPU PCIe topology, telemetry capabilities, storage, and active device processes. Compact by default (compressed CPU ranges, summary counts); pass fields to select specific sections or full=true for complete CPU ID arrays, DIMMs, and probes.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in hostProfileIn) (*mcp.CallToolResult, any, error) {
+		r, err := n.host.GetProfile(ctx, connect.NewRequest(&v1.GetProfileRequest{
+			Refresh: in.Refresh,
+			Compact: !in.Full,
+			Fields:  in.Fields,
+		}))
+		// GetProfile already applies compaction while preserving explicitly requested fields (such as "probes").
+		return n.as(true)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "doctor", Description: "Probes the host and checks its dependencies. Returns a task whose log lists each check"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.host.Doctor(ctx, connect.NewRequest(&v1.DoctorRequest{}))
@@ -609,7 +644,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "generate_image", Description: "Makes images with a diffusion model the gateway serves"}, n.image)
 	mcp.AddTool(s, &mcp.Tool{Name: "list_tool_servers", Description: "Lists the configured tool servers with their states and tools", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in listToolServersIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.tools.ListToolServers(ctx, connect.NewRequest(&v1.ListToolServersRequest{Mesh: in.Mesh}))
-		return n.as(false)(msgOf(r, err))
+		return n.as(in.Full)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "call_tool", Description: "Runs one tool of nebu's tool servers, such as web_search or web_fetch"}, func(ctx context.Context, _ *mcp.CallToolRequest, in callToolIn) (*mcp.CallToolResult, any, error) {
 		req, err := checked(&v1.CallToolRequest{Name: in.Name, Arguments: string(in.Arguments), NodeId: in.NodeID})

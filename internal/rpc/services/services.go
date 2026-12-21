@@ -22,6 +22,7 @@ import (
 	"github.com/nickheyer/nebu/internal/voices"
 	"github.com/nickheyer/nebu/pkg/build"
 	"github.com/nickheyer/nebu/pkg/formats"
+	"github.com/nickheyer/nebu/pkg/host"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/sources"
 	"github.com/nickheyer/nebu/pkg/store"
@@ -56,7 +57,7 @@ func wrap(err error) error {
 	case errors.Is(err, mesh.ErrMesh), errors.Is(err, formations.ErrFormation):
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, runtimes.ErrParam), errors.Is(err, build.ErrSelection), errors.Is(err, slots.ErrSlot), errors.Is(err, sources.ErrSource),
-		errors.Is(err, settings.ErrSetting), errors.Is(err, bots.ErrBot), errors.Is(err, auth.ErrUser), errors.Is(err, auth.ErrToken), errors.Is(err, auth.ErrProviderCredential), errors.Is(err, chats.ErrChat), errors.Is(err, voices.ErrVoice):
+		errors.Is(err, settings.ErrSetting), errors.Is(err, bots.ErrBot), errors.Is(err, auth.ErrUser), errors.Is(err, auth.ErrToken), errors.Is(err, auth.ErrProviderCredential), errors.Is(err, chats.ErrChat), errors.Is(err, voices.ErrVoice), errors.Is(err, host.ErrInvalidField):
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	case errors.Is(err, voices.ErrUnavailable):
 		return connect.NewError(connect.CodeUnavailable, err)

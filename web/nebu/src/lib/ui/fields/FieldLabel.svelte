@@ -1,16 +1,21 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import NeoLabel from '#lib/neo/inputs/common/NeoLabel.svelte';
-	import InfoTip from '#lib/ui/InfoTip.svelte';
+	import Tip from '#lib/ui/Tip.svelte';
 
-	// The line over a control, its info behind a button after the words, and whatever trails to the right
+	// The line over a control, optional tooltip on the label itself, and whatever trails to the right
 	let { label, info, forId, required = false, end }: { label?: string; info?: string; forId?: string; required?: boolean; end?: Snippet } = $props();
 </script>
 
 {#if label}
 	<span class="fieldlabel">
-		<NeoLabel {label} for={forId} {required} />
-		{#if info}<InfoTip text={info} about={label} />{/if}
+		{#if info}
+			<Tip text={info} tag="span" class="labeltip">
+				<NeoLabel {label} for={forId} {required} containerProps={{ tag: 'span' }} />
+			</Tip>
+		{:else}
+			<NeoLabel {label} for={forId} {required} containerProps={{ tag: 'span' }} />
+		{/if}
 		{#if end}<span class="fill"></span>{@render end()}{/if}
 	</span>
 {/if}
@@ -32,5 +37,15 @@
 		overflow: visible;
 		white-space: normal;
 		text-overflow: clip;
+	}
+	.fieldlabel :global(.labeltip .neo-label) {
+		cursor: help;
+		text-decoration: underline dotted transparent;
+		text-decoration-thickness: 1px;
+		text-underline-offset: 3px;
+		transition: text-decoration-color var(--nebu-fast) var(--nebu-ease), color var(--nebu-fast) var(--nebu-ease);
+	}
+	.fieldlabel :global(.labeltip:hover .neo-label) {
+		text-decoration-color: var(--nebu-border-strong);
 	}
 </style>

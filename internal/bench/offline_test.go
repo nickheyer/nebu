@@ -22,6 +22,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/store"
 )
 
@@ -29,6 +30,29 @@ func writeFakeLlamaBench(t *testing.T, dir, argsFile, envFile string, exitCode i
 	t.Helper()
 	bin := filepath.Join(dir, "llama-bench")
 	script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "--help" ]; then
+  cat <<'HELP'
+usage: llama-bench [options]
+  -m, --model <filename>                (default: m.gguf)
+  -o, --output <csv|json|jsonl|md|sql>  (default: md)
+  -p, --n-prompt <n>                    (default: 512)
+  -n, --n-gen <n>                       (default: 128)
+  -d, --n-depth <n>                     (default: 0)
+  -ub, --ubatch-size <n>                (default: 512)
+  -b, --batch-size <n>                  (default: 2048)
+  -t, --threads <n>                     (default: 16)
+  -ncmoe, --n-cpu-moe <n>               (default: 0)
+  -ngl, --n-gpu-layers <n>              (default: 99)
+  --moe-cache-mib <n>                   (default: 0)
+  -r, --repetitions <n>                 (default: 5)
+  -fa, --flash-attn <0|1>               (default: 0)
+  -ctk, --cache-type-k <t>              (default: f16)
+  -ctv, --cache-type-v <t>              (default: f16)
+  -mmp, --mmap <0|1>                    (default: 1)
+  -ot, --override-tensor <pattern>=<type>
+HELP
+  exit 0
+fi
 printf '%%s\n' "$@" > %q
 printf 'CUDA_VISIBLE_DEVICES=%%s\n' "$CUDA_VISIBLE_DEVICES" > %q
 echo "ggml_cuda_init: running sweep" >&2
@@ -401,18 +425,18 @@ func TestOfflineBorrowSlotStopsAndAlwaysRelaunches(t *testing.T) {
 				}
 			}
 
-			// Put fake llama-bench beside the slot's install binary and record it in facts["bench"].
-			benchBin := writeFakeLlamaBench(t, h.dir, filepath.Join(h.dir, "args"), filepath.Join(h.dir, "env"), tc.exitCode)
-			h.install.Facts["bench"] = benchBin
-			if err := h.db.PutInstall(ctx, h.install); err != nil {
+			// Put fake llama-bench in a subdir and wrap it via checkBin in facts["bench"].
+			realDir := filepath.Join(h.dir, "real-bench")
+			if err := os.MkdirAll(realDir, 0o755); err != nil {
 				t.Fatal(err)
 			}
+			benchBin := writeFakeLlamaBench(t, realDir, filepath.Join(h.dir, "args"), filepath.Join(h.dir, "env"), tc.exitCode)
 
 			var observedSlotStopped atomic.Bool
 			// Wrap the bench binary to check that the slot had been stopped before llama-bench started.
 			checkBin := filepath.Join(h.dir, "llama-bench-check")
 			marker := filepath.Join(h.dir, "ran.marker")
-			wrapper := fmt.Sprintf("#!/bin/sh\ntouch %q\nexec %q \"$@\"\n", marker, benchBin)
+			wrapper := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then exec %q \"$@\"; fi\ntouch %q\nexec %q \"$@\"\n", benchBin, marker, benchBin)
 			if err := os.WriteFile(checkBin, []byte(wrapper), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -575,7 +599,7 @@ func TestOfflineBorrowSlotRelaunchesOnTaskCancellation(t *testing.T) {
 	h := newOnlineHarness(t, ctx, srv)
 	started := filepath.Join(h.dir, "started.marker")
 	slowBench := filepath.Join(h.dir, "llama-bench-slow")
-	script := fmt.Sprintf("#!/bin/sh\ntouch %q\nexec sleep 30\n", started)
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then exit 0; fi\ntouch %q\nexec sleep 30\n", started)
 	if err := os.WriteFile(slowBench, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -702,11 +726,11 @@ JSON
 
 	modernArgs := filepath.Join(dir, "modern.args")
 	modernEnv := filepath.Join(dir, "modern.env")
-	modernBin := writeHelpBench("llama-bench-modern", "  -lm, --load-mode <mode>\n  -mmp, --mmap <0|1>\n  -nopo, --no-op-offload <0|1>\n  --repack <0|1>\n", modernArgs, modernEnv)
+	modernBin := writeHelpBench("llama-bench-modern", "  -m, --model <filename>\n  -o, --output <csv|json|jsonl|md|sql>\n  -lm, --load-mode <mode>\n  -mmp, --mmap <0|1>\n  -nopo, --no-op-offload <0|1>\n  --repack <0|1>\n", modernArgs, modernEnv)
 
 	legacyArgs := filepath.Join(dir, "legacy.args")
 	legacyEnv := filepath.Join(dir, "legacy.env")
-	legacyBin := writeHelpBench("llama-bench-legacy", "  -mmp, --mmap <0|1>\n", legacyArgs, legacyEnv)
+	legacyBin := writeHelpBench("llama-bench-legacy", "  -m, --model <filename>\n  -o, --output <csv|json|md|sql>\n  -mmp, --mmap <0|1>\n", legacyArgs, legacyEnv)
 
 	if err := database.PutInstall(ctx, &v1.Install{
 		Id: "inst-modern", RuntimeId: "llamacpp", Kind: v1.InstallKind_INSTALL_KIND_BUILT,
@@ -870,5 +894,338 @@ JSON
 	}
 	if w := offlineMmapWarning(plan, "", []string{"-m", weights, "--mmap", "0"}); w != "" {
 		t.Fatalf("unexpected warning when --mmap 0 in extra_args: %q", w)
+	}
+}
+
+func TestLocateBenchBinaryArtifactDirPriorityAndSourceTreeRejection(t *testing.T) {
+	root := t.TempDir()
+	outDir := filepath.Join(root, "out")
+	srcDir := filepath.Join(root, "src", "build", "bin")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	server := filepath.Join(outDir, "llama-server")
+	srcBench := filepath.Join(srcDir, "llama-bench")
+	for _, p := range []string{server, srcBench} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Built install whose only bench path is a stale src/build/bin fact must be rejected.
+	builtStale := &v1.Install{
+		Id:    "built-stale",
+		Kind:  v1.InstallKind_INSTALL_KIND_BUILT,
+		Path:  server,
+		Dir:   outDir,
+		Facts: map[string]string{runtimes.FactBench: srcBench},
+	}
+	if _, err := locateBenchBinary(builtStale); !errors.Is(err, ErrBenchmark) || !strings.Contains(err.Error(), "outside the install artifact directory") {
+		t.Fatalf("expected artifact-dir rejection for built install, got %v", err)
+	}
+
+	// Prebuilt install with an out-of-tree fact must also be rejected.
+	prebuiltStale := &v1.Install{
+		Id:    "prebuilt-stale",
+		Kind:  v1.InstallKind_INSTALL_KIND_PREBUILT,
+		Path:  server,
+		Dir:   outDir,
+		Facts: map[string]string{runtimes.FactBench: srcBench},
+	}
+	if _, err := locateBenchBinary(prebuiltStale); !errors.Is(err, ErrBenchmark) || !strings.Contains(err.Error(), "outside the install artifact directory") {
+		t.Fatalf("expected artifact-dir rejection for prebuilt install, got %v", err)
+	}
+
+	// Once packaged beside llama-server in outDir, artifact-dir wins over stale facts["bench"].
+	outBench := filepath.Join(outDir, "llama-bench")
+	if err := os.WriteFile(outBench, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := locateBenchBinary(builtStale)
+	if err != nil || got != outBench {
+		t.Fatalf("locateBenchBinary = (%q, %v), want %q", got, err, outBench)
+	}
+}
+
+func TestOfflineSynchronousCapabilityValidationAndLegacyLoadModes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script stub requires POSIX sh")
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	database := openTestDB(t)
+	blobs, err := store.Open(filepath.Join(dir, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	weights := filepath.Join(dir, "m.gguf")
+	if err := os.WriteFile(weights, []byte("gguf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := blobs.WriteManifest(&v1.StoredModel{
+		SourceId: "hf",
+		Repo:     "org/m",
+		Group:    "q4",
+		FormatId: "gguf",
+		Path:     dir,
+		Artifacts: []*v1.StoredArtifact{{
+			Digest:   "sha256:1",
+			Path:     weights,
+			Artifact: &v1.Artifact{Path: "m.gguf", Role: v1.ArtifactRole_ARTIFACT_ROLE_WEIGHTS},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unified --load-mode binary without --mmap.
+	unifiedHelp := `usage: llama-bench [options]
+  -m, --model <filename>
+  -o, --output <csv|json|jsonl>
+  -lm, --load-mode <auto|none|mmap|mlock|mmap+mlock|dio> (default: auto)
+`
+	unifiedCaps := runtimes.ParseBenchHelp(unifiedHelp)
+	unifiedDir := filepath.Join(dir, "unified")
+	if err := os.MkdirAll(unifiedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	unifiedBench := filepath.Join(unifiedDir, "llama-bench")
+	if err := os.WriteFile(unifiedBench, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.PutInstall(ctx, &v1.Install{
+		Id:        "inst-unified",
+		RuntimeId: "llamacpp",
+		Kind:      v1.InstallKind_INSTALL_KIND_BUILT,
+		Path:      filepath.Join(unifiedDir, "llama-server"),
+		Dir:       unifiedDir,
+		Facts: map[string]string{
+			runtimes.FactBench:     unifiedBench,
+			runtimes.FactBenchCaps: runtimes.EncodeBenchCapabilities(unifiedCaps),
+		},
+		CreatedAt: timestamppb.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy binary with -mmp and -ml, without -dio or --moe-cache-mib.
+	legacyHelp := `usage: llama-bench [options]
+  -m, --model <filename>
+  -o, --output <csv|json>
+  -mmp, --mmap <0|1>
+  -ml, --mlock <0|1>
+`
+	legacyCaps := runtimes.ParseBenchHelp(legacyHelp)
+	legacyDir := filepath.Join(dir, "legacy")
+	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyBench := filepath.Join(legacyDir, "llama-bench")
+	if err := os.WriteFile(legacyBench, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.PutInstall(ctx, &v1.Install{
+		Id:        "inst-legacy-ml",
+		RuntimeId: "llamacpp",
+		Kind:      v1.InstallKind_INSTALL_KIND_BUILT,
+		Path:      filepath.Join(legacyDir, "llama-server"),
+		Dir:       legacyDir,
+		Facts: map[string]string{
+			runtimes.FactBench:     legacyBench,
+			runtimes.FactBenchCaps: runtimes.EncodeBenchCapabilities(legacyCaps),
+		},
+		CreatedAt: timestamppb.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bus := events.New()
+	work := tasks.New(ctx, discardLogger(), database, bus)
+	mgr := &Manager{
+		DB:       database,
+		Installs: &installs.Manager{DB: database},
+		Store:    blobs,
+		Tasks:    work,
+		Events:   bus,
+		Log:      discardLogger(),
+	}
+
+	// Passing --mmap 0 in extra_args against a --load-mode binary fails synchronously with replacement hint.
+	_, _, err = mgr.Run(ctx, &v1.RunBenchmarkRequest{
+		Offline: &v1.OfflineSweepSpec{
+			SourceId:  "hf",
+			Repo:      "org/m",
+			Group:     "q4",
+			InstallId: "inst-unified",
+			ExtraArgs: "--mmap 0",
+		},
+	})
+	if !errors.Is(err, ErrBenchmark) || !strings.Contains(err.Error(), "--mmap") || !strings.Contains(err.Error(), "--load-mode") {
+		t.Fatalf("expected synchronous --mmap -> --load-mode error, got %v", err)
+	}
+	// Passing unsupported moe_cache_mib or dio on legacy binary fails synchronously before creating any run.
+	_, _, err = mgr.Run(ctx, &v1.RunBenchmarkRequest{
+		Offline: &v1.OfflineSweepSpec{
+			SourceId:    "hf",
+			Repo:        "org/m",
+			Group:       "q4",
+			InstallId:   "inst-legacy-ml",
+			MoeCacheMib: []uint32{512},
+		},
+	})
+	if !errors.Is(err, ErrBenchmark) || !strings.Contains(err.Error(), "--moe-cache-mib") {
+		t.Fatalf("expected synchronous --moe-cache-mib rejection, got %v", err)
+	}
+	_, _, err = mgr.Run(ctx, &v1.RunBenchmarkRequest{
+		Offline: &v1.OfflineSweepSpec{
+			SourceId:  "hf",
+			Repo:      "org/m",
+			Group:     "q4",
+			InstallId: "inst-legacy-ml",
+			LoadMode:  "dio",
+		},
+	})
+	if !errors.Is(err, ErrBenchmark) || !strings.Contains(err.Error(), "dio") {
+		t.Fatalf("expected synchronous dio rejection on legacy binary, got %v", err)
+	}
+	// No benchmark runs should have been persisted for failed preflight validations.
+	runs, _, err := mgr.List(ctx, &v1.ListBenchmarksRequest{})
+	if err != nil || len(runs) != 0 {
+		t.Fatalf("failed preflight persisted %d runs (err=%v), want 0", len(runs), err)
+	}
+
+	// Verify legacy mlock and mmap+mlock translations when -ml is supported.
+	mlockArgs, err := buildLlamaBenchArgs(weights, offlineEffective{loadMode: "mlock"}, legacyCaps)
+	if err != nil || !strings.Contains(strings.Join(mlockArgs, " "), "-mmp 0 -ml 1") {
+		t.Fatalf("legacy mlock args = (%v, %v), want -mmp 0 -ml 1", mlockArgs, err)
+	}
+	mmapMlockArgs, err := buildLlamaBenchArgs(weights, offlineEffective{loadMode: "mmap+mlock"}, legacyCaps)
+	if err != nil || !strings.Contains(strings.Join(mmapMlockArgs, " "), "-mmp 1 -ml 1") {
+		t.Fatalf("legacy mmap+mlock args = (%v, %v), want -mmp 1 -ml 1", mmapMlockArgs, err)
+	}
+	// Legacy binary without -ml rejects mlock cleanly instead of silently degrading.
+	noMLCaps := runtimes.ParseBenchHelp("  -m, --model <f>\n  -o, --output <json>\n  -mmp, --mmap <0|1>\n")
+	if _, err := buildLlamaBenchArgs(weights, offlineEffective{loadMode: "mlock"}, noMLCaps); !errors.Is(err, ErrBenchmark) {
+		t.Fatalf("legacy mlock without -ml err = %v, want ErrBenchmark", err)
+	}
+}
+
+func TestProbeBenchCapabilitiesDoesNotCacheFailedOrCanceledProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script stub requires POSIX sh")
+	}
+	dir := t.TempDir()
+	mgr := &Manager{Log: discardLogger()}
+
+	// 1. Transient failure with no output must not poison capsCache.
+	marker := filepath.Join(dir, "ran-once")
+	flakyBin := filepath.Join(dir, "llama-bench-flaky")
+	flakyScript := fmt.Sprintf(`#!/bin/sh
+if [ ! -f %q ]; then
+  touch %q
+  exit 1
+fi
+echo "  -m, --model <filename>"
+echo "  -lm, --load-mode <auto|none|mmap|dio>"
+echo "  -o, --output <csv|json>"
+`, marker, marker)
+	if err := os.WriteFile(flakyBin, []byte(flakyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := mgr.probeBenchCapabilities(context.Background(), dir, flakyBin)
+	if err != nil {
+		t.Fatalf("first probe err = %v", err)
+	}
+	if first != nil && len(first.Flags) != 0 {
+		t.Fatalf("first failing probe should have 0 flags, got %+v", first)
+	}
+	second, err := mgr.probeBenchCapabilities(context.Background(), dir, flakyBin)
+	if err != nil {
+		t.Fatalf("second probe err = %v", err)
+	}
+	if second == nil || !second.Has("--load-mode") || !second.SupportsLoadMode("dio") {
+		t.Fatalf("second probe should re-run and parse capabilities, got %+v", second)
+	}
+
+	// 2. Mid-flight caller cancellation kills the subprocess tree, propagates ctx.Err, and does not cache.
+	slowFlag := filepath.Join(dir, "slow-once")
+	if err := os.WriteFile(slowFlag, []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	slowBin := filepath.Join(dir, "llama-bench-cancel")
+	slowScript := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "--help" ]; then
+  if [ -f %q ]; then
+    rm -f %q
+    sleep 30 &
+    wait
+  fi
+  echo "  -m, --model <filename>"
+  echo "  -lm, --load-mode <auto|none>"
+  echo "  -o, --output <json>"
+fi
+`, slowFlag, slowFlag)
+	if err := os.WriteFile(slowBin, []byte(slowScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	if _, err := mgr.probeBenchCapabilities(cctx, dir, slowBin); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled probe err = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("canceled probe took too long: %v", elapsed)
+	}
+	third, err := mgr.probeBenchCapabilities(context.Background(), dir, slowBin)
+	if err != nil || third == nil || !third.Has("--load-mode") {
+		t.Fatalf("probe after cancel = (%+v, %v), want parsed --load-mode", third, err)
+	}
+}
+
+func TestBuildLlamaBenchArgsAlternateSpellingsAndMlockOnly(t *testing.T) {
+	altCaps := runtimes.ParseBenchHelp(`usage: llama-bench [options]
+  -m, --model <filename>
+  -o, --output <csv|json>
+  -opo, --op-offload <0|1>
+  --no-repack
+  -ml, --mlock <0|1>
+`)
+	// Verify --op-offload 0, --no-repack, and mlock-only consistency with SupportsLoadMode.
+	if !altCaps.SupportsLoadMode("mlock") || altCaps.SupportsLoadMode("mmap+mlock") {
+		t.Fatalf("altCaps load modes = %v", altCaps.LoadModes)
+	}
+	args, err := buildLlamaBenchArgs("/m.gguf", offlineEffective{
+		loadMode:     "mlock",
+		opOffloadOff: true,
+		repackOff:    true,
+	}, altCaps)
+	if err != nil {
+		t.Fatalf("buildLlamaBenchArgs alt spellings: %v", err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"-ml 1", "--op-offload 0", "--no-repack"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("args %q missing %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "-mmp") {
+		t.Errorf("mlock-only binary must not receive -mmp: %q", joined)
+	}
+	if _, err := buildLlamaBenchArgs("/m.gguf", offlineEffective{loadMode: "mmap+mlock"}, altCaps); !errors.Is(err, ErrBenchmark) {
+		t.Fatalf("mmap+mlock on mlock-only binary err = %v, want ErrBenchmark", err)
+	}
+
+	// Verify resolveOfflineEffective respects -opo / --op-offload in extra_args.
+	slot := &v1.Slot{Params: map[string]string{"op_offload": "off"}}
+	eff := resolveOfflineEffective(&v1.OfflineSweepSpec{}, slot, nil, nil, []string{"-opo", "1"})
+	if eff.opOffloadOff {
+		t.Fatal("resolveOfflineEffective should not set opOffloadOff when -opo is in extra_args")
 	}
 }

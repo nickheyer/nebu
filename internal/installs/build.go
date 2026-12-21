@@ -6,8 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,14 +21,18 @@ import (
 	"github.com/nickheyer/nebu/pkg/build"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/recipes"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
-	kindBuild = "build"
-	buildLog  = "build.log"
+	kindBuild                = "build"
+	buildLog                 = "build.log"
+	isaFactsKey              = "isa_flags"
+	isaPortable              = "portable"
+	maxReportedISAViolations = 5
 )
 
 // Returned when a build id is not known
@@ -254,17 +261,19 @@ func (m *Manager) runBuild(ctx context.Context, h *tasks.Handle, sel *build.Sele
 	if err := os.MkdirAll(b.GetDir(), 0o755); err != nil {
 		return m.finishBuild(ctx, b, err)
 	}
-	logFile, err := os.Create(filepath.Join(b.GetDir(), buildLog))
+	logPath := filepath.Join(b.GetDir(), buildLog)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return m.finishBuild(ctx, b, err)
 	}
+	_ = os.Chmod(logPath, 0o600)
 	defer logFile.Close()
 	out := &lineWriter{fn: func(line string) { h.Logf("%s", line) }}
 	w := io.MultiWriter(logFile, out)
 	err = m.Engine.Run(ctx, sel, b, w, func(done, total int, name string) { h.Progress(uint64(done), uint64(total), name) })
 	out.flush()
 	if err != nil {
-		fmt.Fprintf(logFile, "error: %v\n", err)
+		fmt.Fprintf(logFile, "error: %s\n", redact.String(err.Error()))
 		return m.finishBuild(ctx, b, err)
 	}
 	if left := leftOut(sel.Patches, b.GetPatches()); len(left) > 0 {
@@ -298,12 +307,97 @@ func (m *Manager) runBuild(ctx context.Context, h *tasks.Handle, sel *build.Sele
 	if b.GetCommit() != "" {
 		in.Facts["commit"] = b.GetCommit()
 	}
+	isaFlags, err := m.verifyBuildISA(ctx, h, b)
+	if err != nil {
+		fmt.Fprintf(logFile, "error: %s\n", redact.String(err.Error()))
+		return m.finishBuild(ctx, b, err)
+	}
+	if isaFlags != "" {
+		in.Facts[isaFactsKey] = isaFlags
+	}
 	if err := m.saveInstall(ctx, in); err != nil {
 		return m.finishBuild(ctx, b, err)
 	}
 	b.InstallId = in.GetId()
 	h.Logf("installed %s at %s", in.GetId(), in.GetPath())
 	return m.finishBuild(ctx, b, nil)
+}
+
+// CheckISACompat reports an error naming missing CPU flags when a built llamacpp
+// install records required ISA flags that profile's CPU lacks. Installs without
+// recorded flags, portable installs, and hosts without probed CPU flags pass.
+func CheckISACompat(in *v1.Install, profile *v1.HostProfile) error {
+	if in == nil || in.GetRuntimeId() != "llamacpp" {
+		return nil
+	}
+	raw := strings.TrimSpace(in.GetFacts()[isaFactsKey])
+	if raw == "" || strings.EqualFold(raw, isaPortable) {
+		return nil
+	}
+	var required []string
+	for _, f := range strings.Split(raw, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			required = append(required, f)
+		}
+	}
+	if ok, missing := build.CheckISACompatibility(required, profile); !ok {
+		return fmt.Errorf("install %s requires CPU flags %s missing on host", in.GetId(), strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// verifyBuildISA scans built Linux llamacpp bundles, records required CPU flags
+// (or "portable" when clean), and fails portable builds containing disallowed instructions.
+func (m *Manager) verifyBuildISA(ctx context.Context, h *tasks.Handle, b *v1.Build) (string, error) {
+	if b.GetRuntimeId() != "llamacpp" || runtime.GOOS != "linux" {
+		return "", nil
+	}
+	verify := m.verifyISA
+	if verify == nil {
+		verify = build.VerifyBundleISA
+	}
+	report, err := verify(ctx, filepath.Dir(b.GetBinary()), "objdump", false)
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) || strings.Contains(err.Error(), "objdump not found") {
+			h.Logf("isa check skipped: %v", err)
+			return "", nil
+		}
+		return "", err
+	}
+	reqFlags := build.RequiredCPUFlags(report)
+	if strings.EqualFold(strings.TrimSpace(b.GetVars()["portable"]), "true") && report != nil && len(report.Violations) > 0 {
+		return "", formatISAViolationError(report, reqFlags)
+	}
+	if len(reqFlags) > 0 {
+		joined := strings.Join(reqFlags, ",")
+		h.Logf("isa: binary requires CPU flags %s", joined)
+		return joined, nil
+	}
+	return isaPortable, nil
+}
+
+func formatISAViolationError(report *build.ISAReport, reqFlags []string) error {
+	var samples []string
+	total := 0
+	for _, bin := range slices.Sorted(maps.Keys(report.Violations)) {
+		for _, v := range report.Violations[bin] {
+			total++
+			if len(samples) < maxReportedISAViolations {
+				samples = append(samples, fmt.Sprintf("%s %s [%s]: %s", bin, v.Function, v.Category, v.Line))
+			}
+		}
+	}
+	msg := fmt.Sprintf("portable llamacpp build contains %d non-portable instruction(s)", total)
+	if len(reqFlags) > 0 {
+		msg += fmt.Sprintf(" (requires CPU flags %s)", strings.Join(reqFlags, ","))
+	}
+	if len(samples) > 0 {
+		msg += ": " + strings.Join(samples, "; ")
+		if total > len(samples) {
+			msg += fmt.Sprintf("; ... (%d more)", total-len(samples))
+		}
+	}
+	return errors.New(msg)
 }
 
 // The patches a build selected that it did not apply, in the order selected
@@ -377,8 +471,74 @@ func (m *Manager) dropBuild(ctx context.Context, b *v1.Build) error {
 			return err
 		}
 	}
-	m.Events.Publish(v1.EventKind_EVENT_KIND_BUILD, v1.EventAction_EVENT_ACTION_DELETED, b.GetId(), b)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_BUILD, v1.EventAction_EVENT_ACTION_DELETED, b.GetId(), SanitizeBuild(b))
 	return nil
+}
+
+// SanitizeBuild returns a copy of b with secret environment variables, build
+// variables, step commands/scripts, patch/repo URLs, and errors redacted.
+func SanitizeBuild(b *v1.Build) *v1.Build {
+	if b == nil {
+		return nil
+	}
+	out := proto.Clone(b).(*v1.Build)
+	if out.Error != "" {
+		out.Error = redact.String(out.Error)
+	}
+	if len(out.Vars) > 0 {
+		out.Vars = redact.Env(out.Vars)
+	}
+	if req := out.Request; req != nil {
+		if len(req.Vars) > 0 {
+			req.Vars = redact.Env(req.Vars)
+		}
+		if len(req.Env) > 0 {
+			req.Env = redact.Env(req.Env)
+		}
+		if req.Repo != "" {
+			req.Repo = redact.URL(req.Repo)
+		}
+		for _, st := range req.Steps {
+			sanitizeBuildStep(st)
+		}
+		for _, p := range req.Patches {
+			if p.GetUrl() != "" {
+				p.Url = redact.URL(p.Url)
+			}
+		}
+	}
+	return out
+}
+
+// SanitizePreviewBuild returns a copy of p with secret build inputs redacted.
+func SanitizePreviewBuild(p *v1.PreviewBuildResponse) *v1.PreviewBuildResponse {
+	if p == nil {
+		return nil
+	}
+	out := proto.Clone(p).(*v1.PreviewBuildResponse)
+	out.Build = SanitizeBuild(out.Build)
+	for _, st := range out.Steps {
+		sanitizeBuildStep(st)
+	}
+	if out.Source != "" {
+		out.Source = redact.URL(out.Source)
+	}
+	return out
+}
+
+func sanitizeBuildStep(st *v1.BuildStep) {
+	if st == nil {
+		return
+	}
+	if len(st.Env) > 0 {
+		st.Env = redact.Env(st.Env)
+	}
+	if len(st.Command) > 0 {
+		st.Command = redact.Args(st.Command)
+	}
+	if st.Script != "" {
+		st.Script = redact.String(st.Script)
+	}
 }
 
 // Marks builds a previous daemon left running as failed

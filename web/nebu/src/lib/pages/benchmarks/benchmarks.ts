@@ -1,7 +1,8 @@
 import { bytes, enumLabel, thin } from '#lib/format.js';
 import type { Live } from '#lib/live/events.svelte.js';
 import { CpuPolicy, CpuPolicySchema, MemoryPolicy, MemoryPolicySchema, type Affinity } from '#lib/proto/nebu/v1/affinity_pb.js';
-import { BenchmarkKind, type BenchmarkProfileCounter, type BenchmarkRun } from '#lib/proto/nebu/v1/benchmark_pb.js';
+import { BenchmarkExportFormat, BenchmarkKind, type BenchmarkProfileCounter, type BenchmarkRun } from '#lib/proto/nebu/v1/benchmark_pb.js';
+import { rpc } from '#lib/api/transport.js';
 import { modelPhrase } from '#lib/pages/serve/serve.js';
 
 export function kindLabel(kind: BenchmarkKind): string {
@@ -106,9 +107,38 @@ export function peakVramBytes(run: BenchmarkRun | undefined): bigint {
 	return sum;
 }
 
+export function formatCv(cv: number | undefined): string {
+	if (!cv || !Number.isFinite(cv) || cv <= 0) return '';
+	return `${(cv * 100).toFixed(2)}%`;
+}
+
+export function formatEnergy(jPerTok: number | undefined): string {
+	if (!jPerTok || !Number.isFinite(jPerTok) || jPerTok <= 0) return '';
+	return `${jPerTok >= 100 ? jPerTok.toFixed(1) : jPerTok.toFixed(2)}${thin}J/tok`;
+}
+
+export function formatElapsedMs(msVal: bigint | number | undefined): string {
+	const totalMs = typeof msVal === 'bigint' ? Number(msVal) : (msVal ?? 0);
+	if (!Number.isFinite(totalMs) || totalMs <= 0) return '0s';
+	if (totalMs < 1000) return `${Math.round(totalMs)}${thin}ms`;
+	const secs = totalMs / 1000;
+	if (secs < 60) return `${secs.toFixed(1)}s`;
+	const mins = Math.floor(secs / 60);
+	const remSecs = Math.round(secs % 60);
+	if (mins < 60) return `${mins}m ${remSecs}s`;
+	const hrs = Math.floor(mins / 60);
+	const remMins = mins % 60;
+	return `${hrs}h ${remMins}m`;
+}
+
+export function formatSamplesList(samples: number[]): string {
+	if (!samples.length) return '';
+	return samples.map((v) => (v >= 100 ? v.toFixed(1) : v.toFixed(2))).join(', ');
+}
+
 // Human-readable target label for a benchmark run
 export function runTargetLabel(run: BenchmarkRun, live: Live): string {
-	const slotName = run.slotId ? live.slots.get(run.slotId)?.name : undefined;
+	const slotName = run.provenance?.slotName || (run.slotId ? live.slots.get(run.slotId)?.name : undefined);
 	const instName = run.instanceId ? live.instances.get(run.instanceId)?.name : undefined;
 	const model = modelPhrase(run);
 	const target = run.online?.target || '';
@@ -175,4 +205,49 @@ export function formatCounterValue(c: BenchmarkProfileCounter): string {
 	if (abs >= 1000) return v.toLocaleString(undefined, { maximumFractionDigits: 1 });
 	if (abs >= 1) return v.toFixed(2);
 	return v.toPrecision(3);
+}
+
+// Parses comma- or newline-separated key=value pairs for filter or override inputs.
+export function parseKeyValueMap(raw: string): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const part of raw.split(/[\n,]+/)) {
+		const trimmed = part.trim();
+		if (!trimmed) continue;
+		const eq = trimmed.indexOf('=');
+		if (eq <= 0) continue;
+		const k = trimmed.slice(0, eq).trim();
+		const v = trimmed.slice(eq + 1).trim();
+		if (k) out[k] = v;
+	}
+	return out;
+}
+
+// Triggers a browser download of a redacted JSON or ZIP benchmark bundle.
+export async function downloadBenchmarkExport(id: string, format: BenchmarkExportFormat, compareWithId = ''): Promise<string> {
+	const res = await rpc.benchmarks.exportBenchmark({
+		id,
+		compareWithId,
+		format,
+		includeTelemetry: true
+	});
+	const bytesCopy = new Uint8Array(res.data);
+	const blob = new Blob([bytesCopy], { type: res.contentType || 'application/octet-stream' });
+	const url = URL.createObjectURL(blob);
+	let clicked = false;
+	try {
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = res.filename || `benchmark-${id.slice(0, 12)}.${format === BenchmarkExportFormat.ZIP ? 'zip' : 'json'}`;
+		document.body.appendChild(a);
+		a.click();
+		clicked = true;
+		a.remove();
+	} finally {
+		if (clicked) {
+			setTimeout(() => URL.revokeObjectURL(url), 60_000);
+		} else {
+			URL.revokeObjectURL(url);
+		}
+	}
+	return res.filename;
 }

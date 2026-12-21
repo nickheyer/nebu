@@ -227,3 +227,46 @@ func TestDoctorWarnsWhenContainerBlocksMempolicy(t *testing.T) {
 		t.Fatalf("expected warn numa.memory_policy with SYS_NICE hint, got:\n%s", joined)
 	}
 }
+
+func TestDoctorReportsTelemetryAndMemoryChecks(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	probe := staticProbe{res: host.Result{
+		Status: v1.ProbeStatus_PROBE_STATUS_OK,
+		Memory: &v1.MemorySubsystem{
+			PopulatedDimms:           4,
+			TotalSlots:               8,
+			MemoryType:               "DDR5",
+			ConfiguredSpeedMts:       4800,
+			ChannelsPerSocket:        4,
+			Sockets:                  1,
+			TheoreticalBandwidthGbps: 153.6,
+			Source:                   "smbios",
+		},
+		Telemetry: &v1.TelemetryCapabilities{
+			PerfAvailable:           false,
+			PerfUnavailableReason:   "perf_event_open blocked by seccomp",
+			PerfHint:                "grant CAP_PERFMON or configure NEBU_BENCHMARKS_PERF_BIN",
+			NvmlAvailable:           true,
+			PcieThroughputAvailable: false,
+			PcieUnavailableReason:   "nvmlDeviceGetPcieThroughput returned NVML_ERROR_NOT_SUPPORTED",
+		},
+	}}
+	d := newDoctor(t, ctx, probe)
+	d.Force()
+	settled(t, d)
+	_, lines, err := d.Tasks.Get(probeTasks(d)[0].GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "ok   memory.subsystem") || !strings.Contains(joined, "153.6 GB/s") {
+		t.Fatalf("expected ok memory.subsystem line, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "warn telemetry.perf") || !strings.Contains(joined, "CAP_PERFMON") {
+		t.Fatalf("expected warn telemetry.perf with CAP_PERFMON hint, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "warn telemetry.pcie") || !strings.Contains(joined, "NVML_ERROR_NOT_SUPPORTED") {
+		t.Fatalf("expected warn telemetry.pcie with NVML reason, got:\n%s", joined)
+	}
+}

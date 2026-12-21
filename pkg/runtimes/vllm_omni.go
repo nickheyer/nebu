@@ -72,25 +72,26 @@ func (VLLMOmni) Params() []*v1.Param {
 		groupStages   = "Stages"
 	)
 	return []*v1.Param{
-		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Flag: "--served-model-name", Placeholder: "Launch name"},
+		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupIdentity, Advanced: true, Flag: "--served-model-name", Placeholder: "Launch name",
+			Description: "Model name exposed by the API"},
 		placeholder("Deployment default", &v1.Param{Name: "max_num_seqs", Label: "Max sequences", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "requests", Min: 1, Max: 32, Step: 1, Group: groupServing,
-			Description: "Concurrent requests in the first stage"}),
+			Description: "Concurrent requests in first stage"}),
 		placeholder("Deployment default", &v1.Param{Name: "num_inference_steps", Label: "Denoising steps", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "steps", Min: 1, Max: 128, Step: 1, Group: groupServing,
-			Description: "Default denoising steps when the request does not specify a count"}),
+			Description: "Default denoising steps per request"}),
 		{Name: "step_execution", Label: "Step execution", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: groupServing, Flag: "--step-execution", Advanced: true,
 			Description: "Allow cancellation between diffusion steps"},
 		placeholder("Model default", &v1.Param{Name: "dtype", Label: "Weight type", Type: v1.ParamType_PARAM_TYPE_STRING, Choices: []string{"", "float32", "float16", "bfloat16"}, Group: groupMemory,
-			Description: "Weight data type for the first stage"}),
+			Description: "Weight data type for first stage"}),
 		placeholder("Deployment default", &v1.Param{Name: "gpu_memory_utilization", Label: "GPU memory fraction", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0.05, Max: 1, Step: 0.01, Group: groupMemory, Advanced: true,
-			Description: "Fraction of device memory reserved for the first vLLM stage"}),
+			Description: "GPU memory fraction for first vLLM stage"}),
 		placeholder("Default pipeline for this model", &v1.Param{Name: "deploy_config", Label: "Deploy config", Type: v1.ParamType_PARAM_TYPE_PATH, Group: groupStages, Advanced: true,
-			Description: "Deployment configuration file. Settings here override its values."}),
+			Description: "Deployment YAML file overridden by settings here"}),
 		{Name: "stage_overrides", Label: "Stage overrides", Type: v1.ParamType_PARAM_TYPE_STRING, Group: groupStages, Advanced: true,
-			Description: "JSON settings for each stage, for example {\"1\":{\"max_num_seqs\":2}}"},
+			Description: "Per-stage JSON config overrides"},
 		placeholder("300", &v1.Param{Name: "stage_init_timeout", Label: "Stage start timeout", Type: v1.ParamType_PARAM_TYPE_INT, Unit: "seconds", Min: 1, Step: 30, Group: groupStages, Flag: "--stage-init-timeout", Advanced: true,
 			Description: "Maximum startup time per stage"}),
 		{Name: "trust_remote_code", Label: "Trust remote code", Type: v1.ParamType_PARAM_TYPE_BOOL, Default: "false", Group: groupModel, Flag: "--trust-remote-code", Advanced: true,
-			Description: "Run model code included with the checkpoint"},
+			Description: "Run model code included with checkpoint"},
 	}
 }
 

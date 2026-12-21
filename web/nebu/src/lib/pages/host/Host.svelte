@@ -12,6 +12,7 @@
 	import { toast } from '#lib/shell/notify.svelte.js';
 
 	import Bar, { type Segment } from '#lib/ui/Bar.svelte';
+	import Collapse from '#lib/ui/Collapse.svelte';
 	import Empty from '#lib/ui/Empty.svelte';
 	import Facts from '#lib/ui/Facts.svelte';
 	import KeyRows from '#lib/ui/KeyRows.svelte';
@@ -22,7 +23,6 @@
 	import MemoryLegend from '#lib/ui/MemoryLegend.svelte';
 	import Skeleton from '#lib/ui/Skeleton.svelte';
 	import Sparkline from '#lib/ui/Sparkline.svelte';
-	import StateWord from '#lib/ui/StateWord.svelte';
 	import Swatch from '#lib/ui/Swatch.svelte';
 	import Tip from '#lib/ui/Tip.svelte';
 	import Card from '#lib/ui/layout/Card.svelte';
@@ -151,42 +151,59 @@
 		return [...(named ? [{ value: String(p.pid), tip: 'pid', mono: true }] : []), { value: bytes(p.bytes) }];
 	}
 
-	const pcieFactKeys = new Set(['pcie_gen', 'pcie_width', 'pcie_max_gen', 'pcie_max_width']);
+	const pcieFactKeys = new Set([
+		'pcie_gen',
+		'pcie_width',
+		'pcie_max_gen',
+		'pcie_max_width',
+		'pcie_peak_gen',
+		'pcie_peak_width',
+		'pstate',
+		'gpu_util_pct',
+		'mem_util_pct'
+	]);
 
-	function pcieLink(d: Device): { text: string; degraded: boolean } | undefined {
-		const gen = d.facts['pcie_gen'];
-		const width = d.facts['pcie_width'];
-		if (!gen && !width) return undefined;
-		const maxGen = d.facts['pcie_max_gen'];
-		const maxWidth = d.facts['pcie_max_width'];
-		const cur = [gen ? `Gen${gen}` : '', width ? `x${width}` : ''].filter(Boolean).join(' ');
-		const max = [maxGen ? `Gen${maxGen}` : '', maxWidth ? `x${maxWidth}` : ''].filter(Boolean).join(' ');
-		const degraded =
-			(gen !== undefined && maxGen !== undefined && Number(gen) < Number(maxGen)) ||
-			(width !== undefined && maxWidth !== undefined && Number(width) < Number(maxWidth));
-		return {
-			text: degraded && max ? `PCIe ${cur} (max ${max})` : `PCIe ${cur}`,
-			degraded
-		};
+	type PcieInfo = {
+		cur: string;
+		max: string;
+		peak: string;
+		state: string;
+	};
+
+	function formatLink(gen?: string, width?: string): string {
+		return [gen ? `Gen${gen}` : '', width ? `x${width}` : ''].filter(Boolean).join(' ');
 	}
 
-	function barPcieLink(bar: PoolBar): { text: string; degraded: boolean } | undefined {
-		for (const d of bar.devices) {
-			if (d.kind === DeviceKind.CPU) continue;
-			const link = pcieLink(d);
-			if (link) return link;
-		}
-		return undefined;
+	function pcieInfo(d: Device): PcieInfo | undefined {
+		const cur = formatLink(d.facts['pcie_gen'], d.facts['pcie_width']);
+		const max = formatLink(d.facts['pcie_max_gen'], d.facts['pcie_max_width']);
+		const peak = formatLink(d.facts['pcie_peak_gen'], d.facts['pcie_peak_width']);
+		const pstate = (d.facts['pstate'] ?? '').trim();
+		const utilRaw = d.facts['gpu_util_pct'];
+		const gpuUtil = utilRaw !== undefined && utilRaw !== '' && Number.isFinite(Number(utilRaw)) ? Number(utilRaw) : undefined;
+		const memUtilRaw = d.facts['mem_util_pct'];
+		const memUtil = memUtilRaw !== undefined && memUtilRaw !== '' && Number.isFinite(Number(memUtilRaw)) ? Number(memUtilRaw) : undefined;
+		const state = [pstate, gpuUtil !== undefined ? `${gpuUtil.toFixed(0)}%` : '', memUtil !== undefined && memUtil > 0 ? `${memUtil.toFixed(0)}% mem` : ''].filter(Boolean).join(' · ');
+		if (!cur && !max && !peak && !state) return undefined;
+		return { cur, max, peak, state };
 	}
 
 	function deviceRows(d: Device) {
-		const link = pcieLink(d);
+		const link = pcieInfo(d);
+		const pcieRows = link
+			? [
+					...(link.cur ? [{ label: 'PCIe link', value: link.cur, mono: true }] : []),
+					...(link.max && link.max !== link.cur ? [{ label: 'PCIe max', value: link.max, mono: true }] : []),
+					...(link.peak && link.peak !== link.cur ? [{ label: 'PCIe peak', value: link.peak, mono: true }] : []),
+					...(link.state ? [{ label: 'GPU state', value: link.state, mono: true }] : [])
+				]
+			: [];
 		return [
 			{ label: 'ID', value: d.id, mono: true, copy: true },
 			{ label: 'vendor', value: d.vendor },
 			{ label: 'name', value: d.name },
 			{ label: 'memory', value: d.memoryTotalBytes ? `${bytes(d.memoryTotalBytes - d.memoryFreeBytes)} of ${bytes(d.memoryTotalBytes)}` : poolMemory(d.poolId) },
-			...(link ? [{ label: 'PCIe link', value: link.text, mono: true, color: link.degraded ? ('warning' as const) : undefined }] : []),
+			...pcieRows,
 			...Object.entries(d.facts)
 				.filter(([k]) => !pcieFactKeys.has(k))
 				.sort(([a], [b]) => a.localeCompare(b))
@@ -276,12 +293,8 @@
 </script>
 
 {#snippet deviceRow(bar: PoolBar)}
-	{@const link = barPcieLink(bar)}
 	<ListRow primary={bar.name || bar.label} primaryWidth="30ch">
 		{#snippet leading()}<span class="devlabel">{bar.label}</span>{/snippet}
-		{#snippet badges()}
-			{#if link}<StateWord label={link.text} lamp={link.degraded ? 'warning' : 'muted'} />{/if}
-		{/snippet}
 		{#snippet instrument()}
 			<div class="gauge">
 				<span class="track"><Bar segments={bar.segments} total={bar.total} format={(n) => bytes(n)} /></span>
@@ -364,34 +377,49 @@
 
 {#snippet numaCard()}
 	{#if profile?.numa && profile.numa.nodes.length > 0}
-		<Card title="NUMA topology" info="Host NUMA nodes, L3/CCD cache domains, and container syscall permissions for slot process affinity" flush>
-			<List head={{ primary: 'Node', secondary: 'Physical CPUs', facts: ['Cache domains', 'CPUs', 'Memory'] }}>
+		<Card title="NUMA topology" flush>
+			<List head={{ primary: 'Node', secondary: 'Physical CPUs', facts: ['Cache domains', 'CPUs', 'Available / Free'] }}>
 				{#each profile.numa.nodes as n (n.id)}
-					{@const domainSummary = cacheDomainSummary(n.cacheDomains)}
+					{@const domainSummary = n.cacheDomainSummary || cacheDomainSummary(n.cacheDomains)}
+					{@const memLabel = n.memoryTotalBytes
+						? n.memoryAvailableBytes > 0n
+							? `${bytes(n.memoryAvailableBytes)} avail · ${bytes(n.memoryFreeBytes)} free / ${bytes(n.memoryTotalBytes)}`
+							: `${bytes(n.memoryFreeBytes)} free / ${bytes(n.memoryTotalBytes)}`
+						: '-'}
 					{#snippet domainDetails()}
-						<div class="domains">
-							{#each n.cacheDomains as cd (cd.id)}
-								<span class="domain-chip">
-									<span class="domain-id">CCD {cd.id}</span>
-									{#if cd.sizeBytes > 0n}<span class="muted">{formatL3(cd.sizeBytes)} L3</span>{/if}
-									<span class="muted">{cd.physicalCpus.length || cd.cpus.length}c / {cd.cpus.length}t</span>
-									<span class="mono muted">{formatRanges(cd.cpus)}</span>
-								</span>
-							{/each}
-						</div>
+						<Stack gap={8}>
+							{#if n.distances.length > 1}
+								<span class="caption mono muted">NUMA distances: {n.distances.join(', ')}</span>
+							{/if}
+							{#if n.memoryFileCacheBytes > 0n}
+								<span class="caption muted">File cache: {bytes(n.memoryFileCacheBytes)}</span>
+							{/if}
+							{#if n.cacheDomains.length > 0}
+								<div class="domains">
+									{#each n.cacheDomains as cd (cd.id)}
+										<span class="domain-chip">
+											<span class="domain-id">CCD {cd.id}</span>
+											{#if cd.sizeBytes > 0n}<span class="muted">{formatL3(cd.sizeBytes)} L3</span>{/if}
+											<span class="muted">{cd.physicalCpuCount || cd.physicalCpus.length || cd.cpuCount || cd.cpus.length}c / {cd.cpuCount || cd.cpus.length}t</span>
+											<span class="mono muted">{cd.cpusRange || formatRanges(cd.cpus)}</span>
+										</span>
+									{/each}
+								</div>
+							{/if}
+						</Stack>
 					{/snippet}
 					<ListRow
 						primary="node {n.id}"
 						primaryWidth="10ch"
-						secondary={formatRanges(n.physicalCpus)}
+						secondary={n.physicalCpusRange || formatRanges(n.physicalCpus)}
 						secondaryKind="address"
 						secondaryWidth="16ch"
 						facts={[
 							{ value: domainSummary || '-' },
-							{ value: formatRanges(n.cpus), mono: true },
-							{ value: n.memoryTotalBytes ? bytes(n.memoryTotalBytes) : '-' }
+							{ value: n.cpusRange || formatRanges(n.cpus), mono: true },
+							{ value: memLabel }
 						]}
-						expand={n.cacheDomains.length > 0 ? domainDetails : undefined}
+						expand={n.cacheDomains.length > 0 || n.distances.length > 1 || n.memoryFileCacheBytes > 0n ? domainDetails : undefined}
 					/>
 				{/each}
 			</List>
@@ -408,8 +436,98 @@
 	{/if}
 {/snippet}
 
+{#snippet memoryCard()}
+	{#if profile?.memory}
+		{@const m = profile.memory}
+		{#if m.populatedDimms > 0 || m.totalSlots > 0 || m.memoryType || m.configuredSpeedMts > 0 || m.theoreticalBandwidthGbps > 0 || m.unavailableReason}
+			<Card title="Memory subsystem">
+				<Stack gap={12}>
+					<KeyRows
+						dense
+						rows={[
+							...(m.populatedDimms > 0 || m.totalSlots > 0
+								? [{ label: 'DIMMs', value: m.totalSlots > 0 ? `${m.populatedDimms} / ${m.totalSlots} populated` : `${m.populatedDimms} populated` }]
+								: []),
+							...(m.memoryType || m.configuredSpeedMts > 0
+								? [{ label: 'speed', value: [m.memoryType, m.configuredSpeedMts > 0 ? `${m.configuredSpeedMts} MT/s` : ''].filter(Boolean).join(' @ '), mono: true }]
+								: []),
+							...(m.channelsPerSocket > 0
+								? [{ label: 'channels', value: `${m.channelsPerSocket} per socket${m.sockets > 0 ? ` × ${m.sockets} socket${m.sockets > 1 ? 's' : ''}` : ''}` }]
+								: []),
+							...(m.theoreticalBandwidthGbps > 0
+								? [
+										{
+											label: 'theoretical BW',
+											value:
+												m.sockets > 1 && m.perSocketBandwidthGbps > 0
+													? `${m.theoreticalBandwidthGbps.toFixed(1)} GB/s (${m.perSocketBandwidthGbps.toFixed(1)} GB/s/socket)`
+													: `${m.theoreticalBandwidthGbps.toFixed(1)} GB/s`,
+											mono: true
+										}
+									]
+								: []),
+							...(m.populatedDimms > 0 ? [{ label: 'ECC', value: m.eccEnabled ? 'enabled' : 'none' }] : []),
+							...(m.source ? [{ label: 'source', value: m.source, mono: true }] : []),
+							...(m.unavailableReason ? [{ label: 'status', value: m.unavailableReason }] : [])
+						]}
+					/>
+					{#if m.dimms.length > 0}
+						<Collapse label="DIMMs ({m.dimms.length})" quiet indent={false}>
+							<div class="domains">
+								{#each m.dimms as d, idx (`${d.locator}:${idx}`)}
+									<span class="domain-chip">
+										<span class="domain-id mono">{d.locator || `DIMM ${idx}`}</span>
+										{#if d.sizeBytes > 0n}<span>{bytes(d.sizeBytes)}</span>{/if}
+										{#if d.memoryType}<span class="muted">{d.memoryType}</span>{/if}
+										{#if d.configuredSpeedMts > 0}<span class="mono muted">{d.configuredSpeedMts} MT/s</span>{/if}
+										{#if d.manufacturer}<span class="muted">{d.manufacturer}</span>{/if}
+									</span>
+								{/each}
+							</div>
+						</Collapse>
+					{/if}
+				</Stack>
+			</Card>
+		{/if}
+	{/if}
+{/snippet}
+
+{#snippet topologyCard()}
+	{#if profile?.gpuTopology && profile.gpuTopology.length > 0}
+		<Card title="GPU topology" flush>
+			<List head={{ primary: 'GPU', secondary: 'PCI bus', facts: ['NUMA', 'Local CPUs', 'Root complex'] }}>
+				{#each profile.gpuTopology as g (g.deviceId)}
+					{@const peers = Object.entries(g.peerLinks).sort(([a], [b]) => a.localeCompare(b))}
+					{#snippet peerDetails()}
+						<KeyRows
+							dense
+							rows={[
+								...(g.pciePath ? [{ label: 'PCIe path', value: g.pciePath, mono: true }] : []),
+								...peers.map(([peer, rel]) => ({ label: `peer ${peer}`, value: rel, mono: true }))
+							]}
+						/>
+					{/snippet}
+					<ListRow
+						primary={g.deviceId}
+						primaryWidth="10ch"
+						secondary={g.pciBusId || '-'}
+						secondaryKind="address"
+						secondaryWidth="15ch"
+						facts={[
+							{ value: g.numaNode >= 0 ? `node ${g.numaNode}` : '-' },
+							{ value: g.localCpusRange || '-', mono: true },
+							{ value: g.pcieRootComplex || '-', mono: true }
+						]}
+						expand={g.pciePath || peers.length > 0 ? peerDetails : undefined}
+					/>
+				{/each}
+			</List>
+		</Card>
+	{/if}
+{/snippet}
+
 {#snippet systemCard()}
-	<Card title="Probes" info="Device and memory probes run on this host, with their results" flush>
+	<Card title="Probes" flush>
 		{#snippet tools()}
 			<NeoButton text loading={refreshing} onclick={refresh}>{#snippet icon()}<ArrowsClockwiseIcon size={16} />{/snippet}Probe again</NeoButton>
 		{/snippet}
@@ -421,6 +539,29 @@
 			<List head={{ primary: 'Probe', secondary: 'Found', facts: ['Result'] }}>
 				{#each probes as p (p.probeId)}{@render probeRow(p)}{/each}
 			</List>
+		{/if}
+		{#if profile?.telemetry}
+			{@const t = profile.telemetry}
+			<div class="probe-fold">
+				<Collapse label="Telemetry capabilities" quiet indent={false}>
+					<KeyRows
+						dense
+						rows={[
+							{
+								label: 'CPU perf',
+								value: t.perfAvailable
+									? `available (${t.perfBackend || 'native'}, ${t.perfKernelCounters ? 'kernel + user' : 'user'})`
+									: `unavailable (${t.perfUnavailableReason || 'blocked'})`
+							},
+							...(t.perfBinary ? [{ label: 'perf binary', value: t.perfBinary, mono: true }] : []),
+							...(t.perfEventParanoid ? [{ label: 'perf_event_paranoid', value: t.perfEventParanoid, mono: true }] : []),
+							...(!t.perfAvailable && t.perfHint ? [{ label: 'perf hint', value: t.perfHint }] : []),
+							{ label: 'NVML', value: t.nvmlAvailable ? 'available' : 'unavailable' },
+							{ label: 'PCIe throughput', value: t.pcieThroughputAvailable ? 'available (NVML)' : t.pcieUnavailableReason || 'unavailable' }
+						]}
+					/>
+				</Collapse>
+			</div>
 		{/if}
 	</Card>
 {/snippet}
@@ -496,7 +637,9 @@
 		{#snippet left()}
 			{@render servingCard()}
 			{@render devicesCard()}
+			{@render topologyCard()}
 			{@render numaCard()}
+			{@render memoryCard()}
 			{@render storageCard()}
 		{/snippet}
 		{#snippet right()}
@@ -553,6 +696,10 @@
 	}
 	.legend {
 		padding: var(--nebu-space-3) var(--nebu-card-pad) var(--nebu-space-2);
+	}
+	.probe-fold {
+		padding: var(--nebu-space-2) var(--nebu-card-pad) var(--nebu-space-1);
+		border-top: 1px solid var(--nebu-border);
 	}
 	.domains {
 		display: flex;

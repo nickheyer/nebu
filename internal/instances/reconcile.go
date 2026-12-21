@@ -18,6 +18,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/launch"
 	"github.com/nickheyer/nebu/pkg/proc"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/text"
 	"github.com/nickheyer/nebu/pkg/triage"
@@ -155,7 +156,7 @@ func (in *instance) apply(fn func(*v1.Instance)) (rec *v1.Instance, terminal boo
 			m.Log.Warn("instance record write failed", "id", in.rec.GetId(), "err", err)
 		}
 		rec = proto.Clone(in.rec).(*v1.Instance)
-		m.Events.Publish(v1.EventKind_EVENT_KIND_INSTANCE, v1.EventAction_EVENT_ACTION_UPDATED, rec.GetId(), rec)
+		m.Events.Publish(v1.EventKind_EVENT_KIND_INSTANCE, v1.EventAction_EVENT_ACTION_UPDATED, rec.GetId(), Sanitize(rec))
 	}
 	terminal = Terminal(in.rec.GetState())
 	if terminal {
@@ -1404,5 +1405,5 @@ func logHits(h *tasks.Handle, in *instance) {
 	}
 }
 
-// Joins a command for the task log
-func commandLine(words []string) string { return strings.Join(words, " ") }
+// Joins a command for the task log with secret flag values and inline tokens redacted
+func commandLine(words []string) string { return strings.Join(redact.Args(words), " ") }

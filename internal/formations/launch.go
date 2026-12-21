@@ -173,7 +173,7 @@ func (m *Manager) start(ctx context.Context, run *v1.RunRequest, p *planned, pre
 	m.pruneLocked()
 	m.mu.Unlock()
 	m.persist(f)
-	m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_CREATED, f.GetId(), proto.Clone(f).(*v1.Formation))
+	m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_CREATED, f.GetId(), Sanitize(f))
 	m.Mesh.Bump()
 	labels := map[string]string{"formation": f.GetId(), "name": f.GetName(), "shape": shapeWord(f.GetShape())}
 	// The launch outlives the request, so its pulls go under the credentials of whoever asked for it, the shared owner's for a relaunch

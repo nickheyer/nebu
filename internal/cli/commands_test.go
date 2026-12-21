@@ -186,6 +186,36 @@ func (f *fakeMesh) ForgetNode(_ context.Context, req *connect.Request[v1.ForgetN
 	return connect.NewResponse(&v1.ForgetNodeResponse{Node: &v1.Node{Id: req.Msg.GetNodeId(), Name: "gamma"}}), nil
 }
 
+func (f *fakeMesh) ListNodes(_ context.Context, _ *connect.Request[v1.ListNodesRequest]) (*connect.Response[v1.ListNodesResponse], error) {
+	return connect.NewResponse(&v1.ListNodesResponse{
+		Nodes: []*v1.Node{{
+			Id: "alpha", Name: "alpha",
+			Stored: []*v1.StoredSummary{{SourceId: "hf", Repo: "org/qwen", Group: "q4"}},
+		}},
+	}), nil
+}
+
+func (f *fakeMesh) PlanFormation(_ context.Context, req *connect.Request[v1.PlanFormationRequest]) (*connect.Response[v1.PlanFormationResponse], error) {
+	f.record(req.Msg)
+	return connect.NewResponse(&v1.PlanFormationResponse{
+		Plan: &v1.FormationPlan{
+			Shape:  v1.Shape_SHAPE_CHAIN,
+			Detail: "chain across alpha and beta",
+			Memory: &v1.MemoryPlan{
+				Verdict:           v1.FitVerdict_FIT_VERDICT_FITS,
+				RequestedParams:   map[string]string{"kv_offload": "off"},
+				EffectiveParams:   map[string]string{"kv_offload": "off"},
+				RecommendedParams: map[string]string{"n_gpu_layers": "32"},
+			},
+		},
+	}), nil
+}
+
+func (f *fakeMesh) RunFormation(_ context.Context, req *connect.Request[v1.RunFormationRequest]) (*connect.Response[v1.RunFormationResponse], error) {
+	f.record(req.Msg)
+	return nil, connect.NewError(connect.CodeFailedPrecondition, errors.New("RunFormation must not be called during --preview"))
+}
+
 // Signs in one local account by cookie and makes tokens for the session that carries it
 type fakeAuth struct {
 	nebuv1connect.UnimplementedAuthServiceHandler
@@ -235,9 +265,10 @@ type fakeRuns struct {
 	nebuv1connect.UnimplementedInstanceServiceHandler
 	nebuv1connect.UnimplementedSlotServiceHandler
 	nebuv1connect.UnimplementedTaskServiceHandler
-	mu    sync.Mutex
-	runs  []*v1.RunRequest
-	swaps []*v1.SwapRequest
+	mu       sync.Mutex
+	runs     []*v1.RunRequest
+	previews []*v1.PreviewRunRequest
+	swaps    []*v1.SwapRequest
 	// Adapters by name loaded on the one instance, with every load and unload in order
 	adapters map[string]string
 	loads    []string
@@ -247,6 +278,24 @@ type fakeRuns struct {
 	updates []*v1.UpdateSlotRequest
 	// Every start, stop, relaunch and restart asked for, in order
 	lifecycle []string
+}
+
+func (f *fakeRuns) PreviewRun(_ context.Context, req *connect.Request[v1.PreviewRunRequest]) (*connect.Response[v1.PreviewRunResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.previews = append(f.previews, proto.Clone(req.Msg).(*v1.PreviewRunRequest))
+	return connect.NewResponse(&v1.PreviewRunResponse{
+		Command: []string{"llama-server", "--n-cpu-moe", "41"},
+		Params:  map[string]string{"n_cpu_moe": "41"},
+		Plan: &v1.MemoryPlan{
+			Verdict:            v1.FitVerdict_FIT_VERDICT_PARTIAL,
+			RequestedParams:    map[string]string{"n_cpu_moe": "41"},
+			EffectiveParams:    map[string]string{"n_cpu_moe": "41"},
+			RecommendedParams:  map[string]string{"n_cpu_moe": "36"},
+			DeviceExpertLayers: []int32{41, 43},
+			HostExpertLayers:   []int32{1, 3},
+		},
+	}), nil
 }
 
 func (f *fakeRuns) StartInstance(_ context.Context, req *connect.Request[v1.StartInstanceRequest]) (*connect.Response[v1.StartInstanceResponse], error) {
@@ -776,6 +825,33 @@ func TestRunSnapshotFlag(t *testing.T) {
 	}
 }
 
+func TestRunPreviewSoloAndFormation(t *testing.T) {
+	d := startDaemon(t, false)
+
+	// Solo preview calls PreviewRun and never launches Run.
+	soloOut := d.run(t, "run", "org/qwen", "--source", "hf", "--group", "q4", "--preview")
+	contains(t, soloOut, "PLAN", "41,43 (2)", "llama-server --n-cpu-moe 41")
+	d.runs.mu.Lock()
+	if len(d.runs.previews) != 1 || len(d.runs.runs) != 0 {
+		d.runs.mu.Unlock()
+		t.Fatalf("solo preview: previews=%d runs=%d", len(d.runs.previews), len(d.runs.runs))
+	}
+	d.runs.mu.Unlock()
+
+	// Formation preview with --span/--shape calls PlanFormation and never launches RunFormation.
+	formOut := d.run(t, "run", "org/qwen", "--source", "hf", "--group", "q4", "--span", "alpha,beta", "--shape", "chain", "--preview")
+	contains(t, formOut, "FORMATION PLAN", "chain across alpha and beta", "kv_offload")
+	d.mesh.mu.Lock()
+	defer d.mesh.mu.Unlock()
+	if len(d.mesh.sent) != 1 {
+		t.Fatalf("formation preview sent %d mesh requests: %v", len(d.mesh.sent), d.mesh.sent)
+	}
+	req, ok := d.mesh.sent[0].(*v1.PlanFormationRequest)
+	if !ok || req.GetRun().GetShape() != v1.Shape_SHAPE_CHAIN {
+		t.Fatalf("expected PlanFormationRequest with chain shape, got %T %+v", d.mesh.sent[0], d.mesh.sent[0])
+	}
+}
+
 var exportExpires = time.Date(2026, 11, 3, 14, 0, 0, 0, time.UTC)
 
 func (f *fakeMesh) ExportToken(_ context.Context, req *connect.Request[v1.ExportTokenRequest]) (*connect.Response[v1.ExportTokenResponse], error) {
@@ -907,4 +983,31 @@ func TestSlotAffinityFlags(t *testing.T) {
 
 	out = d.run(t, "slots", "update", "main", "--memory-policy", "interleave", "--numa-node", "0,1", "--cache-domains", "2-3")
 	contains(t, out, "cpu=gpu-local,mem=interleave,physical-cores,numa=0-1,ccd=2-3,strict")
+}
+
+func TestSourceRowRendersConfiguredForSecrets(t *testing.T) {
+	var buf bytes.Buffer
+	sourceRow(&buf, &v1.SourceStatus{
+		Source: &v1.Source{
+			Id:              "hf",
+			Name:            "Hugging Face",
+			Kind:            v1.SourceKind_SOURCE_KIND_HUGGINGFACE,
+			Config:          map[string]string{"endpoint": "https://huggingface.co", "token": "hf_shouldNeverRender123456"},
+			SecretFieldsSet: []string{"token"},
+		},
+		Capabilities: &v1.SourceCapabilities{
+			Name: "Hugging Face",
+			Fields: []*v1.ConfigField{
+				{Name: "endpoint", Type: v1.ConfigType_CONFIG_TYPE_URL},
+				{Name: "token", Type: v1.ConfigType_CONFIG_TYPE_SECRET},
+				{Name: "extra_secret", Type: v1.ConfigType_CONFIG_TYPE_SECRET},
+			},
+		},
+	})
+	out := buf.String()
+	if strings.Contains(out, "hf_shouldNeverRender123456") {
+		t.Fatalf("sourceRow leaked secret value:\n%s", out)
+	}
+	contains(t, out, "token", "configured")
+	contains(t, out, "extra_secret", "-")
 }

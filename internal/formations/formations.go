@@ -24,6 +24,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/perf"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/store"
 	"google.golang.org/protobuf/proto"
@@ -339,7 +340,7 @@ func (m *Manager) update(id string, fn func(*v1.Formation)) *v1.Formation {
 	m.pruneLocked()
 	m.mu.Unlock()
 	m.persist(out)
-	m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_UPDATED, id, out)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_UPDATED, id, Sanitize(out))
 	if out.GetSlotId() != "" && m.SlotView != nil && out.GetConductor() == m.self() {
 		m.SlotView.OnFormation(out)
 	}
@@ -425,7 +426,7 @@ func (m *Manager) pruneLocked() {
 			if _, err := m.DB.DeleteFormation(context.Background(), id); err != nil {
 				m.Log.Warn("formation record delete failed", "id", id, "err", err)
 			}
-			m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_DELETED, id, rec)
+			m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_DELETED, id, Sanitize(rec))
 		}(f.GetId(), f)
 	}
 }
@@ -465,7 +466,7 @@ func (m *Manager) Merge(conductor string, list []*v1.Formation) {
 		if !known {
 			action = v1.EventAction_EVENT_ACTION_CREATED
 		}
-		m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, action, f.GetId(), copyOf)
+		m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, action, f.GetId(), Sanitize(copyOf))
 		if terminal(copyOf.GetState()) {
 			go m.reapSeats(m.Instances.SeatsOf(copyOf.GetId()), fmt.Sprintf("%s reports %s %s", copyOf.GetConductorName(), copyOf.GetName(), formationWord(copyOf.GetState())))
 		}
@@ -548,7 +549,7 @@ func (m *Manager) remove(f *v1.Formation, why string) {
 	if _, err := m.DB.DeleteFormation(context.Background(), f.GetId()); err != nil {
 		m.Log.Warn("formation record delete failed", "id", f.GetId(), "err", err)
 	}
-	m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_DELETED, f.GetId(), f)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_DELETED, f.GetId(), Sanitize(f))
 	if seats := m.Instances.SeatsOf(f.GetId()); len(seats) > 0 {
 		go m.reapSeats(seats, why)
 	}
@@ -593,7 +594,7 @@ func (m *Manager) MemberState(nodeID string, state v1.NodeState) {
 				out := proto.Clone(f).(*v1.Formation)
 				m.mu.Unlock()
 				m.persist(out)
-				m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_UPDATED, f.GetId(), out)
+				m.Events.Publish(v1.EventKind_EVENT_KIND_FORMATION, v1.EventAction_EVENT_ACTION_UPDATED, f.GetId(), Sanitize(out))
 			}
 		}
 	}
@@ -1060,4 +1061,51 @@ func (m *Manager) isStopping(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.stopping[id]
+}
+
+// Sanitize returns a copy of f with secret run request parameters, launch
+// arguments, errors, seat commands, and plan parameters redacted.
+func Sanitize(f *v1.Formation) *v1.Formation {
+	if f == nil {
+		return nil
+	}
+	out := proto.Clone(f).(*v1.Formation)
+	out.Request = instances.SanitizeRunRequest(out.Request)
+	if out.Error != "" {
+		out.Error = redact.String(out.Error)
+	}
+	for _, seat := range out.Seats {
+		sanitizeSeat(seat)
+	}
+	out.Plan = SanitizePlan(out.Plan)
+	return out
+}
+
+// SanitizePlan returns a copy of plan with secret memory plan parameters, seat
+// errors, seat memory parameters, and rank commands redacted.
+func SanitizePlan(plan *v1.FormationPlan) *v1.FormationPlan {
+	if plan == nil {
+		return nil
+	}
+	out := proto.Clone(plan).(*v1.FormationPlan)
+	out.Memory = instances.SanitizePlan(out.Memory)
+	for _, seat := range out.Seats {
+		sanitizeSeat(seat)
+	}
+	return out
+}
+
+func sanitizeSeat(seat *v1.Seat) {
+	if seat == nil {
+		return
+	}
+	if seat.Error != "" {
+		seat.Error = redact.String(seat.Error)
+	}
+	seat.Memory = instances.SanitizePlan(seat.Memory)
+	for _, r := range seat.Ranks {
+		if len(r.GetCommand()) > 0 {
+			r.Command = redact.Args(r.Command)
+		}
+	}
 }

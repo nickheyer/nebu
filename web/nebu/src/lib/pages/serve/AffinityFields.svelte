@@ -7,6 +7,7 @@
 	import Select from '#lib/ui/fields/Select.svelte';
 	import Switch from '#lib/ui/fields/Switch.svelte';
 	import Text from '#lib/ui/fields/Text.svelte';
+	import { fieldTip } from '#lib/ui/fields/tip.js';
 
 	let {
 		affinity = $bindable(),
@@ -17,15 +18,15 @@
 	} = $props();
 
 	const cpuPolicyOptions = [
-		{ value: CpuPolicy.UNSPECIFIED, label: 'None', description: 'Leave OS scheduler affinity unchanged' },
-		{ value: CpuPolicy.GPU_LOCAL, label: 'GPU local', description: 'Bind to CPUs on the GPU PCIe NUMA node' },
-		{ value: CpuPolicy.ALL, label: 'All CPUs', description: 'Allow all container CPUs (optionally physical cores only)' }
+		{ value: CpuPolicy.UNSPECIFIED, label: 'None' },
+		{ value: CpuPolicy.GPU_LOCAL, label: 'GPU local' },
+		{ value: CpuPolicy.ALL, label: 'All CPUs' }
 	];
 	const memoryPolicyOptions = [
-		{ value: MemoryPolicy.UNSPECIFIED, label: 'None', description: 'Leave OS default memory policy unchanged' },
-		{ value: MemoryPolicy.BIND, label: 'Bind', description: 'Restrict allocations strictly to target NUMA node(s)' },
-		{ value: MemoryPolicy.PREFERRED, label: 'Preferred', description: 'Prefer target NUMA node(s), spilling remotely if full' },
-		{ value: MemoryPolicy.INTERLEAVE, label: 'Interleave', description: 'Round-robin pages across target NUMA node(s)' }
+		{ value: MemoryPolicy.UNSPECIFIED, label: 'None' },
+		{ value: MemoryPolicy.BIND, label: 'Bind' },
+		{ value: MemoryPolicy.PREFERRED, label: 'Preferred' },
+		{ value: MemoryPolicy.INTERLEAVE, label: 'Interleave' }
 	];
 
 	function parseRanges(raw: string): number[] {
@@ -141,24 +142,16 @@
 	);
 </script>
 
-<FieldRow>
-	<Select bind:value={affinity.cpuPolicy} options={cpuPolicyOptions} label="CPU policy" />
-	<Select bind:value={affinity.memoryPolicy} options={memoryPolicyOptions} label="Memory policy" />
-</FieldRow>
-<FieldRow>
-	<Text bind:value={affinity.numaNode} label="NUMA node" placeholder="auto" max={64} mono info="Leave empty or auto to resolve from GPU PCIe locality, or enter node IDs such as 0 or 0,1" />
-	<Text bind:value={affinity.cacheDomains} label="Cache domains" placeholder="all" max={64} mono info="Target L3/CCD cache domain IDs within the resolved NUMA node(s), such as 0 or 0-3" />
-</FieldRow>
-{#if domainChoices.length > 0}
-	<div class="domains">
-		<div class="domains-head">
-			<span class="caption">
-				Probed on {targetNodes.length === 1 ? `node ${targetNodes[0]!.id}` : `nodes ${formatRanges(targetNodes.map((n) => n.id))}`} · click to toggle
-			</span>
-			{#if affinity.cacheDomains.trim() !== ''}
-				<NeoButton text onclick={() => (affinity.cacheDomains = '')}>All domains</NeoButton>
-			{/if}
-		</div>
+<div class="affinity">
+	<FieldRow>
+		<Select bind:value={affinity.cpuPolicy} options={cpuPolicyOptions} label="CPU policy" info={fieldTip('affinity.cpu_policy', 'CPU core set pinned for server process')} />
+		<Select bind:value={affinity.memoryPolicy} options={memoryPolicyOptions} label="Memory policy" info={fieldTip('affinity.memory_policy', 'NUMA memory allocation policy for server process')} />
+	</FieldRow>
+	<FieldRow>
+		<Text bind:value={affinity.numaNode} label="NUMA node" placeholder="auto" max={64} mono info={fieldTip('affinity.numa_node', 'Target NUMA node IDs or auto from GPU')} />
+		<Text bind:value={affinity.cacheDomains} label="Cache domains" placeholder="all" max={64} mono info={fieldTip('affinity.cache_domains', 'Target L3/CCD cache domain IDs within NUMA node')} />
+	</FieldRow>
+	{#if domainChoices.length > 0}
 		<div class="chips">
 			{#each domainChoices as cd (cd.id)}
 				{@const active = selectedDomains.has(cd.id)}
@@ -173,38 +166,39 @@
 					{domainChipLabel(cd)}
 				</NeoButton>
 			{/each}
+			{#if affinity.cacheDomains.trim() !== ''}
+				<NeoButton text onclick={() => (affinity.cacheDomains = '')}>Clear</NeoButton>
+			{/if}
 		</div>
-	</div>
-{/if}
-<FieldRow>
-	<Switch bind:checked={affinity.physicalCoresOnly} label="Physical cores only" info="Pin to one logical CPU per physical core, excluding SMT siblings" />
-	<Switch bind:checked={affinity.strict} label="Strict enforcement" info="Fail launch instead of degrading when the host or container cannot apply the requested policy" />
-</FieldRow>
-{#if cpuPolicyBlocked}
-	<p class="error-text secondary">CPU affinity is blocked in this container ({live.host?.numa?.cpuAffinityError}).</p>
-{/if}
-{#if memPolicyBlocked}
-	<p class="error-text secondary">NUMA memory policy is blocked in this container ({live.host?.numa?.memoryPolicyError}). Grant CAP_SYS_NICE or permit set_mempolicy in seccomp.</p>
-{/if}
+	{/if}
+	<FieldRow>
+		<Switch bind:checked={affinity.physicalCoresOnly} label="Physical cores only" info={fieldTip('affinity.physical_cores_only', 'Pin one thread per physical core, excluding SMT')} />
+		<Switch bind:checked={affinity.strict} label="Strict enforcement" info={fieldTip('affinity.strict', 'Fail launch if requested affinity cannot be applied')} />
+	</FieldRow>
+	{#if cpuPolicyBlocked}
+		<p class="error-text secondary">CPU affinity blocked ({live.host?.numa?.cpuAffinityError}).</p>
+	{/if}
+	{#if memPolicyBlocked}
+		<p class="error-text secondary">NUMA memory policy blocked ({live.host?.numa?.memoryPolicyError}).</p>
+	{/if}
+</div>
 
 <style>
-	.domains {
+	.affinity {
 		display: flex;
 		flex-direction: column;
-		gap: var(--nebu-space-2);
+		gap: var(--nebu-space-3);
 		min-width: 0;
 	}
-	.domains-head {
-		display: flex;
-		flex-wrap: wrap;
-		gap: var(--nebu-space-2);
-		align-items: center;
-		justify-content: space-between;
+	.affinity > :global(* + *:not(.chips, .error-text)) {
+		padding-top: var(--nebu-space-3);
+		border-top: 1px solid color-mix(in srgb, var(--nebu-border) 42%, transparent);
 	}
 	.chips {
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px;
+		align-items: center;
 	}
 	.chips :global(.neo-button) {
 		--neo-btn-padding: 0.25rem 0.625rem;

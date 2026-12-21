@@ -88,10 +88,13 @@ message Source {
   string id = 1;
   SourceKind kind = 2;
   string name = 3;
+  // Source configuration values. CONFIG_TYPE_SECRET fields are omitted on read and listed in secret_fields_set.
   map<string, string> config = 4;
   bool seeded = 5;
   google.protobuf.Timestamp created_at = 6;
   google.protobuf.Timestamp updated_at = 7;
+  // Sorted names of CONFIG_TYPE_SECRET fields stored for this source.
+  repeated string secret_fields_set = 8;
 }
 
 // One way a source can order results

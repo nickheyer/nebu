@@ -358,3 +358,150 @@ func TestCacheNameAndLatestTag(t *testing.T) {
 		t.Fatal("no registry should fail")
 	}
 }
+
+func TestCollectDereferencesExternalSymlinksAndPreservesSonames(t *testing.T) {
+	rc := fakeRecipe{
+		id: "symlinks", runtimeID: "fake",
+		steps: func(b *recipes.Build) []recipes.Step {
+			script := strings.Join([]string{
+				"set -eu",
+				"mkdir -p build/bin build/tools",
+				"printf '#!/bin/sh\\necho server\\n' > build/bin/llama-server && chmod 755 build/bin/llama-server",
+				"printf '#!/bin/sh\\necho bench\\n' > build/tools/llama-bench-real && chmod 755 build/tools/llama-bench-real",
+				"printf '#!/bin/sh\\necho fit\\n' > build/tools/llama-fit-real && chmod 755 build/tools/llama-fit-real",
+				// Relative out-of-parent symlink
+				"ln -s ../tools/llama-bench-real build/bin/llama-bench",
+				// Absolute symlink into src/build/tools
+				"ln -s \"$(pwd)/build/tools/llama-fit-real\" build/bin/llama-fit-params",
+				// Intra-directory soname symlink chain
+				"printf 'shared-lib-bytes' > build/bin/libggml.so.0.9.4 && chmod 644 build/bin/libggml.so.0.9.4",
+				"ln -s libggml.so.0.9.4 build/bin/libggml.so.0",
+				"ln -s libggml.so.0 build/bin/libggml.so",
+			}, "\n")
+			return []recipes.Step{{Name: "build", Command: []string{"sh", "-c", script}}}
+		},
+		outputs: []string{"build/bin/llama-server", "build/bin/llama-bench*", "build/bin/llama-fit-param*", "build/bin/*.so*"},
+		binary:  "llama-server",
+	}
+	e := &Engine{Root: t.TempDir()}
+	sel, err := Select(rc, &v1.HostProfile{Os: "linux", Arch: "amd64", Facts: map[string]string{}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := sel.Build()
+	if err := e.Resolve(context.Background(), sel, b); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := e.Run(context.Background(), sel, b, &out, nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, out.String())
+	}
+
+	// Delete src/ completely and verify all outputs in out/ remain self-contained and runnable.
+	if err := os.RemoveAll(filepath.Join(b.GetDir(), srcDir)); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(b.GetDir(), outDir)
+
+	// Out-of-tree and absolute symlinks must have been dereferenced to regular executable files.
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"llama-bench", "bench"},
+		{"llama-fit-params", "fit"},
+	} {
+		p := filepath.Join(outPath, tc.name)
+		linfo, err := os.Lstat(p)
+		if err != nil {
+			t.Fatalf("%s missing after removing src: %v", tc.name, err)
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			t.Fatalf("%s remained a symlink instead of being dereferenced", tc.name)
+		}
+		if linfo.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("%s lost executable bits: %v", tc.name, linfo.Mode())
+		}
+		got, err := exec.Command(p).Output()
+		if err != nil || strings.TrimSpace(string(got)) != tc.want {
+			t.Fatalf("exec %s = (%q, %v), want %q", tc.name, string(got), err, tc.want)
+		}
+	}
+
+	// Intra-directory relative symlinks must remain relative symlinks and resolve to the copied shared lib.
+	soLink := filepath.Join(outPath, "libggml.so")
+	soTarget, err := os.Readlink(soLink)
+	if err != nil || soTarget != "libggml.so.0" {
+		t.Fatalf("libggml.so link = (%q, %v), want libggml.so.0", soTarget, err)
+	}
+	so0Link := filepath.Join(outPath, "libggml.so.0")
+	so0Target, err := os.Readlink(so0Link)
+	if err != nil || so0Target != "libggml.so.0.9.4" {
+		t.Fatalf("libggml.so.0 link = (%q, %v), want libggml.so.0.9.4", so0Target, err)
+	}
+	data, err := os.ReadFile(soLink)
+	if err != nil || string(data) != "shared-lib-bytes" {
+		t.Fatalf("reading libggml.so after removing src = (%q, %v)", string(data), err)
+	}
+}
+
+func TestCollectDereferencesDirectorySymlinks(t *testing.T) {
+	rc := fakeRecipe{
+		id: "dir-symlinks", runtimeID: "fake",
+		steps: func(b *recipes.Build) []recipes.Step {
+			script := strings.Join([]string{
+				"set -eu",
+				"mkdir -p build/bin/uncollected-dir build/external-dir",
+				"printf '#!/bin/sh\\necho ok\\n' > build/bin/llama-server && chmod 755 build/bin/llama-server",
+				"printf 'sibling-plugin' > build/bin/uncollected-dir/a.txt",
+				"printf 'external-plugin' > build/external-dir/b.txt",
+				// Intra-directory relative symlink to a directory whose target is NOT collected by Outputs.
+				"ln -s uncollected-dir build/bin/plugins",
+				// Out-of-parent symlink to a directory.
+				"ln -s ../external-dir build/bin/ext-plugins",
+			}, "\n")
+			return []recipes.Step{{Name: "build", Command: []string{"sh", "-c", script}}}
+		},
+		outputs: []string{"build/bin/llama-server", "build/bin/plugins", "build/bin/ext-plugins"},
+		binary:  "llama-server",
+	}
+	e := &Engine{Root: t.TempDir()}
+	sel, err := Select(rc, &v1.HostProfile{Os: "linux", Arch: "amd64", Facts: map[string]string{}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := sel.Build()
+	if err := e.Resolve(context.Background(), sel, b); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := e.Run(context.Background(), sel, b, &out, nil); err != nil {
+		t.Fatalf("run: %v\n%s", err, out.String())
+	}
+
+	// Delete src/ completely and verify both dereferenced directory trees remain intact in out/.
+	if err := os.RemoveAll(filepath.Join(b.GetDir(), srcDir)); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(b.GetDir(), outDir)
+	for _, tc := range []struct {
+		rel  string
+		want string
+	}{
+		{"plugins/a.txt", "sibling-plugin"},
+		{"ext-plugins/b.txt", "external-plugin"},
+	} {
+		dirPath := filepath.Join(outPath, filepath.Dir(tc.rel))
+		linfo, err := os.Lstat(dirPath)
+		if err != nil {
+			t.Fatalf("%s missing: %v", dirPath, err)
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+			t.Fatalf("%s expected real directory, got mode %v", dirPath, linfo.Mode())
+		}
+		got, err := os.ReadFile(filepath.Join(outPath, tc.rel))
+		if err != nil || string(got) != tc.want {
+			t.Fatalf("read %s = (%q, %v), want %q", tc.rel, string(got), err, tc.want)
+		}
+	}
+}

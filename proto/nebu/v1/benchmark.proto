@@ -28,6 +28,77 @@ enum BenchmarkState {
   BENCHMARK_STATE_CANCELLED = 4;
 }
 
+// Execution phase attributed to benchmark hardware telemetry samples.
+enum BenchmarkPhase {
+  BENCHMARK_PHASE_UNSPECIFIED = 0;
+  BENCHMARK_PHASE_LOADING = 1;
+  BENCHMARK_PHASE_WARMUP = 2;
+  BENCHMARK_PHASE_PREFILL = 3;
+  BENCHMARK_PHASE_DECODE = 4;
+  BENCHMARK_PHASE_IDLE = 5;
+  BENCHMARK_PHASE_MIXED = 6;
+}
+
+// Ranking objective used to order candidate benchmark configurations.
+enum BenchmarkRankObjective {
+  BENCHMARK_RANK_OBJECTIVE_UNSPECIFIED = 0;
+  BENCHMARK_RANK_OBJECTIVE_DECODE_TPS = 1;
+  BENCHMARK_RANK_OBJECTIVE_PREFILL_TPS = 2;
+  BENCHMARK_RANK_OBJECTIVE_TTFT_MS = 3;
+  BENCHMARK_RANK_OBJECTIVE_ENERGY_PER_TOKEN = 4;
+  BENCHMARK_RANK_OBJECTIVE_WEIGHTED = 5;
+}
+
+// Archive format for reproducible benchmark bundle exports.
+enum BenchmarkExportFormat {
+  BENCHMARK_EXPORT_FORMAT_UNSPECIFIED = 0;
+  BENCHMARK_EXPORT_FORMAT_JSON = 1;
+  BENCHMARK_EXPORT_FORMAT_ZIP = 2;
+}
+
+// Statistical reliability warning attached to a trial, run, or A/B comparison.
+message BenchmarkReliabilityWarning {
+  string code = 1;
+  // Severity level: "info", "warning", or "critical".
+  string severity = 2;
+  string metric = 3;
+  string message = 4;
+}
+
+// Candidate slot configuration evaluated during an online parameter sweep.
+message OnlineSweepCandidate {
+  string name = 1 [(buf.validate.field).string.max_len = 128];
+  string install_id = 2 [(buf.validate.field).string.max_len = 128];
+  map<string, string> params = 3;
+  string args = 4 [(buf.validate.field).string.max_len = 2048];
+  Affinity affinity = 5;
+}
+
+// Captured launch configuration, actual allocations, and startup outcome for one online sweep candidate.
+message OnlineCandidateSnapshot {
+  string name = 1;
+  string instance_id = 2;
+  string install_id = 3;
+  map<string, string> params = 4;
+  string args = 5;
+  Affinity affinity = 6;
+  AffinityReport affinity_report = 7;
+  repeated Measurement measurements = 8;
+  AllocationComparison allocation = 9;
+  uint64 startup_ms = 10;
+  string error = 11;
+  // Whether greedy token output matched the baseline candidate under fixed seed and temp=0.
+  bool parity_passed = 12;
+  // SHA-256 hex digest of normalized greedy token output for this candidate.
+  string parity_hash = 13;
+  // Diagnostic summary describing greedy token parity match or first divergence.
+  string parity_detail = 14;
+  // Whether NVML clock or temperature drift was detected while evaluating this candidate.
+  bool thermal_drift_detected = 15;
+  // Whether this candidate's parameters were promoted onto the target slot.
+  bool promoted = 16;
+}
+
 // One prompt workload executed during an online benchmark run.
 message BenchmarkPromptCase {
   // Label identifying this case in results and A/B comparisons.
@@ -63,6 +134,18 @@ message OnlineBenchmarkSpec {
   repeated BenchmarkPromptCase cases = 3 [(buf.validate.field).repeated.max_items = 64];
   // Optional HTTP path on the runtime server returning JSON profiler counters (for example "/profile").
   string profile_path = 4 [(buf.validate.field).string.max_len = 256];
+  // Disable KV prefix caching via cache_prompt=false and unique per-request nonces.
+  bool uncached = 5;
+  // Candidate configurations to launch sequentially against the target slot and compare; restores original slot state afterward.
+  repeated OnlineSweepCandidate candidates = 6 [(buf.validate.field).repeated.max_items = 32];
+  // Stop and drain the active occupant before starting each online sweep candidate.
+  bool drain_first = 7;
+  // Verify greedy token-level output parity against the baseline at temp=0 with a fixed seed.
+  bool verify_parity = 8;
+  // Interleave baseline and candidate evaluations in ABBA order to reduce thermal drift bias.
+  bool abba_interleave = 9;
+  // Promote the verified winning candidate's parameters onto the target slot when parity and significance pass.
+  bool promote_winner = 10;
 }
 
 // Configuration for an offline runtime benchmark sweep (such as llama-bench).
@@ -113,6 +196,49 @@ message OfflineSweepSpec {
   string extra_args = 24 [(buf.validate.field).string.max_len = 2048];
   // Weight loading mode (auto, none, mmap, mlock, mmap+mlock, dio). Empty inherits from slot_id.
   string load_mode = 25 [(buf.validate.field).string.max_len = 32];
+  // Inherit compatible parameters, environment variables, and args from slot_id. Defaults to true when slot_id is set.
+  optional bool inherit_slot = 26;
+  // Flash attention tristate override ("", "on", "off"). Takes precedence over flash_attn and slot inheritance.
+  string flash_attn_mode = 27 [(buf.validate.field).string = {
+    in: [
+      "",
+      "on",
+      "off"
+    ]
+  }];
+  // KV cache device offload override ("", "on", "off"). Empty inherits from slot_id.
+  string kv_offload = 28 [(buf.validate.field).string = {
+    in: [
+      "",
+      "on",
+      "off"
+    ]
+  }];
+  // Host operation offload override ("", "on", "off"). Empty inherits from slot_id.
+  string op_offload = 29 [(buf.validate.field).string = {
+    in: [
+      "",
+      "on",
+      "off"
+    ]
+  }];
+  // CPU weight repacking override ("", "on", "off"). Empty inherits from slot_id.
+  string repack = 30 [(buf.validate.field).string = {
+    in: [
+      "",
+      "on",
+      "off"
+    ]
+  }];
+  // Weight loading modes to sweep (auto, none, mmap, mlock, mmap+mlock, dio). Overrides singular load_mode when non-empty.
+  repeated string load_modes = 31 [
+    (buf.validate.field).repeated.max_items = 16,
+    (buf.validate.field).repeated.items.string.max_len = 32
+  ];
+  // Unmeasured warmup repetitions to execute or discard before recording statistics.
+  uint32 warmup_repetitions = 32 [(buf.validate.field).uint32.lte = 20];
+  // Unmeasured warmup duration in milliseconds before recording measured sweep points.
+  uint32 warmup_duration_ms = 33 [(buf.validate.field).uint32.lte = 600000];
 }
 
 // Opt-in host hardware telemetry samplers attached during a benchmark run.
@@ -123,6 +249,92 @@ message BenchmarkHardwareOptions {
   bool sample_perf = 2;
   // Polling interval for periodic samplers in milliseconds. Zero uses the runner default (500 ms).
   uint32 sample_interval_ms = 3 [(buf.validate.field).uint32.lte = 60000];
+}
+
+// Summary statistics computed across individual repetition measurements.
+message BenchmarkSampleStats {
+  uint32 count = 1;
+  double mean = 2;
+  double median = 3;
+  double min = 4;
+  double max = 5;
+  double stddev = 6;
+  // Coefficient of variation (stddev / mean), zero when mean is zero or count < 2.
+  double cv = 7;
+}
+
+// One slot or runtime setting classified for offline benchmark parity.
+message BenchmarkParitySetting {
+  string name = 1;
+  string value = 2;
+  // Origin of the setting ("slot", "instance", "slot_args", or "override").
+  string source = 3;
+  // Translated llama-bench CLI flag or environment variable, empty when omitted.
+  string bench_flag = 4;
+  // Explanation when omitted, overridden, or translated with caveats.
+  string reason = 5;
+}
+
+// Audit of slot settings inherited, overridden, or omitted for an offline sweep.
+message BenchmarkParityReport {
+  bool slot_inherited = 1;
+  string slot_id = 2;
+  string slot_name = 3;
+  repeated BenchmarkParitySetting inherited = 4;
+  repeated BenchmarkParitySetting overridden = 5;
+  repeated BenchmarkParitySetting omitted = 6;
+}
+
+// Bounded, redacted subprocess output captured when an offline benchmark fails.
+message BenchmarkFailureDiagnostics {
+  int32 exit_code = 1;
+  repeated string command = 2;
+  string stdout = 3;
+  string stderr = 4;
+  bool stdout_truncated = 5;
+  bool stderr_truncated = 6;
+  uint64 stdout_bytes = 7;
+  uint64 stderr_bytes = 8;
+}
+
+// Live execution progress and remaining time estimate for a running benchmark.
+message BenchmarkProgress {
+  uint32 completed_points = 1;
+  uint32 total_points = 2;
+  uint32 current_repetition = 3;
+  uint32 total_repetitions = 4;
+  string current_point = 5;
+  map<string, string> current_params = 6;
+  uint64 elapsed_ms = 7;
+  uint64 estimated_remaining_ms = 8;
+}
+
+// Immutable snapshot of runtime binary, build, model, host, and launch provenance.
+message BenchmarkProvenance {
+  string executable_path = 1;
+  string executable_sha256 = 2;
+  string runtime_version = 3;
+  string build_id = 4;
+  string build_commit = 5;
+  string build_variant = 6;
+  map<string, string> build_vars = 7;
+  repeated string build_patches = 8;
+  string model_revision = 9;
+  string model_commit = 10;
+  string model_format = 11;
+  uint64 model_bytes = 12;
+  string weights_sha256 = 13;
+  string effective_load_mode = 14;
+  repeated string command = 15;
+  map<string, string> env_overrides = 16;
+  string gpu_driver_version = 17;
+  repeated string gpu_names = 18;
+  string cpu_model = 19;
+  uint32 cpu_cores = 20;
+  uint32 cpu_threads = 21;
+  string numa_summary = 22;
+  string slot_name = 23;
+  map<string, string> runtime_defaults = 24;
 }
 
 // One measured case or sweep point within a benchmark run.
@@ -149,6 +361,32 @@ message BenchmarkTrial {
   // Gateway trace ID recorded for this trial when run online through the gateway.
   string trace_id = 16;
   string error = 17;
+  // Individual repetition throughput samples in tokens/sec (decode for tg/pg/online, prompt for pp).
+  repeated double samples_tps = 18;
+  // Individual repetition elapsed durations in nanoseconds.
+  repeated int64 samples_ns = 19;
+  // Individual repetition prompt throughput samples in tokens/sec (online runs).
+  repeated double prompt_samples_tps = 20;
+  // Individual repetition time-to-first-token samples in milliseconds (online runs).
+  repeated double ttft_samples_ms = 21;
+  BenchmarkSampleStats decode_stats = 22;
+  BenchmarkSampleStats prompt_stats = 23;
+  BenchmarkSampleStats ttft_stats = 24;
+  // Allocated context capacity (n_ctx) for this trial, distinct from depth_tokens and prompt_tokens.
+  uint32 context_capacity = 25;
+  // Estimated or measured KV cache allocation in bytes for this trial's context capacity.
+  uint64 effective_kv_bytes = 26;
+  // Hardware telemetry aggregated over this trial's execution window.
+  BenchmarkHardwareSummary hardware = 27;
+  // NUMA residency snapshot aggregated over this trial's execution window.
+  AffinityReport affinity_report = 28;
+  // Remaining target GPU VRAM headroom (total target VRAM minus trial peak VRAM).
+  uint64 vram_headroom_bytes = 29;
+  // Average GPU energy consumed per generated token (watts / decode_tps).
+  double energy_joules_per_token = 30;
+  google.protobuf.Timestamp started_at = 31;
+  google.protobuf.Timestamp finished_at = 32;
+  repeated BenchmarkReliabilityWarning reliability_warnings = 33;
 }
 
 // Generic profiling or metrics counter captured from runtime endpoints, logs, or custom instrumentation.
@@ -160,6 +398,68 @@ message BenchmarkProfileCounter {
   // Measurement unit such as "ms", "ns", "bytes", "ratio", or "count".
   string unit = 4;
   map<string, string> labels = 5;
+}
+
+// Aggregated host hardware telemetry sampled during one benchmark execution phase.
+message BenchmarkPhaseHardware {
+  BenchmarkPhase phase = 1;
+  uint32 sample_count = 2;
+  uint64 duration_ms = 3;
+  double gpu_util_avg_pct = 4;
+  double gpu_util_peak_pct = 5;
+  double gpu_mem_util_avg_pct = 6;
+  uint64 gpu_vram_peak_bytes = 7;
+  double gpu_power_avg_watts = 8;
+  double pcie_tx_mbps_avg = 9;
+  double pcie_tx_mbps_peak = 10;
+  double pcie_rx_mbps_avg = 11;
+  double pcie_rx_mbps_peak = 12;
+  map<string, double> perf_counters = 13;
+}
+
+// Time span of one benchmark execution phase relative to telemetry start.
+message BenchmarkPhaseSpan {
+  BenchmarkPhase phase = 1;
+  string trial_name = 2;
+  uint64 start_offset_ms = 3;
+  uint64 end_offset_ms = 4;
+}
+
+// Point-in-time GPU telemetry sample for one device.
+message GpuTelemetrySample {
+  string device_id = 1;
+  uint32 device_index = 2;
+  double gpu_util_pct = 3;
+  double mem_util_pct = 4;
+  uint64 vram_used_bytes = 5;
+  double power_watts = 6;
+  uint32 sm_clock_mhz = 7;
+  uint32 mem_clock_mhz = 8;
+  string pstate = 9;
+  double temp_c = 10;
+  uint32 pcie_gen = 11;
+  uint32 pcie_width = 12;
+  double pcie_tx_mbps = 13;
+  double pcie_rx_mbps = 14;
+}
+
+// Point-in-time CPU and process telemetry sample.
+message CpuTelemetrySample {
+  double util_pct = 1;
+  double freq_mhz = 2;
+  uint64 rss_bytes = 3;
+  double local_memory_ratio = 4;
+  map<string, double> perf_deltas = 5;
+}
+
+// One timestamped hardware telemetry sample persisted for a benchmark run.
+message BenchmarkTelemetrySample {
+  int64 timestamp_ms = 1;
+  uint64 offset_ms = 2;
+  BenchmarkPhase phase = 3;
+  string trial_name = 4;
+  repeated GpuTelemetrySample gpus = 5;
+  CpuTelemetrySample cpu = 6;
 }
 
 // Aggregated host hardware telemetry sampled during a benchmark run.
@@ -196,6 +496,24 @@ message BenchmarkHardwareSummary {
   double pcie_rx_mbps_active_avg = 20;
   // Peak PCIe RX throughput in MB/s observed during the run.
   double pcie_rx_mbps_peak = 21;
+  // Whether PCIe RX/TX throughput counters were successfully sampled.
+  bool pcie_sampled = 22;
+  // Backend used for PCIe throughput sampling ("nvml", "nvidia-smi-dmon", or "none").
+  string pcie_source = 23;
+  // Backend used for GPU telemetry sampling ("nvml" or "nvidia-smi").
+  string gpu_telemetry_source = 24;
+  // Explanation when PCIe throughput sampling was unsupported or unavailable.
+  string pcie_unavailable_reason = 25;
+  // Phase-separated hardware aggregates (loading, warmup, prefill, decode, idle, mixed).
+  repeated BenchmarkPhaseHardware phases = 26;
+  // Phase timeline spans recorded during the benchmark run.
+  repeated BenchmarkPhaseSpan phase_spans = 27;
+  // Number of persisted telemetry timeseries samples attached to this benchmark.
+  uint32 telemetry_sample_count = 28;
+  // Highest PCIe link generation observed on target GPUs during this run.
+  uint32 pcie_peak_gen = 29;
+  // Widest PCIe link width observed on target GPUs during this run.
+  uint32 pcie_peak_width = 30;
 }
 
 // Aggregate headline metrics across all successful trials in a benchmark run.
@@ -246,6 +564,22 @@ message BenchmarkRun {
   google.protobuf.Timestamp started_at = 28;
   google.protobuf.Timestamp finished_at = 29;
   repeated string tags = 30;
+  BenchmarkParityReport parity = 31;
+  BenchmarkFailureDiagnostics diagnostics = 32;
+  BenchmarkProgress progress = 33;
+  BenchmarkProvenance provenance = 34;
+  string effective_warmup_strategy = 35;
+  uint32 warmup_repetitions_excluded = 36;
+  uint32 warmup_duration_ms_executed = 37;
+  repeated string warnings = 38;
+  repeated BenchmarkReliabilityWarning reliability_warnings = 39;
+  repeated OnlineCandidateSnapshot candidate_snapshots = 40;
+  // Whether greedy token-parity verification passed across baseline and winning candidate.
+  bool parity_verified = 41;
+  // SHA-256 hex digest of normalized greedy baseline output when verify_parity is enabled.
+  string parity_hash = 42;
+  // Name of the candidate promoted onto the target slot when promote_winner succeeds.
+  string promoted_candidate = 43;
 }
 
 // Side-by-side diff for one matching trial between baseline and candidate runs.
@@ -265,6 +599,16 @@ message BenchmarkTrialDiff {
   double candidate_ttft_ms = 12;
   double baseline_acceptance = 13;
   double candidate_acceptance = 14;
+  repeated BenchmarkReliabilityWarning reliability_warnings = 15;
+  bool statistically_significant = 16;
+  bool overlapping_distributions = 17;
+  double p_value = 18;
+  uint64 baseline_vram_bytes = 19;
+  uint64 candidate_vram_bytes = 20;
+  int64 vram_delta_bytes = 21;
+  double baseline_power_watts = 22;
+  double candidate_power_watts = 23;
+  map<string, string> matched_params = 24;
 }
 
 // Parameter value change between two benchmark runs.
@@ -287,6 +631,14 @@ message BenchmarkComparison {
   bool install_changed = 8;
   bool affinity_changed = 9;
   repeated BenchmarkTrialDiff trials = 10;
+  bool comparable = 11;
+  bool inconclusive = 12;
+  uint32 matched_trial_count = 13;
+  repeated string matched_dimensions = 14;
+  repeated string unmatched_baseline_trials = 15;
+  repeated string unmatched_candidate_trials = 16;
+  repeated string compatibility_warnings = 17;
+  repeated BenchmarkReliabilityWarning reliability_warnings = 18;
 }
 
 // Starts an online benchmark suite or offline parameter sweep as a background task.
@@ -349,6 +701,18 @@ message DeleteBenchmarkResponse {
 message CompareBenchmarksRequest {
   string baseline_id = 1 [(buf.validate.field).string.min_len = 1];
   string candidate_id = 2 [(buf.validate.field).string.min_len = 1];
+  // Return compact baseline and candidate headers instead of full embedded benchmark records.
+  bool compact = 3;
+  // Optional top-level section allowlist such as baseline, candidate, summary, param_diffs, trials.
+  repeated string fields = 4 [(buf.validate.field).repeated.max_items = 32];
+  // Explicit normalized point parameter keys used to match baseline and candidate trials.
+  repeated string match_dimensions = 5 [(buf.validate.field).repeated.max_items = 32];
+  // Normalized point parameter keys ignored when matching trials across runs.
+  repeated string ignore_params = 6 [(buf.validate.field).repeated.max_items = 32];
+  // Filter baseline trials by normalized point parameter values (or workload/trial name).
+  map<string, string> baseline_filter = 7;
+  // Filter candidate trials by normalized point parameter values (or workload/trial name).
+  map<string, string> candidate_filter = 8;
 }
 
 // Returns the structured A/B comparison.
@@ -356,10 +720,166 @@ message CompareBenchmarksResponse {
   BenchmarkComparison comparison = 1;
 }
 
+// Fetches persisted hardware telemetry samples for one benchmark run.
+message GetBenchmarkTelemetryRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+  // Optional phase filter; unspecified returns all phases.
+  BenchmarkPhase phase = 2 [(buf.validate.field).enum.defined_only = true];
+  // Optional GPU device ID filter; empty keeps all GPUs in each sample.
+  string device_id = 3 [(buf.validate.field).string.max_len = 128];
+  // Maximum samples returned; downsamples uniformly when total exceeds max_points. Zero returns all samples.
+  uint32 max_points = 4 [(buf.validate.field).uint32.lte = 50000];
+}
+
+// Returns persisted hardware telemetry timeseries and phase spans for one benchmark run.
+message GetBenchmarkTelemetryResponse {
+  string benchmark_id = 1;
+  uint32 total_samples = 2;
+  repeated BenchmarkTelemetrySample samples = 3;
+  repeated BenchmarkPhaseSpan phase_spans = 4;
+  bool downsampled = 5;
+}
+
+// One resolved sweep point or prompt case returned by PreviewBenchmark.
+message PreviewSweepPoint {
+  string name = 1;
+  map<string, string> params = 2;
+  repeated string command = 3;
+  uint32 repetitions = 4;
+  uint32 context_capacity = 5;
+  uint64 effective_kv_bytes = 6;
+}
+
+// Resolves a benchmark specification without persisting a run or executing commands.
+message PreviewBenchmarkRequest {
+  option (buf.validate.message).cel = {
+    id: "online_or_offline"
+    message: "exactly one of online or offline spec is required"
+    expression: "(has(this.online) && !has(this.offline)) || (!has(this.online) && has(this.offline))"
+  };
+  string name = 1 [(buf.validate.field).string.max_len = 128];
+  OnlineBenchmarkSpec online = 2;
+  OfflineSweepSpec offline = 3;
+  BenchmarkHardwareOptions hardware = 4;
+  repeated string tags = 5 [(buf.validate.field).repeated.max_items = 16];
+}
+
+// Resolved commands, sweep matrix, inherited settings, effective defaults, affinity preview, and warnings.
+message PreviewBenchmarkResponse {
+  BenchmarkKind kind = 1;
+  string slot_id = 2;
+  string slot_name = 3;
+  string runtime_id = 4;
+  string install_id = 5;
+  string binary = 6;
+  repeated string command = 7;
+  repeated string commands = 8;
+  map<string, string> env_overrides = 9;
+  map<string, string> effective_defaults = 10;
+  BenchmarkParityReport parity = 11;
+  repeated PreviewSweepPoint points = 12;
+  uint32 total_points = 13;
+  uint32 repetitions_per_point = 14;
+  uint32 total_repetitions = 15;
+  repeated string device_ids = 16;
+  bool gpus_busy = 17;
+  Affinity affinity = 18;
+  AffinityReport affinity_preview = 19;
+  string effective_warmup_strategy = 20;
+  uint32 warmup_repetitions = 21;
+  uint32 warmup_duration_ms = 22;
+  repeated string warnings = 23;
+  BenchmarkProvenance provenance = 24;
+}
+
+// Constraints enforced when ranking benchmark configurations.
+message BenchmarkRankConstraints {
+  uint32 min_context_capacity = 1;
+  uint64 min_vram_headroom_bytes = 2;
+  double max_cv = 3 [(buf.validate.field).double.gte = 0];
+  double min_prefill_tps = 4 [(buf.validate.field).double.gte = 0];
+  double min_decode_tps = 5 [(buf.validate.field).double.gte = 0];
+  double max_ttft_ms = 6 [(buf.validate.field).double.gte = 0];
+  bool require_affinity_achieved = 7;
+  bool exclude_unreliable = 8;
+}
+
+// Weights applied to normalized metrics when ranking with BENCHMARK_RANK_OBJECTIVE_WEIGHTED.
+message BenchmarkRankWeights {
+  double decode_tps = 1 [(buf.validate.field).double.gte = 0];
+  double prefill_tps = 2 [(buf.validate.field).double.gte = 0];
+  double ttft_ms = 3 [(buf.validate.field).double.gte = 0];
+  double energy_per_token = 4 [(buf.validate.field).double.gte = 0];
+}
+
+// One evaluated configuration from a benchmark run with ranking score and constraint status.
+message RankedBenchmarkConfig {
+  uint32 rank = 1;
+  string benchmark_id = 2;
+  string benchmark_name = 3;
+  string config_key = 4;
+  map<string, string> params = 5;
+  double score = 6;
+  double decode_tps = 7;
+  double prefill_tps = 8;
+  double ttft_ms = 9;
+  double energy_joules_per_token = 10;
+  uint32 context_capacity = 11;
+  uint64 vram_peak_bytes = 12;
+  uint64 vram_headroom_bytes = 13;
+  double max_cv = 14;
+  bool affinity_achieved = 15;
+  bool reliable = 16;
+  bool passed = 17;
+  repeated string violations = 18;
+  repeated string trial_names = 19;
+}
+
+// Ranks configurations across one or more benchmark runs under an objective and constraints.
+message RankBenchmarksRequest {
+  repeated string benchmark_ids = 1 [
+    (buf.validate.field).repeated.min_items = 1,
+    (buf.validate.field).repeated.max_items = 64,
+    (buf.validate.field).repeated.items.string.min_len = 1
+  ];
+  BenchmarkRankObjective objective = 2 [(buf.validate.field).enum.defined_only = true];
+  BenchmarkRankConstraints constraints = 3;
+  BenchmarkRankWeights weights = 4;
+  uint32 limit = 5 [(buf.validate.field).uint32.lte = 1000];
+  bool include_rejected = 6;
+}
+
+// Returns ranked passing configurations and optional constraint-rejected configurations.
+message RankBenchmarksResponse {
+  BenchmarkRankObjective objective = 1;
+  repeated RankedBenchmarkConfig ranked = 2;
+  repeated RankedBenchmarkConfig rejected = 3;
+  uint32 total_evaluated = 4;
+}
+
+// Exports one benchmark run (plus optional telemetry and A/B comparison) as a redacted bundle.
+message ExportBenchmarkRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+  string compare_with_id = 2 [(buf.validate.field).string.max_len = 128];
+  BenchmarkExportFormat format = 3 [(buf.validate.field).enum.defined_only = true];
+  optional bool include_telemetry = 4;
+}
+
+// Returns a redacted JSON or ZIP benchmark bundle with its SHA-256 digest.
+message ExportBenchmarkResponse {
+  string filename = 1;
+  string content_type = 2;
+  bytes data = 3;
+  string sha256 = 4;
+  uint64 size_bytes = 5;
+}
+
 // Benchmarks, sweeps, and performance comparisons across installs, params, and affinity.
 service BenchmarkService {
   // Starts an online prompt suite or offline parameter sweep.
   rpc RunBenchmark(RunBenchmarkRequest) returns (RunBenchmarkResponse);
+  // Previews a benchmark run without persisting or executing anything.
+  rpc PreviewBenchmark(PreviewBenchmarkRequest) returns (PreviewBenchmarkResponse);
   // Lists benchmark runs newest first.
   rpc ListBenchmarks(ListBenchmarksRequest) returns (ListBenchmarksResponse);
   // Fetches one benchmark run.
@@ -368,4 +888,10 @@ service BenchmarkService {
   rpc DeleteBenchmark(DeleteBenchmarkRequest) returns (DeleteBenchmarkResponse);
   // Compares a baseline and candidate benchmark run.
   rpc CompareBenchmarks(CompareBenchmarksRequest) returns (CompareBenchmarksResponse);
+  // Fetches persisted hardware telemetry samples for one benchmark run.
+  rpc GetBenchmarkTelemetry(GetBenchmarkTelemetryRequest) returns (GetBenchmarkTelemetryResponse);
+  // Ranks benchmark configurations across one or more runs subject to constraints.
+  rpc RankBenchmarks(RankBenchmarksRequest) returns (RankBenchmarksResponse);
+  // Exports a reproducible redacted benchmark bundle as JSON or ZIP.
+  rpc ExportBenchmark(ExportBenchmarkRequest) returns (ExportBenchmarkResponse);
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"connectrpc.com/connect"
+	"github.com/nickheyer/nebu/internal/installs"
 	"github.com/nickheyer/nebu/internal/mesh"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
@@ -28,6 +29,17 @@ func (m *Manager) RunSeat(ctx context.Context, conductor string, run *v1.RunRequ
 	rt, err := m.Runtimes.Get(run.GetRuntimeId())
 	if err != nil {
 		return nil, nil, err
+	}
+	if m.Installs != nil && m.Mesh != nil && m.Mesh.Record() != nil {
+		var in *v1.Install
+		if run.GetInstallId() != "" {
+			in, _ = m.Installs.Get(ctx, run.GetInstallId())
+		} else {
+			in, _ = m.Installs.Default(ctx, rt.ID())
+		}
+		if err := installs.CheckISACompat(in, m.Mesh.Record().GetProfile()); err != nil {
+			return nil, nil, fmt.Errorf("%w: %v", ErrFormation, err)
+		}
 	}
 	role, err := runtimes.RoleOf(rt, seat)
 	if err != nil {

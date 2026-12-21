@@ -123,6 +123,28 @@ message MemoryPlan {
   uint64 serving_bytes = 17;
   // Compute buffer bytes included in overhead_bytes, such as runtime graph scratch buffers scaling with n_ubatch and n_ctx.
   uint64 compute_bytes = 18;
+  // Explicitly requested non-empty, non-auto parameter overrides from the caller, slot, or defaults.
+  map<string, string> requested_params = 19;
+  // Planner's unconstrained auto-fit parameter recommendations.
+  map<string, string> recommended_params = 20;
+  // Effective parameters governing placement and launch, preserving explicit overrides.
+  map<string, string> effective_params = 21;
+  // Sorted expert-bearing layer indices placed on device memory.
+  repeated int32 device_expert_layers = 22;
+  // Sorted expert-bearing layer indices placed on host memory.
+  repeated int32 host_expert_layers = 23;
+  // Effective GPU MoE expert cache budget in bytes, either requested or analytically solved.
+  uint64 moe_cache_bytes = 24;
+  // Ratio of effective GPU MoE cache bytes to total host-resident expert bytes (0..1).
+  double moe_cache_ratio = 25;
+  // Host RAM bytes pinned in physical memory (for example -lm none with -cmoe or selective pinning).
+  uint64 pinned_host_bytes = 26;
+  // Host RAM bytes backed by swappable mmap page cache.
+  uint64 mmap_host_bytes = 27;
+  // Selected 4-tier placement strategy (vram-resident, pinned-ram-cache, selective-pin, or nvme-stream).
+  string placement_tier = 28;
+  // Estimated hybrid/SSM/GDP recurrent state bytes across parallel sequences and rollback depth.
+  uint64 recurrent_state_bytes = 29;
 }
 
 // Learned correction for one runtime and architecture

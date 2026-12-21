@@ -66,6 +66,8 @@ enum WebhookFormat {
 message Webhook {
   string id = 1;
   string name = 2;
+  // Destination URL. Redacted on read; leave empty or unchanged on update to keep the stored URL.
+  // TestWebhook resolves the stored URL by id when url is empty or matches the redacted form.
   string url = 3;
   bool enabled = 4;
   WebhookFormat format = 5 [(buf.validate.field).enum.defined_only = true];
@@ -73,6 +75,8 @@ message Webhook {
     defined_only: true
     not_in: [0]
   }];
+  // Whether a destination URL is stored for this webhook.
+  bool url_set = 7;
 }
 
 // Every webhook, in the order they were added
@@ -126,7 +130,7 @@ enum ToolServerKind {
   TOOL_SERVER_KIND_HTTP = 4;
 }
 
-// A source of tools the gateway runs on a model's behalf
+// A source of tools the gateway runs on a model's behalf.
 message ToolServer {
   string id = 1;
   string name = 2;
@@ -134,14 +138,23 @@ message ToolServer {
   ToolServerKind kind = 4;
   string provider = 5;
   string searxng_url = 6;
+  // Brave Search subscription token. Write-only; omitted on read (see brave_key_set).
   string brave_key = 7;
   string command = 8;
   repeated string args = 9;
+  // Environment variables for stdio servers. Write-only; omitted on read (see env_keys_set).
   map<string, string> env = 10;
   string url = 11;
+  // HTTP headers for remote MCP servers. Write-only; omitted on read (see header_keys_set).
   map<string, string> headers = 12;
   repeated string allowed_tools = 13;
   bool local = 14;
+  // Whether a Brave Search subscription token is stored.
+  bool brave_key_set = 15;
+  // Sorted names of stored environment variables for this server.
+  repeated string env_keys_set = 16;
+  // Sorted names of stored HTTP headers for this server.
+  repeated string header_keys_set = 17;
 }
 
 // Asks for the settings

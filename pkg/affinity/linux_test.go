@@ -361,3 +361,278 @@ func TestStartInheritsAffinityAndMempolicyOnLinux(t *testing.T) {
 		}
 	}
 }
+
+func TestMeminfoAvailableDistancesCompactAndPCIeTopology(t *testing.T) {
+	root := t.TempDir()
+	sys := filepath.Join(root, "sys")
+	procDir := filepath.Join(root, "proc")
+
+	writeFile(t, filepath.Join(sys, "devices/system/cpu/online"), "0-7\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/online"), "0-1\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/node0/cpulist"), "0-3\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/node0/distance"), "10 21\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/node0/meminfo"), strings.Join([]string{
+		"Node 0 MemTotal:       134217728 kB",
+		"Node 0 MemFree:         33554432 kB",
+		"Node 0 Active(file):    20971520 kB",
+		"Node 0 Inactive(file):  10485760 kB",
+		"Node 0 SReclaimable:     2097152 kB",
+		"Node 0 FilePages:       31457280 kB",
+	}, "\n")+"\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/node1/cpulist"), "4-7\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/node1/distance"), "21 10\n")
+	writeFile(t, filepath.Join(sys, "devices/system/node/node1/meminfo"), "Node 1 MemTotal:       67108864 kB\nNode 1 MemFree:        67108864 kB\nNode 1 Active(file):   10485760 kB\n")
+	writeFile(t, filepath.Join(procDir, "self/status"), "Cpus_allowed_list:\t0-7\nMems_allowed_list:\t0-1\n")
+
+	// Synthetic PCIe device under a real sysfs-like path with link speed/width & local_cpulist.
+	realDev := filepath.Join(sys, "devices/pci0000:80/0000:80:01.1/0000:81:00.0")
+	writeFile(t, filepath.Join(realDev, "local_cpulist"), "4-7\n")
+	writeFile(t, filepath.Join(realDev, "current_link_speed"), "2.5 GT/s PCIe\n")
+	writeFile(t, filepath.Join(realDev, "current_link_width"), "16\n")
+	writeFile(t, filepath.Join(realDev, "max_link_speed"), "32.0 GT/s PCIe\n")
+	writeFile(t, filepath.Join(realDev, "max_link_width"), "16\n")
+	if err := os.MkdirAll(filepath.Join(sys, "bus/pci/devices"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDev, filepath.Join(sys, "bus/pci/devices/0000:81:00.0")); err != nil {
+		t.Fatal(err)
+	}
+
+	r := sysReader{
+		sysRoot:       sys,
+		procRoot:      procDir,
+		probeSyscalls: func([]uint32) (bool, string, bool, string) { return true, "", true, "" },
+	}
+	topo := r.probeTopology()
+	if topo.GetAllowedNodesRange() != "0-1" || topo.GetAllowedCpusRange() != "0-7" || topo.GetTotalCpus() != 8 || topo.GetTotalPhysicalCpus() != 8 {
+		t.Fatalf("unexpected topology summary: %+v", topo)
+	}
+	n0 := topo.GetNodes()[0]
+	wantAvail := uint64(33554432+20971520+10485760+2097152) << 10
+	if n0.GetMemoryAvailableBytes() != wantAvail {
+		t.Fatalf("node0 MemoryAvailableBytes = %d, want %d", n0.GetMemoryAvailableBytes(), wantAvail)
+	}
+	if n0.GetMemoryFileCacheBytes() != 31457280<<10 {
+		t.Fatalf("node0 MemoryFileCacheBytes = %d, want %d", n0.GetMemoryFileCacheBytes(), uint64(31457280<<10))
+	}
+	if len(n0.GetDistances()) != 2 || n0.GetDistances()[0] != 10 || n0.GetDistances()[1] != 21 {
+		t.Fatalf("node0 distances = %v, want [10 21]", n0.GetDistances())
+	}
+	if n0.GetCpusRange() != "0-3" || n0.GetCpuCount() != 4 {
+		t.Fatalf("node0 compact ranges = %q count=%d", n0.GetCpusRange(), n0.GetCpuCount())
+	}
+	// Node 1 available must clamp to MemTotal.
+	if n1 := topo.GetNodes()[1]; n1.GetMemoryAvailableBytes() != n1.GetMemoryTotalBytes() {
+		t.Fatalf("node1 MemoryAvailableBytes = %d, want clamped to %d", n1.GetMemoryAvailableBytes(), n1.GetMemoryTotalBytes())
+	}
+
+	if got := r.pciLocalCPUList("00000000:81:00.0"); got != "4-7" {
+		t.Fatalf("pciLocalCPUList = %q, want 4-7", got)
+	}
+	rootComplex, pciPath := r.pciRootComplex("0000:81:00.0")
+	if rootComplex != "pci0000:80" || !strings.Contains(pciPath, "0000:80:01.1/0000:81:00.0") {
+		t.Fatalf("pciRootComplex = (%q, %q)", rootComplex, pciPath)
+	}
+	link, ok := r.pciLinkInfo("0000:81:00.0")
+	if !ok || link.CurrentGen != 1 || link.CurrentWidth != 16 || link.MaxGen != 5 || link.MaxWidth != 16 {
+		t.Fatalf("pciLinkInfo = (%+v, %v), want Gen1/x16 max Gen5/x16", link, ok)
+	}
+
+	// Verify GT/s -> PCIe generation mapping across all gens.
+	for _, tc := range []struct {
+		raw  string
+		want uint32
+	}{
+		{"2.5 GT/s PCIe", 1},
+		{"5.0 GT/s PCIe", 2},
+		{"8.0 GT/s PCIe", 3},
+		{"16.0 GT/s PCIe", 4},
+		{"32.0 GT/s PCIe", 5},
+		{"64.0 GT/s PCIe", 6},
+		{"Unknown", 0},
+	} {
+		if got := ParsePCIeSpeedGen(tc.raw); got != tc.want {
+			t.Errorf("ParsePCIeSpeedGen(%q) = %d, want %d", tc.raw, got, tc.want)
+		}
+	}
+
+	// CompactReport compresses target_cpus while retaining range strings and node/cache domain IDs.
+	rep := CompactReport(&v1.AffinityReport{
+		TargetNodes:        []uint32{0},
+		TargetCacheDomains: []uint32{0, 1},
+		TargetCpus:         []uint32{0, 1, 2, 3, 8, 9},
+	})
+	if len(rep.GetTargetCpus()) != 0 {
+		t.Fatalf("expected CompactReport to clear TargetCpus, got %v", rep.GetTargetCpus())
+	}
+	if rep.GetTargetCpusRange() != "0-3,8-9" || rep.GetTargetNodesRange() != "0" || rep.GetTargetCacheDomainsRange() != "0-1" {
+		t.Fatalf("unexpected CompactReport ranges: %+v", rep)
+	}
+	if len(rep.GetTargetCacheDomains()) != 2 {
+		t.Fatalf("expected TargetCacheDomains preserved, got %v", rep.GetTargetCacheDomains())
+	}
+}
+
+func TestSysReaderCgroupV2CPUQuota(t *testing.T) {
+	setup := func(t *testing.T, allowedCPUs, selfCgroup string, files map[string]string) *v1.NumaTopology {
+		t.Helper()
+		root := t.TempDir()
+		sys := filepath.Join(root, "sys")
+		procDir := filepath.Join(root, "proc")
+		cgDir := filepath.Join(root, "cgroup")
+
+		writeFile(t, filepath.Join(sys, "devices/system/cpu/online"), allowedCPUs+"\n")
+		writeFile(t, filepath.Join(sys, "devices/system/node/online"), "0\n")
+		writeFile(t, filepath.Join(sys, "devices/system/node/node0/cpulist"), allowedCPUs+"\n")
+		writeFile(t, filepath.Join(procDir, "self/status"), "Cpus_allowed_list:\t"+allowedCPUs+"\nMems_allowed_list:\t0\n")
+		if selfCgroup != "" {
+			writeFile(t, filepath.Join(procDir, "self/cgroup"), selfCgroup)
+		}
+		for rel, content := range files {
+			writeFile(t, filepath.Join(cgDir, rel), content)
+		}
+		r := sysReader{
+			sysRoot:       sys,
+			procRoot:      procDir,
+			cgroupRoot:    cgDir,
+			probeSyscalls: func([]uint32) (bool, string, bool, string) { return true, "", true, "" },
+		}
+		return r.probeTopology()
+	}
+
+	cases := []struct {
+		name      string
+		allowed   string
+		cgroup    string
+		files     map[string]string
+		wantQuota float64
+		wantEff   uint32
+	}{
+		{
+			name:    "unlimited max",
+			allowed: "0-7",
+			cgroup:  "0::/app\n",
+			files:   map[string]string{"app/cpu.max": "max 100000\n"},
+		},
+		{
+			name:      "exact integer quota",
+			allowed:   "0-7",
+			cgroup:    "0::/app\n",
+			files:     map[string]string{"app/cpu.max": "400000 100000\n"},
+			wantQuota: 4.0,
+			wantEff:   4,
+		},
+		{
+			name:      "fractional quota rounds up",
+			allowed:   "0-7",
+			cgroup:    "0::/app\n",
+			files:     map[string]string{"app/cpu.max": "250000 100000\n"},
+			wantQuota: 2.5,
+			wantEff:   3,
+		},
+		{
+			name:      "sub-core quota clamps to minimum 1",
+			allowed:   "0-7",
+			cgroup:    "0::/app\n",
+			files:     map[string]string{"app/cpu.max": "25000 100000\n"},
+			wantQuota: 0.25,
+			wantEff:   1,
+		},
+		{
+			name:      "nested cgroup picks tightest ancestor",
+			allowed:   "0-7",
+			cgroup:    "0::/parent/child/leaf\n",
+			files:     map[string]string{"parent/cpu.max": "200000 100000\n", "parent/child/cpu.max": "500000 100000\n", "parent/child/leaf/cpu.max": "max 100000\n"},
+			wantQuota: 2.0,
+			wantEff:   2,
+		},
+		{
+			name:      "quota larger than allowed cpus clamps effective count",
+			allowed:   "0-3",
+			cgroup:    "0::/app\n",
+			files:     map[string]string{"app/cpu.max": "1200000 100000\n"},
+			wantQuota: 12.0,
+			wantEff:   4,
+		},
+		{
+			name:    "malformed cpu.max ignored",
+			allowed: "0-7",
+			cgroup:  "0::/app\n",
+			files:   map[string]string{"app/cpu.max": "bad 100000\n"},
+		},
+		{
+			name:    "zero period ignored",
+			allowed: "0-7",
+			cgroup:  "0::/app\n",
+			files:   map[string]string{"app/cpu.max": "200000 0\n"},
+		},
+		{
+			name:      "malformed child falls back to valid parent",
+			allowed:   "0-7",
+			cgroup:    "0::/parent/child\n",
+			files:     map[string]string{"parent/cpu.max": "300000 100000\n", "parent/child/cpu.max": "oops\n"},
+			wantQuota: 3.0,
+			wantEff:   3,
+		},
+		{
+			name:    "v1-only cgroup file ignored",
+			allowed: "0-7",
+			cgroup:  "1:cpu:/app\n",
+			files:   map[string]string{"app/cpu.max": "200000 100000\n"},
+		},
+		{
+			name:    "root cgroup unlimited",
+			allowed: "0-7",
+			cgroup:  "0::/\n",
+			files:   map[string]string{"cpu.max": "max 100000\n"},
+		},
+		{
+			name:      "path traversal stays inside cgroupRoot",
+			allowed:   "0-7",
+			cgroup:    "0::/../../etc\n",
+			files:     map[string]string{"cpu.max": "300000 100000\n"},
+			wantQuota: 3.0,
+			wantEff:   3,
+		},
+		{
+			name:      "trailing spaces on cgroup line",
+			allowed:   "0-7",
+			cgroup:    "0::/app   \n",
+			files:     map[string]string{"app/cpu.max": "300000 100000\n"},
+			wantQuota: 3.0,
+			wantEff:   3,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			topo := setup(t, tc.allowed, tc.cgroup, tc.files)
+			if topo.GetCgroupCpuQuota() != tc.wantQuota {
+				t.Fatalf("CgroupCpuQuota = %v, want %v", topo.GetCgroupCpuQuota(), tc.wantQuota)
+			}
+			if topo.GetCgroupEffectiveCpus() != tc.wantEff {
+				t.Fatalf("CgroupEffectiveCpus = %d, want %d", topo.GetCgroupEffectiveCpus(), tc.wantEff)
+			}
+		})
+	}
+
+	t.Run("empty cgroupRoot disables cgroup lookup", func(t *testing.T) {
+		root := t.TempDir()
+		sys := filepath.Join(root, "sys")
+		procDir := filepath.Join(root, "proc")
+		writeFile(t, filepath.Join(sys, "devices/system/cpu/online"), "0-7\n")
+		writeFile(t, filepath.Join(sys, "devices/system/node/online"), "0\n")
+		writeFile(t, filepath.Join(sys, "devices/system/node/node0/cpulist"), "0-7\n")
+		writeFile(t, filepath.Join(procDir, "self/status"), "Cpus_allowed_list:\t0-7\nMems_allowed_list:\t0\n")
+		writeFile(t, filepath.Join(procDir, "self/cgroup"), "0::/\n")
+		r := sysReader{
+			sysRoot:       sys,
+			procRoot:      procDir,
+			probeSyscalls: func([]uint32) (bool, string, bool, string) { return true, "", true, "" },
+		}
+		topo := r.probeTopology()
+		if topo.GetCgroupCpuQuota() != 0 || topo.GetCgroupEffectiveCpus() != 0 {
+			t.Fatalf("got quota=%v eff=%d, want 0/0", topo.GetCgroupCpuQuota(), topo.GetCgroupEffectiveCpus())
+		}
+	})
+}

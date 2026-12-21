@@ -3,6 +3,7 @@
 	import { NeoTooltip } from '#lib/neo/floating/tooltips/index.js';
 	import type { NeoTooltipPlacement } from '#lib/neo/floating/common/neo-placement.model.js';
 	import { capitalize } from '#lib/format.js';
+	import { parseTip } from '#lib/ui/fields/tip.js';
 
 	export type Fact = { label: string; value: string };
 
@@ -61,7 +62,15 @@
 					{/each}
 				</div>
 			{:else}
-				<span class="line">{text}</span>
+				{@const parsed = parseTip(text)}
+				{#if parsed.head}
+					<span class="structured">
+						<span class="tip-field">{parsed.head}</span>
+						<span class="tip-desc">{parsed.body}</span>
+					</span>
+				{:else}
+					<span class="line">{parsed.body}</span>
+				{/if}
 			{/if}
 		{/snippet}
 		{@render children()}
@@ -80,6 +89,23 @@
 		font-size: 13px;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
+	}
+	.structured {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		max-width: 34ch;
+	}
+	.tip-field {
+		font-family: var(--nebu-font-mono);
+		font-size: 11.5px;
+		line-height: 1.3;
+		color: var(--nebu-text-muted);
+	}
+	.tip-desc {
+		font-size: 13px;
+		line-height: 1.35;
+		color: var(--neo-text-color);
 	}
 	.facts {
 		display: flex;

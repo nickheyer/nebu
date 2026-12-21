@@ -94,6 +94,14 @@ message CacheDomain {
   repeated uint32 cpus = 3;
   // One logical CPU per physical core in this cache domain, intersected with allowed CPUs.
   repeated uint32 physical_cpus = 4;
+  // Compact range list of logical CPU IDs in this cache domain, such as "0-7,32-39".
+  string cpus_range = 5;
+  // Compact range list of physical CPU IDs in this cache domain, such as "0-7".
+  string physical_cpus_range = 6;
+  // Count of logical CPUs in this cache domain.
+  uint32 cpu_count = 7;
+  // Count of physical cores in this cache domain.
+  uint32 physical_cpu_count = 8;
 }
 
 // One NUMA node probed on the host.
@@ -109,6 +117,24 @@ message NumaNode {
   uint64 memory_free_bytes = 5;
   // Shared L3/CCD cache domains within this NUMA node, empty when cache topology is unavailable.
   repeated CacheDomain cache_domains = 6;
+  // Reclaimable plus free host memory on this NUMA node in bytes, zero when unknown.
+  uint64 memory_available_bytes = 7;
+  // File-backed page cache memory on this NUMA node in bytes, zero when unknown.
+  uint64 memory_file_cache_bytes = 8;
+  // Relative NUMA distance vector from this node to each online node (ACPI SLIT values).
+  repeated uint32 distances = 9;
+  // Compact range list of logical CPU IDs on this node.
+  string cpus_range = 10;
+  // Compact range list of physical CPU IDs on this node.
+  string physical_cpus_range = 11;
+  // Count of logical CPUs on this node.
+  uint32 cpu_count = 12;
+  // Count of physical cores on this node.
+  uint32 physical_cpu_count = 13;
+  // Count of shared L3/CCD cache domains on this node.
+  uint32 cache_domain_count = 14;
+  // Compact summary of cache domains on this node, such as "8 x 32.0 MB (8c/domain)".
+  string cache_domain_summary = 15;
 }
 
 // Host NUMA topology and container syscall permissions for process placement.
@@ -126,6 +152,76 @@ message NumaTopology {
   bool memory_policy_permitted = 6;
   // Reason set_mempolicy failed (for example EPERM under container seccomp), empty when permitted.
   string memory_policy_error = 7;
+  // Compact range list of allowed NUMA nodes.
+  string allowed_nodes_range = 8;
+  // Compact range list of allowed logical CPUs.
+  string allowed_cpus_range = 9;
+  // Total logical CPUs across online nodes intersected with allowed CPUs.
+  uint32 total_cpus = 10;
+  // Total physical cores across online nodes intersected with allowed CPUs.
+  uint32 total_physical_cpus = 11;
+  // Effective CPU quota parsed from cgroup v2 cpu.max, zero when unlimited or unavailable.
+  double cgroup_cpu_quota = 12;
+  // Rounded CPU cap derived from cgroup v2 cpu.max, zero when unlimited or unavailable.
+  uint32 cgroup_effective_cpus = 13;
+}
+
+// One populated or empty memory DIMM slot reported by SMBIOS or EDAC.
+message DimmInfo {
+  string locator = 1;
+  string bank_locator = 2;
+  uint64 size_bytes = 3;
+  string memory_type = 4;
+  uint32 configured_speed_mts = 5;
+  uint32 max_speed_mts = 6;
+  uint32 data_width_bits = 7;
+  uint32 total_width_bits = 8;
+  string manufacturer = 9;
+  string part_number = 10;
+  string socket = 11;
+  string channel = 12;
+}
+
+// Host physical memory subsystem capabilities and theoretical bandwidth.
+message MemorySubsystem {
+  uint32 populated_dimms = 1;
+  uint32 total_slots = 2;
+  string memory_type = 3;
+  uint32 configured_speed_mts = 4;
+  uint32 channels_per_socket = 5;
+  uint32 sockets = 6;
+  bool ecc_enabled = 7;
+  double theoretical_bandwidth_gbps = 8;
+  double per_socket_bandwidth_gbps = 9;
+  string source = 10;
+  string unavailable_reason = 11;
+  repeated DimmInfo dimms = 12;
+}
+
+// PCIe and NUMA locality topology for one GPU or accelerator.
+message GpuTopology {
+  string device_id = 1;
+  string pci_bus_id = 2;
+  int32 numa_node = 3;
+  string local_cpus_range = 4;
+  string pcie_root_complex = 5;
+  string pcie_path = 6;
+  map<string, string> peer_links = 7;
+}
+
+// Probed host hardware telemetry capabilities and permission checks.
+message TelemetryCapabilities {
+  bool perf_available = 1;
+  string perf_backend = 2;
+  string perf_binary = 3;
+  bool perf_kernel_counters = 4;
+  bool perf_user_counters = 5;
+  string perf_event_paranoid = 6;
+  string perf_unavailable_reason = 7;
+  string perf_hint = 8;
+  bool nvml_available = 9;
+  bool pcie_throughput_available = 10;
+  string pcie_unavailable_reason = 11;
 }
 
 // Probed host profile.
@@ -145,11 +241,21 @@ message HostProfile {
   repeated ProcessUse processes = 11;
   // NUMA topology and container placement permissions, unset when not probed.
   NumaTopology numa = 12;
+  // Physical memory subsystem capabilities (DIMMs, channels, speed, bandwidth).
+  MemorySubsystem memory = 13;
+  // CPU-to-GPU PCIe and NUMA topology entries.
+  repeated GpuTopology gpu_topology = 14;
+  // Benchmark hardware telemetry capabilities (Linux perf, NVML, PCIe throughput).
+  TelemetryCapabilities telemetry = 15;
 }
 
 // Asks for the host profile
 message GetProfileRequest {
   bool refresh = 1;
+  // Return a compact profile omitting verbose per-CPU arrays, DIMM rows, and probe listings.
+  bool compact = 2;
+  // Optional top-level section allowlist such as devices, pools, storage, numa, memory, gpu_topology, telemetry, processes, probes, facts.
+  repeated string fields = 3 [(buf.validate.field).repeated.max_items = 32];
 }
 
 // Returns the host profile

@@ -2,6 +2,7 @@
 package doctor
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -173,6 +174,53 @@ func (d *Doctor) run(ctx context.Context, h *tasks.Handle) error {
 			add("numa.memory_policy", ok, "set_mempolicy permitted (nodes "+affinity.FormatList(numa.GetAllowedNodes())+")", "")
 		} else {
 			add("numa.memory_policy", warn, numa.GetMemoryPolicyError(), "add cap_add: [SYS_NICE] or allow set_mempolicy in container seccomp for NUMA memory binding")
+		}
+	}
+	if mem := profile.GetMemory(); mem != nil && mem.GetPopulatedDimms() > 0 {
+		parts := []string{fmt.Sprintf("%d/%d DIMMs", mem.GetPopulatedDimms(), mem.GetTotalSlots())}
+		if mem.GetMemoryType() != "" {
+			if mem.GetConfiguredSpeedMts() > 0 {
+				parts = append(parts, fmt.Sprintf("%s-%d", mem.GetMemoryType(), mem.GetConfiguredSpeedMts()))
+			} else {
+				parts = append(parts, mem.GetMemoryType())
+			}
+		}
+		if mem.GetChannelsPerSocket() > 0 {
+			parts = append(parts, fmt.Sprintf("%d ch/socket", mem.GetChannelsPerSocket()))
+		}
+		if mem.GetTheoreticalBandwidthGbps() > 0 {
+			parts = append(parts, fmt.Sprintf("%.1f GB/s theoretical", mem.GetTheoreticalBandwidthGbps()))
+		}
+		add("memory.subsystem", ok, strings.Join(parts, ", "), "")
+	}
+	if tel := profile.GetTelemetry(); tel != nil {
+		if tel.GetPerfAvailable() {
+			scope := "user-space (:u)"
+			if tel.GetPerfKernelCounters() {
+				scope = "kernel+user"
+			}
+			summary := fmt.Sprintf("%s (%s)", cmp.Or(tel.GetPerfBackend(), "perf"), scope)
+			if tel.GetPerfBinary() != "" {
+				summary += ", binary " + tel.GetPerfBinary()
+			}
+			add("telemetry.perf", ok, summary, "")
+		} else {
+			summary := cmp.Or(tel.GetPerfUnavailableReason(), "Linux perf PMU counters unavailable")
+			hint := cmp.Or(tel.GetPerfHint(), "grant CAP_PERFMON, allow perf_event_open in container seccomp, set kernel.perf_event_paranoid<=2, or configure NEBU_BENCHMARKS_PERF_BIN")
+			add("telemetry.perf", warn, summary, hint)
+		}
+		hasNvidia := false
+		for _, dev := range profile.GetDevices() {
+			if dev.GetVendor() == "nvidia" {
+				hasNvidia = true
+				break
+			}
+		}
+		if tel.GetPcieThroughputAvailable() {
+			add("telemetry.pcie", ok, "NVML PCIe RX/TX throughput supported", "")
+		} else if hasNvidia || tel.GetNvmlAvailable() {
+			summary := cmp.Or(tel.GetPcieUnavailableReason(), "NVML PCIe RX/TX throughput unavailable")
+			add("telemetry.pcie", warn, summary, "benchmark GPU telemetry continues with core metrics or nvidia-smi dmon fallback")
 		}
 	}
 	for _, st := range profile.GetStorage() {

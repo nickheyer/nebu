@@ -26,6 +26,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/build"
 	"github.com/nickheyer/nebu/pkg/events"
 	"github.com/nickheyer/nebu/pkg/host"
+	"github.com/nickheyer/nebu/pkg/proc"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/recipes"
 	"github.com/nickheyer/nebu/pkg/runtimes"
@@ -65,6 +66,9 @@ type Manager struct {
 	buildMu    sync.Mutex
 	building   map[string]*v1.Task
 	installing map[string]*v1.Task
+	// Scans a built llamacpp bundle for instructions outside the portable baseline,
+	// build.VerifyBundleISA unless a test replaces it.
+	verifyISA func(ctx context.Context, root, objdumpPath string, requireGGMLCPU bool) (*build.ISAReport, error)
 }
 
 // Writes an install row with its generation and observed status and tells the stream
@@ -93,7 +97,7 @@ func (m *Manager) saveBuild(ctx context.Context, b *v1.Build, action v1.EventAct
 	if err := m.DB.PutBuild(ctx, b); err != nil {
 		return err
 	}
-	m.Events.Publish(v1.EventKind_EVENT_KIND_BUILD, action, b.GetId(), b)
+	m.Events.Publish(v1.EventKind_EVENT_KIND_BUILD, action, b.GetId(), SanitizeBuild(b))
 	return nil
 }
 
@@ -315,7 +319,11 @@ func buildFields(rc recipes.Recipe, sel *build.Selection, profile *v1.HostProfil
 		fields = append(fields, &v1.ConfigField{Name: varPrefix + v.Name, Label: firstOr(v.Label, v.Name), Type: v1.ConfigType_CONFIG_TYPE_STRING, Default: sel.Vars[v.Name], Choices: v.Choices, Description: v.Description})
 	}
 	for _, p := range rc.Patches() {
-		fields = append(fields, &v1.ConfigField{Name: patchPrefix + p.ID, Label: "Patch " + p.ID, Type: v1.ConfigType_CONFIG_TYPE_BOOL, Default: "true", Description: p.Description})
+		def := "true"
+		if p.OptIn {
+			def = "false"
+		}
+		fields = append(fields, &v1.ConfigField{Name: patchPrefix + p.ID, Label: "Patch " + p.ID, Type: v1.ConfigType_CONFIG_TYPE_BOOL, Default: def, Description: p.Description})
 	}
 	return fields
 }
@@ -419,6 +427,17 @@ func (m *Manager) plan(ctx context.Context, rt runtimes.Runtime, profile *v1.Hos
 				return nil, fmt.Errorf("%w: force: %v", runtimes.ErrParam, err)
 			}
 		}
+		var optIn map[string]bool
+		if rc, err := m.Recipes.Get(im.RecipeID); err == nil {
+			for _, rp := range rc.Patches() {
+				if rp.OptIn {
+					if optIn == nil {
+						optIn = map[string]bool{}
+					}
+					optIn[rp.ID] = true
+				}
+			}
+		}
 		for k, v := range settings {
 			if strings.HasPrefix(k, varPrefix) {
 				p.build.Vars[strings.TrimPrefix(k, varPrefix)] = v
@@ -428,12 +447,17 @@ func (m *Manager) plan(ctx context.Context, rt runtimes.Runtime, profile *v1.Hos
 				if err != nil {
 					return nil, fmt.Errorf("%w: %s: %v", runtimes.ErrParam, k, err)
 				}
-				if !on {
+				if optIn[id] {
+					if on {
+						p.build.Patches = append(p.build.Patches, &v1.Patch{Id: id})
+					}
+				} else if !on {
 					p.build.SkipPatches = append(p.build.SkipPatches, id)
 				}
 			}
 		}
 		slices.Sort(p.build.SkipPatches)
+		slices.SortFunc(p.build.Patches, func(a, b *v1.Patch) int { return cmp.Compare(a.GetId(), b.GetId()) })
 		// Validate before starting work.
 		_, b, err := m.resolveBuild(ctx, p.build)
 		if err != nil {
@@ -754,7 +778,7 @@ func (m *Manager) probe(ctx context.Context, rt runtimes.Runtime, in *v1.Install
 	view := runtimes.Install{Path: in.GetPath(), Dir: in.GetDir(), Version: in.GetVersion()}
 	for _, p := range rt.Probes() {
 		if p.Files != nil {
-			if found := firstFile(view, p.Files(view)); found != "" {
+			if found := firstFile(in, view, p.Files(view)); found != "" {
 				in.Facts[p.Key] = found
 			}
 			continue
@@ -767,11 +791,19 @@ func (m *Manager) probe(ctx context.Context, rt runtimes.Runtime, in *v1.Install
 		if p.Command != nil {
 			command = p.Command(view)
 		}
+		if strings.TrimSpace(command) == "" {
+			continue
+		}
+		if isManagedInstall(in) && !allowedManagedBinary(in, command) {
+			continue
+		}
 		pctx, cancel := context.WithTimeout(ctx, timeout)
 		cmd := exec.CommandContext(pctx, command, p.Args...)
+		env := proc.WithLibraryDir(proc.Environ(), in.GetDir())
+		cmd.Env = proc.WithLibraryDir(env, filepath.Dir(command))
 		var out bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &out
-		cmd.Run()
+		_ = proc.Run(cmd)
 		cancel()
 		if p.Facts != nil {
 			for key, value := range p.Facts(out.String()) {
@@ -792,16 +824,24 @@ func (m *Manager) probe(ctx context.Context, rt runtimes.Runtime, in *v1.Install
 
 // The first candidate file present: each as given, then beside the install's binary, then by name
 // anywhere under the install's directory, where an archive keeps its bin directory
-func firstFile(in runtimes.Install, candidates []string) string {
+func firstFile(rec *v1.Install, in runtimes.Install, candidates []string) string {
+	managed := isManagedInstall(rec)
+	allowed := func(p string) bool {
+		if managed && !WithinArtifactDir(rec, p) {
+			return false
+		}
+		info, err := os.Stat(p)
+		return err == nil && !info.IsDir()
+	}
 	for _, c := range candidates {
 		base := filepath.Base(c)
 		for _, place := range []string{c, filepath.Join(filepath.Dir(in.Path), base)} {
-			if info, err := os.Stat(place); err == nil && !info.IsDir() {
+			if allowed(place) {
 				return place
 			}
 		}
 		if in.Dir != "" {
-			if found, err := findBinary(in.Dir, base); err == nil {
+			if found, err := findBinary(in.Dir, base); err == nil && allowed(found) {
 				return found
 			}
 		}
@@ -822,7 +862,9 @@ func findBinary(dir, name string) (string, error) {
 			return err
 		}
 		if !d.IsDir() && d.Name() == name && found == "" {
-			found = p
+			if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() {
+				found = p
+			}
 		}
 		return nil
 	})

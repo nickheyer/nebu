@@ -1,0 +1,190 @@
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+index 7120a11..3afc8c0 100644
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1138,6 +1138,7 @@ struct llama_moe_cache::impl {
+         double ids_ms = 0, stage_ms = 0, drain_ms = 0;
+         bool selective = false, lookahead = false;
+     } bulk;
++    const bool will_need = enabled("LLAMA_MOE_CACHE_WILLNEED");
+     const bool stream_prefill = enabled("LLAMA_MOE_PREFILL_STREAM");
+     const bool stream_selective = stream_prefill && enabled("LLAMA_MOE_PREFILL_STREAM_SELECTIVE");
+     const bool stream_lookahead = stream_selective && enabled_default_true("LLAMA_MOE_PREFILL_STREAM_LOOKAHEAD");
+@@ -2694,6 +2695,26 @@ struct llama_moe_cache::impl {
+         return n;
+     }
+ 
++    // a bulk batch uses most experts of a layer: direct I/O reads them faster, and they do not push the experts of the last tokens out of the page cache
++    bool reads_direct(const ggml_tensor * w, bool bulk) const {
++        return reader && !pins.has(w) && (bulk || !will_need);
++    }
++
++    // for large batches that read through the page cache: start the read of the used pageable host experts
++    // the upload that follows does not wait on one page fault at a time
++    void will_need_experts(const ggml_tensor * w, const std::vector<bool> & used, bool bulk) const {
++        if (!will_need || pins.has(w) || reads_direct(w, bulk)) {
++            return;
++        }
++        llama_memory_ranges ranges;
++        for (size_t e = 0; e < used.size(); ++e) {
++            if (used[e]) {
++                ranges.push_back({ (const uint8_t *) w->data + e*w->nb[2], w->nb[2] });
++            }
++        }
++        llama_prefetch(std::move(ranges));
++    }
++
+     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
+         const auto it = layer_of.find(src);
+         if (it == layer_of.end()) {
+@@ -2771,13 +2792,28 @@ struct llama_moe_cache::impl {
+             }
+         }
+ 
++        // small ubatches read through the page cache, which keeps the experts of the last tokens in RAM
++        // the reads of all the missing pageable experts of the layer start before the first upload faults on them
++        if (g.host && will_need) {
++            llama_memory_ranges ranges;
++            for (const ggml_tensor * w : l.experts) {
++                if (pins.has(w)) {
++                    continue;
++                }
++                for (const auto & f : fills) {
++                    ranges.push_back({ (const uint8_t *) w->data + f.expert*w->nb[2], w->nb[2] });
++                }
++            }
++            llama_prefetch(std::move(ranges));
++        }
++
+         // upload the missing experts, consecutive experts going to consecutive slots are uploaded together
+         size_t bytes = 0;
+         for (size_t ip = 0; ip < l.experts.size(); ++ip) {
+             const ggml_tensor * w    = l.experts[ip];
+             ggml_tensor       * bank = g.banks[ip];
+             const size_t expert_size = w->nb[2];
+-            const bool use_reader    = reader && !pins.has(w);
++            const bool use_reader    = reads_direct(w, false);
+             for (size_t i = 0; i < fills.size();) {
+                 size_t n = 1;
+                 while (i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n) {
+@@ -4078,14 +4114,18 @@ int64_t llama_moe_cache::copy_experts(ggml_backend_t backend, const ggml_tensor
+     return pimpl->copy_experts(backend, w, dst, e, last);
+ }
+ 
+-bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size) {
+-    if (!pimpl->reader || pimpl->pins.has(w)) {
++bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size, bool bulk) {
++    if (!pimpl->reads_direct(w, bulk)) {
+         return false;
+     }
+     pimpl->uploads.push_back({ dst, offset, (const uint8_t *) w->data + offset, size });
+     return true;
+ }
+ 
++void llama_moe_cache::will_need_experts(const ggml_tensor * w, const std::vector<bool> & used, bool bulk) const {
++    pimpl->will_need_experts(w, used, bulk);
++}
++
+ void llama_moe_cache::flush_uploads(ggml_backend_t backend) {
+     if (!pimpl->uploads.empty()) {
+         pimpl->reader->upload(backend, pimpl->uploads);
+diff --git a/src/llama-moe-cache.h b/src/llama-moe-cache.h
+index 916bd84..856c046 100644
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -101,8 +101,12 @@ public:
+     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);
+ 
+     // for large batches: queue an upload of size bytes at offset of the host experts w to the copy dst of w with direct I/O
++    // bulk: the batch uses most experts of the layer
+     // returns false if direct I/O is not used for w
+-    bool upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size);
++    bool upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size, bool bulk);
++
++    // for large batches: hint that the used experts of the pageable host experts w are uploaded soon through the page cache
++    void will_need_experts(const ggml_tensor * w, const std::vector<bool> & used, bool bulk) const;
+ 
+     // issue the queued uploads, so that the reads of all of them are pipelined with their uploads
+     void flush_uploads(ggml_backend_t backend);
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 6891d49..df0e1f9 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -3609,6 +3609,11 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+         st.ids = ids;
+     }
+ 
++    const bool bulk = 4*std::count(st.used.begin(), st.used.end(), true) > 3*n_expert;
++    if (lctx->moe_cache) {
++        lctx->moe_cache->will_need_experts(src, st.used, bulk);
++    }
++
+     // group consecutive experts and copy them together
+     for (int64_t first = 0; first < n_expert; ) {
+         if (!st.used[first]) {
+@@ -3630,7 +3635,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+                 continue;
+             }
+             tr_d2d += (size_t) n * expert_size;
+-            if (next < e && !lctx->moe_cache->upload_experts(src, dst, next*expert_size, (e - next)*expert_size)) {
++            if (next < e && !lctx->moe_cache->upload_experts(src, dst, next*expert_size, (e - next)*expert_size, bulk)) {
+                 ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + next*expert_size, next*expert_size, (e - next)*expert_size);
+             }
+             tr_h2d += (size_t) (e - next) * expert_size;
+@@ -3642,7 +3647,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
+         const size_t offset  = next*expert_size;
+         const size_t padding = last < n_expert - 1 ? std::min<size_t>(expert_size, 512) : 0;
+         const size_t size    = (last + 1 - next)*expert_size + padding;
+-        if (size > 0 && !(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, offset, size))) {
++        if (size > 0 && !(lctx->moe_cache && lctx->moe_cache->upload_experts(src, dst, offset, size, bulk))) {
+             ggml_backend_tensor_set_async(backend, dst, (const uint8_t *) src->data + offset, offset, size);
+         }
+         tr_h2d += size;
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index a59c0ce..36702ba 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1387,7 +1387,13 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+                 GGML_ABORT("invalid layer %d for tensor %s", info.layer, tn.str().c_str());
+         }
+ 
++        static const bool pin_cpu_overrides = [] {
++            const char * env = getenv("LLAMA_MOE_PIN_EXPERTS");
++            return env != nullptr && strcmp(env, "1") == 0;
++        }();
++
+         ggml_backend_buffer_type_t buft = nullptr;
++        bool cpu_override = false;
+ 
+         // check overrides
+         if (tensor_buft_overrides) {
+@@ -1398,7 +1404,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+                     if (overrides->buft == ggml_backend_cpu_buffer_type()) {
+                         // when overriding to a CPU buffer, consider the extra buffer types
+                         buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list_cpu);
+-                        if (use_mmap) {
++                        cpu_override = true;
++                        if (use_mmap && !pin_cpu_overrides) {
+                             static std::once_flag once;
+                             std::call_once(once, [] {
+                                 LLAMA_LOG_WARN("llama_model_loader: tensor overrides to CPU are used with mmap enabled - consider using --load-mode none for better performance\n");
+@@ -1425,8 +1432,9 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+         }
+ 
+         // avoid using a host buffer when using mmap
++        // LLAMA_MOE_PIN_EXPERTS=1 keeps the tensors overridden to the CPU in the host buffer: the MoE cache looks them up within the graph, the other weights stay mapped
+         auto * buft_dev = ggml_backend_buft_get_device(buft);
+-        if (use_mmap && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev)) {
++        if (use_mmap && buft_dev && buft == ggml_backend_dev_host_buffer_type(buft_dev) && !(pin_cpu_overrides && cpu_override)) {
+             auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
+             if (!cpu_dev) {
+                 throw std::runtime_error("no CPU backend found");
+@@ -1919,6 +1927,8 @@ bool llama_model_loader::load_all_data(
+                 mmap_used.first  = std::min(mmap_used.first,  weight->offs);
+                 mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
+             } else {
++                // a copy from the mapping reads the file one page fault at a time without this hint
++                llama_prefetch({ { data, n_size } });
+                 ggml_backend_tensor_set(cur, data, 0, n_size);
+             }
+         } else {

@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/nickheyer/nebu/pkg/probes"
+	"github.com/nickheyer/nebu/pkg/proc"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
@@ -37,46 +37,6 @@ type perfHandle struct {
 	stopOnce sync.Once
 }
 
-func findPerfBinary(explicit string) string {
-	if explicit != "" {
-		p, err := exec.LookPath(explicit)
-		if err != nil {
-			return ""
-		}
-		return p
-	}
-	if p, err := exec.LookPath("perf"); err == nil {
-		return p
-	}
-	candidates := []string{
-		"/usr/bin/perf",
-		"/usr/sbin/perf",
-		"/usr/local/bin/perf",
-		"/run/current-system/sw/bin/perf",
-	}
-	var uts unix.Utsname
-	if unix.Uname(&uts) == nil {
-		rel := unix.ByteSliceToString(uts.Release[:])
-		if rel != "" {
-			candidates = append(candidates, filepath.Join("/usr/lib/linux-tools-"+rel, "perf"))
-			candidates = append(candidates, filepath.Join("/usr/lib/linux-tools", rel, "perf"))
-		}
-	}
-	for _, cand := range candidates {
-		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-			return cand
-		}
-	}
-	if matches, err := filepath.Glob("/usr/lib/linux-tools*/perf"); err == nil {
-		for _, cand := range matches {
-			if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
-				return cand
-			}
-		}
-	}
-	return ""
-}
-
 func probePerfCLI(ctx context.Context, binPath string) (events string, warning string, reason string) {
 	paranoid := readPerfParanoid()
 
@@ -86,7 +46,7 @@ func probePerfCLI(ctx context.Context, binPath string) (events string, warning s
 		cmd := exec.CommandContext(pctx, binPath, "stat", "-x", ",", "-e", probeEvents, "--", "true")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
-		err := cmd.Run()
+		err := proc.Run(cmd)
 		out := strings.TrimSpace(stderr.String())
 		if err != nil {
 			return out, err, false
@@ -156,28 +116,31 @@ func startPerf(ctx context.Context, perfBin string, pid int) *perfHandle {
 		return &perfHandle{unavailableReason: "no target process PID available for perf stat"}
 	}
 
-	// If no explicit perf binary override was set and perf is not installed, use Linux perf_event_open directly.
-	binPath := findPerfBinary(perfBin)
-	if binPath == "" {
-		if perfBin != "" {
-			return &perfHandle{unavailableReason: fmt.Sprintf("%s binary not found in PATH", perfBin)}
+	explicit := strings.TrimSpace(perfBin)
+	if explicit == "" {
+		// Prefer native perf_event_open first (matching ProbeTelemetry) so per-sample and
+		// per-phase incremental PMU counter deltas work even when the perf CLI is installed.
+		native, nativeReason := startNativePerf(pid)
+		if nativeReason == "" {
+			return &perfHandle{native: native}
 		}
-		native, reason := startNativePerf(pid)
-		if reason != "" {
-			return &perfHandle{unavailableReason: reason}
+		binPath := probes.FindPerfBinary("")
+		if binPath == "" {
+			return &perfHandle{unavailableReason: nativeReason}
 		}
-		return &perfHandle{native: native}
+		return startPerfCLI(ctx, binPath, pid)
 	}
 
+	binPath := probes.FindPerfBinary(explicit)
+	if binPath == "" {
+		return &perfHandle{unavailableReason: fmt.Sprintf("%s binary not found in PATH", explicit)}
+	}
+	return startPerfCLI(ctx, binPath, pid)
+}
+
+func startPerfCLI(ctx context.Context, binPath string, pid int) *perfHandle {
 	events, warn, reason := probePerfCLI(ctx, binPath)
 	if reason != "" {
-		// If the discovered system perf binary failed (for example, kernel-version wrapper mismatch),
-		// fall back to native perf_event_open when no explicit binary override was forced.
-		if perfBin == "" {
-			if native, nreason := startNativePerf(pid); nreason == "" {
-				return &perfHandle{native: native}
-			}
-		}
 		return &perfHandle{unavailableReason: reason}
 	}
 
@@ -201,6 +164,13 @@ func startPerf(ctx context.Context, perfBin string, pid int) *perfHandle {
 		close(h.done)
 	}()
 	return h
+}
+
+func (h *perfHandle) readDelta() map[string]float64 {
+	if h == nil || h.native == nil {
+		return nil
+	}
+	return h.native.readDelta()
 }
 
 func (h *perfHandle) stop(summary *v1.BenchmarkHardwareSummary) {
@@ -241,4 +211,185 @@ func (h *perfHandle) stop(summary *v1.BenchmarkHardwareSummary) {
 	}
 	summary.PerfSampled = true
 	summary.PerfCounters = counters
+}
+
+const linuxClkTck = 100.0
+
+// cpuMeter tracks per-tick process CPU utilization, CPU frequency, and RSS on Linux.
+type cpuMeter struct {
+	mu           sync.Mutex
+	pid          int
+	targetCPUs   []uint32
+	prevCPUSecs  float64
+	prevTime     time.Time
+	hasPrev      bool
+}
+
+func newCPUMeter(pid int, targetCPUs []uint32) *cpuMeter {
+	return &cpuMeter{
+		pid:        pid,
+		targetCPUs: targetCPUs,
+	}
+}
+
+func (c *cpuMeter) setPID(pid int) {
+	if c == nil || pid <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pid != pid {
+		c.pid = pid
+		c.hasPrev = false
+	}
+}
+
+func (c *cpuMeter) setTargetCPUs(cpus []uint32) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.targetCPUs = append([]uint32(nil), cpus...)
+	c.mu.Unlock()
+}
+
+func (c *cpuMeter) sample(perf *perfHandle, localRatioFn func() (uint64, float64)) *v1.CpuTelemetrySample {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	pid := c.pid
+	targetCPUs := c.targetCPUs
+	prevSecs := c.prevCPUSecs
+	prevTime := c.prevTime
+	hasPrev := c.hasPrev
+	c.mu.Unlock()
+
+	now := time.Now()
+	out := &v1.CpuTelemetrySample{}
+	var populated bool
+
+	if pid > 0 {
+		if cpuSecs, rssBytes, ok := readProcessTreeStats(pid); ok {
+			if rssBytes > 0 {
+				out.RssBytes = rssBytes
+				populated = true
+			}
+			if hasPrev {
+				if dt := now.Sub(prevTime).Seconds(); dt > 0 && cpuSecs >= prevSecs {
+					out.UtilPct = ((cpuSecs - prevSecs) / dt) * 100.0
+					populated = true
+				}
+			}
+			c.mu.Lock()
+			if c.pid == pid {
+				c.prevCPUSecs = cpuSecs
+				c.prevTime = now
+				c.hasPrev = true
+			}
+			c.mu.Unlock()
+		}
+	}
+
+	if mhz := readAverageCPUFreqMHz(targetCPUs); mhz > 0 {
+		out.FreqMhz = mhz
+		populated = true
+	}
+
+	if localRatioFn != nil {
+		rss, ratio := localRatioFn()
+		if rss > 0 && out.RssBytes == 0 {
+			out.RssBytes = rss
+			populated = true
+		}
+		if ratio > 0 {
+			out.LocalMemoryRatio = ratio
+			populated = true
+		}
+	}
+
+	if deltas := perf.readDelta(); len(deltas) > 0 {
+		out.PerfDeltas = deltas
+		populated = true
+	}
+
+	if !populated {
+		return nil
+	}
+	return out
+}
+
+func readProcessTreeStats(rootPID int) (cpuSeconds float64, rssBytes uint64, ok bool) {
+	pids := []int{rootPID}
+	for p := range proc.Owners([]int{rootPID}) {
+		if p != rootPID {
+			pids = append(pids, p)
+		}
+	}
+	pageSize := uint64(os.Getpagesize())
+	for _, p := range pids {
+		secs, rss, readOK := readSingleProcStat(p, pageSize)
+		if readOK {
+			cpuSeconds += secs
+			rssBytes += rss
+			ok = true
+		}
+	}
+	return cpuSeconds, rssBytes, ok
+}
+
+func readSingleProcStat(pid int, pageSize uint64) (cpuSeconds float64, rssBytes uint64, ok bool) {
+	data, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0, 0, false
+	}
+	s := string(data)
+	closeIdx := strings.LastIndexByte(s, ')')
+	if closeIdx < 0 || closeIdx+2 >= len(s) {
+		return 0, 0, false
+	}
+	fields := strings.Fields(s[closeIdx+2:])
+	// After ") ", field[0]=state (idx 3), utime=idx 14 (fields[11]), stime=idx 15 (fields[12]), rss=idx 24 (fields[21]).
+	if len(fields) < 22 {
+		return 0, 0, false
+	}
+	utime, err1 := strconv.ParseUint(fields[11], 10, 64)
+	stime, err2 := strconv.ParseUint(fields[12], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	rssPages, _ := strconv.ParseInt(fields[21], 10, 64)
+	if rssPages > 0 {
+		rssBytes = uint64(rssPages) * pageSize
+	}
+	return float64(utime+stime) / linuxClkTck, rssBytes, true
+}
+
+func readAverageCPUFreqMHz(targetCPUs []uint32) float64 {
+	var sumKHz float64
+	var count int
+	readOne := func(path string) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return
+		}
+		v, err := strconv.ParseFloat(strings.TrimSpace(string(data)), 64)
+		if err == nil && v > 0 {
+			sumKHz += v
+			count++
+		}
+	}
+	if len(targetCPUs) > 0 {
+		for _, cpu := range targetCPUs {
+			readOne(filepath.Join("/sys/devices/system/cpu", fmt.Sprintf("cpu%d", cpu), "cpufreq", "scaling_cur_freq"))
+		}
+	} else if matches, err := filepath.Glob("/sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq"); err == nil {
+		for _, path := range matches {
+			readOne(path)
+		}
+	}
+	if count == 0 {
+		return 0
+	}
+	return (sumKHz / float64(count)) / 1000.0
 }

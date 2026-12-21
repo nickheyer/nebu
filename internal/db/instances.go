@@ -7,6 +7,7 @@ import (
 
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // Stores a seat block as JSON, empty for a solo instance
@@ -65,6 +66,29 @@ func ranksOf(s string) ([]*v1.InstanceRank, error) {
 	return wrapped.GetRanks(), nil
 }
 
+// Stores extended MemoryPlan fields as JSON, empty when none are populated.
+func planDetailCol(p *v1.MemoryPlan) string {
+	if p == nil {
+		return ""
+	}
+	extra := &v1.MemoryPlan{
+		RequestedParams:    p.GetRequestedParams(),
+		RecommendedParams:  p.GetRecommendedParams(),
+		EffectiveParams:    p.GetEffectiveParams(),
+		DeviceExpertLayers: p.GetDeviceExpertLayers(),
+		HostExpertLayers:   p.GetHostExpertLayers(),
+		AgainstFree:        p.GetAgainstFree(),
+		CacheRatio:         p.GetCacheRatio(),
+		ReserveBytes:       p.GetReserveBytes(),
+		Remote:             p.GetRemote(),
+		Projected:          p.GetProjected(),
+	}
+	if proto.Size(extra) == 0 {
+		return ""
+	}
+	return messageCol(extra)
+}
+
 // Inserts or replaces an instance with every child row
 func (d *DB) PutInstance(ctx context.Context, in *v1.Instance) error {
 	return d.tx(ctx, func(exec execFn) error {
@@ -81,9 +105,9 @@ func (d *DB) PutInstance(ctx context.Context, in *v1.Instance) error {
 		if err != nil {
 			return err
 		}
-		if err := exec(`INSERT OR REPLACE INTO instances (id, name, source_id, repo, weight_group, runtime_id, install_id, endpoint, state, pid, error, task_id, desired_running, created_at, ready_at, stopped_at, slot_id, seat, transport, generation, observed_generation, restarts, last_health_at, healthy, conditions, ranks, inventory, affinity) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		if err := exec(`INSERT OR REPLACE INTO instances (id, name, source_id, repo, weight_group, runtime_id, install_id, endpoint, state, pid, error, task_id, desired_running, created_at, ready_at, stopped_at, slot_id, seat, transport, generation, observed_generation, restarts, last_health_at, healthy, conditions, ranks, inventory, affinity, allocation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			id, in.GetName(), in.GetSourceId(), in.GetRepo(), in.GetGroup(), in.GetRuntimeId(), in.GetInstallId(), in.GetEndpoint(), enumCol(in.GetState()), in.GetPid(), in.GetError(), in.GetTaskId(), boolCol(in.GetDesiredRunning()), stamp(in.GetCreatedAt().AsTime()), timeCol(in.GetReadyAt()), timeCol(in.GetStoppedAt()), in.GetSlotId(), seat, in.GetTransport(),
-			int64(in.GetGeneration()), int64(in.GetObservedGeneration()), in.GetRestarts(), timeCol(in.GetLastHealthAt()), boolCol(in.GetHealthy()), conditions, ranks, messageCol(in.GetInventory()), messageCol(in.GetAffinity())); err != nil {
+			int64(in.GetGeneration()), int64(in.GetObservedGeneration()), in.GetRestarts(), timeCol(in.GetLastHealthAt()), boolCol(in.GetHealthy()), conditions, ranks, messageCol(in.GetInventory()), messageCol(in.GetAffinity()), messageCol(in.GetAllocation())); err != nil {
 			return err
 		}
 		if err := clearChildren(exec, "instance_id", id, "instance_params", "instance_command", "instance_requests", "instance_request_params", "instance_plans", "instance_plan_pools", "instance_plan_placements", "instance_plan_params", "instance_measurements", "instance_triage", "instance_templates"); err != nil {
@@ -117,8 +141,8 @@ func (d *DB) PutInstance(ctx context.Context, in *v1.Instance) error {
 			}
 		}
 		if plan := in.GetPlan(); plan != nil {
-			if err := exec(`INSERT INTO instance_plans (instance_id, verdict, weights_bytes, cache_bytes, overhead_bytes, detail, overhead_delta, serving_bytes, compute_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				id, enumCol(plan.GetVerdict()), int64(plan.GetWeightsBytes()), int64(plan.GetCacheBytes()), int64(plan.GetOverheadBytes()), plan.GetDetail(), plan.GetOverheadDelta(), int64(plan.GetServingBytes()), int64(plan.GetComputeBytes())); err != nil {
+			if err := exec(`INSERT INTO instance_plans (instance_id, verdict, weights_bytes, cache_bytes, overhead_bytes, detail, overhead_delta, serving_bytes, compute_bytes, detail_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				id, enumCol(plan.GetVerdict()), int64(plan.GetWeightsBytes()), int64(plan.GetCacheBytes()), int64(plan.GetOverheadBytes()), plan.GetDetail(), plan.GetOverheadDelta(), int64(plan.GetServingBytes()), int64(plan.GetComputeBytes()), planDetailCol(plan)); err != nil {
 				return err
 			}
 			for i, p := range plan.GetPools() {
@@ -154,13 +178,13 @@ func (d *DB) PutInstance(ctx context.Context, in *v1.Instance) error {
 
 // Lists every instance oldest first with all child rows
 func (d *DB) ListInstances(ctx context.Context) ([]*v1.Instance, error) {
-	out, err := list(ctx, d, `SELECT id, name, source_id, repo, weight_group, runtime_id, install_id, endpoint, state, pid, error, task_id, desired_running, created_at, ready_at, stopped_at, slot_id, seat, transport, generation, observed_generation, restarts, last_health_at, healthy, conditions, ranks, inventory, affinity FROM instances ORDER BY created_at, id`, func(rows *sql.Rows) (*v1.Instance, error) {
+	out, err := list(ctx, d, `SELECT id, name, source_id, repo, weight_group, runtime_id, install_id, endpoint, state, pid, error, task_id, desired_running, created_at, ready_at, stopped_at, slot_id, seat, transport, generation, observed_generation, restarts, last_health_at, healthy, conditions, ranks, inventory, affinity, allocation FROM instances ORDER BY created_at, id`, func(rows *sql.Rows) (*v1.Instance, error) {
 		in := &v1.Instance{}
 		var seat seatAt
 		var generation, observed int64
-		var conditions, ranks, inventory, affinityCol string
+		var conditions, ranks, inventory, affinityCol, allocationCol string
 		if err := rows.Scan(&in.Id, &in.Name, &in.SourceId, &in.Repo, &in.Group, &in.RuntimeId, &in.InstallId, &in.Endpoint, enumAt[v1.InstanceState]{&in.State}, &in.Pid, &in.Error, &in.TaskId, (*flag)(&in.DesiredRunning), at{&in.CreatedAt}, at{&in.ReadyAt}, at{&in.StoppedAt}, &in.SlotId, &seat, &in.Transport,
-			&generation, &observed, &in.Restarts, at{&in.LastHealthAt}, (*flag)(&in.Healthy), &conditions, &ranks, &inventory, &affinityCol); err != nil {
+			&generation, &observed, &in.Restarts, at{&in.LastHealthAt}, (*flag)(&in.Healthy), &conditions, &ranks, &inventory, &affinityCol, &allocationCol); err != nil {
 			return nil, err
 		}
 		in.Seat = seat.s
@@ -173,6 +197,12 @@ func (d *DB) ListInstances(ctx context.Context) ([]*v1.Instance, error) {
 		if affinityCol != "" {
 			in.Affinity = &v1.AffinityReport{}
 			if err := unmarshalJSON(affinityCol, in.Affinity); err != nil {
+				return nil, err
+			}
+		}
+		if allocationCol != "" {
+			in.Allocation = &v1.AllocationComparison{}
+			if err := unmarshalJSON(allocationCol, in.Allocation); err != nil {
 				return nil, err
 			}
 		}
@@ -223,9 +253,29 @@ func (d *DB) fillInstance(ctx context.Context, in *v1.Instance) error {
 			return err
 		}
 	}
-	plans, err := list(ctx, d, `SELECT verdict, weights_bytes, cache_bytes, overhead_bytes, detail, overhead_delta, serving_bytes, compute_bytes FROM instance_plans WHERE instance_id = ?`, func(rows *sql.Rows) (*v1.MemoryPlan, error) {
+	plans, err := list(ctx, d, `SELECT verdict, weights_bytes, cache_bytes, overhead_bytes, detail, overhead_delta, serving_bytes, compute_bytes, detail_json FROM instance_plans WHERE instance_id = ?`, func(rows *sql.Rows) (*v1.MemoryPlan, error) {
 		plan := &v1.MemoryPlan{}
-		return plan, rows.Scan(enumAt[v1.FitVerdict]{&plan.Verdict}, &plan.WeightsBytes, &plan.CacheBytes, &plan.OverheadBytes, &plan.Detail, &plan.OverheadDelta, &plan.ServingBytes, &plan.ComputeBytes)
+		var detailJSON string
+		if err := rows.Scan(enumAt[v1.FitVerdict]{&plan.Verdict}, &plan.WeightsBytes, &plan.CacheBytes, &plan.OverheadBytes, &plan.Detail, &plan.OverheadDelta, &plan.ServingBytes, &plan.ComputeBytes, &detailJSON); err != nil {
+			return nil, err
+		}
+		if detailJSON != "" {
+			extra := &v1.MemoryPlan{}
+			if err := unmarshalJSON(detailJSON, extra); err != nil {
+				return nil, err
+			}
+			plan.RequestedParams = extra.GetRequestedParams()
+			plan.RecommendedParams = extra.GetRecommendedParams()
+			plan.EffectiveParams = extra.GetEffectiveParams()
+			plan.DeviceExpertLayers = extra.GetDeviceExpertLayers()
+			plan.HostExpertLayers = extra.GetHostExpertLayers()
+			plan.AgainstFree = extra.GetAgainstFree()
+			plan.CacheRatio = extra.GetCacheRatio()
+			plan.ReserveBytes = extra.GetReserveBytes()
+			plan.Remote = extra.GetRemote()
+			plan.Projected = extra.GetProjected()
+		}
+		return plan, nil
 	}, id)
 	if err != nil {
 		return err

@@ -339,6 +339,7 @@ func (i *Inspector) input(ctx context.Context, rt runtimes.Runtime, d *v1.Descri
 	if err != nil {
 		return estimate.Input{}, err
 	}
+	requested := explicitOverrides(overrides)
 	params, err := runtimes.Assume(rt, overrides)
 	if err != nil {
 		return estimate.Input{}, err
@@ -349,6 +350,7 @@ func (i *Inspector) input(ctx context.Context, rt runtimes.Runtime, d *v1.Descri
 		Family:        i.Builder.Family(d),
 		Host:          profile,
 		Params:        params,
+		Requested:     requested,
 		Free:          free,
 		OverheadDelta: i.Calibration.Delta(rt.ID(), d.GetArchitecture()),
 		CacheRatio:    i.Calibration.Ratio(rt.ID(), d.GetArchitecture()),
@@ -360,6 +362,25 @@ func (i *Inspector) input(ctx context.Context, rt runtimes.Runtime, d *v1.Descri
 		in.Draft, in.DraftFamily = draft, i.Builder.Family(draft)
 	}
 	return in, nil
+}
+
+// explicitOverrides collects non-empty, non-auto parameter overrides before runtime defaults are assumed.
+func explicitOverrides(overrides map[string]string) map[string]string {
+	if len(overrides) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(overrides))
+	for k, v := range overrides {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" || strings.EqualFold(trimmed, estimate.Auto) {
+			continue
+		}
+		out[k] = trimmed
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // The named draft model from its stored descriptor or its header, nil when neither reads

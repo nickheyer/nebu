@@ -327,3 +327,12 @@ func TestSignInSettingsReachTheSessions(t *testing.T) {
 		t.Fatalf("a proxy that is no CIDR: %v", err)
 	}
 }
+
+func TestRestartOnlyChangesIncludesBenchmarks(t *testing.T) {
+	cur := &v1.Config{Benchmarks: &v1.BenchmarksConfig{PerfBin: "/usr/bin/perf"}}
+	next := &v1.Config{Benchmarks: &v1.BenchmarksConfig{PerfBin: "/opt/bin/perf"}}
+	changed := restartOnlyChanges(cur, next)
+	if len(changed) != 1 || changed[0] != "benchmarks" {
+		t.Fatalf("restartOnlyChanges = %v, want [benchmarks]", changed)
+	}
+}

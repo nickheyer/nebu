@@ -1,0 +1,13 @@
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index a59c0ce..36702ba 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1919,6 +1919,8 @@ bool llama_model_loader::load_all_data(
+                 mmap_used.first  = std::min(mmap_used.first,  weight->offs);
+                 mmap_used.second = std::max(mmap_used.second, weight->offs + n_size);
+             } else {
++                // a copy from the mapping reads the file one page fault at a time without this hint
++                llama_prefetch({ { data, n_size } });
+                 ggml_backend_tensor_set(cur, data, 0, n_size);
+             }
+         } else {

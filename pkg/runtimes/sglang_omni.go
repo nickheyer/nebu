@@ -58,14 +58,15 @@ func (SGLangOmni) Params() []*v1.Param {
 		return &v1.Param{Name: name, Label: label, Type: v1.ParamType_PARAM_TYPE_INT, Unit: "seconds", Min: 1, Step: 60, Group: "Start", Env: env, Advanced: true, Placeholder: "600", Description: description}
 	}
 	return []*v1.Param{
-		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: "Identity", Flag: "--model-name", Placeholder: "Launch name"},
+		{Name: "served_model_name", Label: "Served name", Type: v1.ParamType_PARAM_TYPE_STRING, Group: "Identity", Advanced: true, Flag: "--model-name", Placeholder: "Launch name",
+			Description: "Model name exposed by the API"},
 		{Name: "config", Label: "Pipeline config", Type: v1.ParamType_PARAM_TYPE_PATH, Group: "Pipeline", Flag: "--config", Advanced: true, Placeholder: "Pipeline default",
-			Description: "Pipeline configuration file that overrides the server default"},
+			Description: "Pipeline config file overriding server default"},
 		{Name: "pipeline_overrides", Label: "Pipeline overrides", Type: v1.ParamType_PARAM_TYPE_STRING, Group: "Pipeline", Advanced: true,
-			Description: "JSON settings using SGLang's dotted configuration keys, for example {\"enable_deterministic_inference\":true,\"tts_engine.engine.max_running_requests\":1}"},
+			Description: "JSON dotted configuration overrides for SGLang Omni"},
 		{Name: "mem_fraction_static", Label: "Static memory fraction", Type: v1.ParamType_PARAM_TYPE_FLOAT, Min: 0.05, Max: 1, Step: 0.01, Group: "Memory", Flag: "--mem-fraction-static", Placeholder: "SGLang default",
-			Description: "Fraction of device memory reserved for weights and cache in each engine stage"},
-		seconds("startup_timeout", "Stage start timeout", "SGLANG_OMNI_STARTUP_TIMEOUT", "Maximum startup time for each stage"),
+			Description: "GPU memory fraction reserved per engine stage"},
+		seconds("startup_timeout", "Stage start timeout", "SGLANG_OMNI_STARTUP_TIMEOUT", "Maximum startup time per stage"),
 		seconds("warmup_timeout", "Warmup timeout", "SGLANG_OMNI_WARMUP_TIMEOUT", "Maximum time for warmup requests"),
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/internal/installs"
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/pkg/host"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/store"
@@ -441,18 +442,20 @@ func TestLeanPreservesNewCapabilityAndPerfFields(t *testing.T) {
 		t.Fatalf("CacheDomains missing in lean mode: %v", doms)
 	}
 
-	// Install keeps bench, spec_types, features, moe_cache facts.
+	// Install keeps bench, bench_load_mode, spec_types, features, moe_cache facts while stripping bulky bench_capabilities JSON in lean mode.
 	inst := n.lean(&v1.Install{
 		Id: "in1",
 		Facts: map[string]string{
-			runtimes.FactBench:     "/opt/llama-bench",
-			runtimes.FactSpecTypes: "none,draft-mtp",
-			runtimes.FactFeatures:  "CUDA,AVX2",
-			"moe_cache":            "--moe-cache-mib",
+			runtimes.FactBench:         "/opt/llama-bench",
+			runtimes.FactBenchLoadMode: "--load-mode:auto,none,mmap,dio",
+			runtimes.FactBenchCaps:     `{"flags":[{"canonical":"--load-mode"}]}`,
+			runtimes.FactSpecTypes:     "none,draft-mtp",
+			runtimes.FactFeatures:      "CUDA,AVX2",
+			"moe_cache":                "--moe-cache-mib",
 		},
 	}).(*v1.Install)
-	if f := inst.GetFacts(); f[runtimes.FactBench] != "/opt/llama-bench" || f[runtimes.FactSpecTypes] != "none,draft-mtp" || f[runtimes.FactFeatures] != "CUDA,AVX2" || f["moe_cache"] != "--moe-cache-mib" {
-		t.Fatalf("install capability facts missing in lean mode: %v", f)
+	if f := inst.GetFacts(); f[runtimes.FactBench] != "/opt/llama-bench" || f[runtimes.FactBenchLoadMode] != "--load-mode:auto,none,mmap,dio" || f[runtimes.FactBenchCaps] != "" || f[runtimes.FactSpecTypes] != "none,draft-mtp" || f[runtimes.FactFeatures] != "CUDA,AVX2" || f["moe_cache"] != "--moe-cache-mib" {
+		t.Fatalf("install capability facts wrong in lean mode: %v", f)
 	}
 
 	// Trace keeps runtime timing fields.
@@ -467,5 +470,433 @@ func TestLeanPreservesNewCapabilityAndPerfFields(t *testing.T) {
 	}).(*v1.Trace)
 	if tr.GetPromptEvalMs() != 80 || tr.GetPredictMs() != 2000 || tr.GetPromptTokensPerSecond() != 2500 || tr.GetPredictTokensPerSecond() != 50 || tr.GetPromptEvalTokens() != 200 || tr.GetPredictTokens() != 100 {
 		t.Fatalf("trace runtime timings missing in lean mode: %+v", tr)
+	}
+}
+
+type richHostProbe struct{}
+
+func (richHostProbe) ID() string               { return "rich" }
+func (richHostProbe) Description() string      { return "rich host fixture" }
+func (richHostProbe) Runs(string, string) bool { return true }
+func (richHostProbe) Run(context.Context) host.Result {
+	cpus := make([]uint32, 64)
+	for i := range cpus {
+		cpus[i] = uint32(i)
+	}
+	return host.Result{
+		Status: v1.ProbeStatus_PROBE_STATUS_OK,
+		Devices: []*v1.Device{{
+			Id: "gpu0", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "nvidia", Name: "RTX 5090",
+			MemoryTotalBytes: 32 << 30, MemoryFreeBytes: 30 << 30,
+			Facts: map[string]string{"pcie_gen": "1", "pcie_max_gen": "5", "pstate": "P8", "flags": "long-flag-list"},
+		}},
+		Pools: []*v1.MemoryPool{{Id: "gpu0", Kind: v1.PoolKind_POOL_KIND_DEVICE, DeviceId: "gpu0", TotalBytes: 32 << 30, FreeBytes: 30 << 30}},
+		Numa: &v1.NumaTopology{
+			AllowedNodes: []uint32{0},
+			AllowedCpus:  cpus,
+			Nodes: []*v1.NumaNode{{
+				Id: 0, Cpus: cpus, PhysicalCpus: cpus[:32],
+				CacheDomains: []*v1.CacheDomain{{Id: 0, SizeBytes: 32 << 20, Cpus: cpus[:16], PhysicalCpus: cpus[:8]}},
+			}},
+		},
+		Memory: &v1.MemorySubsystem{
+			PopulatedDimms: 8, TotalSlots: 8, MemoryType: "DDR5", ConfiguredSpeedMts: 4800,
+			Dimms: []*v1.DimmInfo{{Locator: "DIMM_A1", SizeBytes: 32 << 30}},
+		},
+		Telemetry: &v1.TelemetryCapabilities{PerfAvailable: true, PerfBackend: "perf_event_open"},
+	}
+}
+
+func TestWave4MCPCompactHostCompareAndTelemetry(t *testing.T) {
+	fill, database := benchNode(t)
+	cs := poolSession(t, fill, func(_ context.Context, d *Deps) {
+		d.Host = host.New([]host.Probe{richHostProbe{}}, nil, time.Minute)
+	})
+
+	// 1. Default lean host_profile compresses CPU arrays, strips DIMMs and probes, keeps ranges/counts.
+	leanHost := call(t, cs, "host_profile", map[string]any{}, "")["profile"].(map[string]any)
+	if leanHost["probes"] != nil {
+		t.Fatalf("lean host_profile should omit probes: %v", leanHost["probes"])
+	}
+	numaLean := leanHost["numa"].(map[string]any)
+	if numaLean["allowed_cpus"] != nil || numaLean["allowed_cpus_range"] != "0-63" {
+		t.Fatalf("lean host_profile numa not compressed: %v", numaLean)
+	}
+	memLean := leanHost["memory"].(map[string]any)
+	if memLean["dimms"] != nil || memLean["populated_dimms"] != float64(8) {
+		t.Fatalf("lean host_profile memory not compacted: %v", memLean)
+	}
+
+	// 2. host_profile fields selection (including explicit "probes" with full=false) & full=true.
+	onlyTel := call(t, cs, "host_profile", map[string]any{"fields": []string{"telemetry"}}, "")["profile"].(map[string]any)
+	if onlyTel["telemetry"] == nil || onlyTel["numa"] != nil || onlyTel["devices"] != nil {
+		t.Fatalf("host_profile fields=[telemetry] unexpected: %v", onlyTel)
+	}
+	onlyProbes := call(t, cs, "host_profile", map[string]any{"fields": []string{"probes"}}, "")["profile"].(map[string]any)
+	if probes, ok := onlyProbes["probes"].([]any); !ok || len(probes) != 1 || onlyProbes["numa"] != nil {
+		t.Fatalf("host_profile fields=[probes] should preserve probes even with full=false: %v", onlyProbes)
+	}
+	fullHost := call(t, cs, "host_profile", map[string]any{"full": true}, "")["profile"].(map[string]any)
+	if len(fullHost["memory"].(map[string]any)["dimms"].([]any)) != 1 || len(fullHost["numa"].(map[string]any)["allowed_cpus"].([]any)) != 64 {
+		t.Fatalf("full host_profile missing unabridged arrays: %v", fullHost)
+	}
+
+	// 3. Seed two benchmarks + telemetry timeseries.
+	ctx := context.Background()
+	for _, run := range []*v1.BenchmarkRun{
+		{
+			Id: "cmp-a", Name: "a", State: v1.BenchmarkState_BENCHMARK_STATE_SUCCEEDED,
+			Params:   map[string]string{"n_ubatch": "256"},
+			Summary:  &v1.BenchmarkSummary{DecodeTokensPerSecond: 50},
+			Trials:   []*v1.BenchmarkTrial{{Name: "t1", DecodeTokensPerSecond: 50}},
+			Hardware: &v1.BenchmarkHardwareSummary{PhaseSpans: []*v1.BenchmarkPhaseSpan{{Phase: v1.BenchmarkPhase_BENCHMARK_PHASE_DECODE, StartOffsetMs: 0, EndOffsetMs: 5000}}},
+		},
+		{
+			Id: "cmp-b", Name: "b", State: v1.BenchmarkState_BENCHMARK_STATE_SUCCEEDED,
+			Params:  map[string]string{"n_ubatch": "512"},
+			Summary: &v1.BenchmarkSummary{DecodeTokensPerSecond: 100},
+			Trials:  []*v1.BenchmarkTrial{{Name: "t1", DecodeTokensPerSecond: 100}},
+		},
+	} {
+		if err := database.PutBenchmark(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var samples []*v1.BenchmarkTelemetrySample
+	for i := range 250 {
+		samples = append(samples, &v1.BenchmarkTelemetrySample{
+			TimestampMs: int64(1000 + i*100),
+			OffsetMs:    uint64(i * 100),
+			Phase:       v1.BenchmarkPhase_BENCHMARK_PHASE_DECODE,
+			Gpus:        []*v1.GpuTelemetrySample{{DeviceId: "gpu0", GpuUtilPct: 80, PowerWatts: 350}},
+		})
+	}
+	if err := database.PutBenchmarkTelemetry(ctx, "cmp-a", samples); err != nil {
+		t.Fatal(err)
+	}
+
+	// Default compare_benchmarks compacts baseline/candidate (drops duplicated trials & params).
+	leanCmp := call(t, cs, "compare_benchmarks", map[string]any{"baseline_id": "cmp-a", "candidate_id": "cmp-b"}, "")["comparison"].(map[string]any)
+	if leanCmp["baseline"].(map[string]any)["trials"] != nil || leanCmp["baseline"].(map[string]any)["params"] != nil {
+		t.Fatalf("lean compare_benchmarks should compact baseline: %v", leanCmp["baseline"])
+	}
+	if len(leanCmp["trials"].([]any)) != 1 || len(leanCmp["param_diffs"].([]any)) != 1 {
+		t.Fatalf("lean compare_benchmarks lost diffs: %v", leanCmp)
+	}
+	// compare_benchmarks fields selection & full=true.
+	selCmp := call(t, cs, "compare_benchmarks", map[string]any{"baseline_id": "cmp-a", "candidate_id": "cmp-b", "fields": []string{"summary"}}, "")["comparison"].(map[string]any)
+	if selCmp["decode_speedup"] != float64(2) || selCmp["baseline"] != nil || selCmp["param_diffs"] != nil {
+		t.Fatalf("compare_benchmarks fields=[summary] unexpected: %v", selCmp)
+	}
+	fullCmp := call(t, cs, "compare_benchmarks", map[string]any{"baseline_id": "cmp-a", "candidate_id": "cmp-b", "full": true}, "")["comparison"].(map[string]any)
+	if len(fullCmp["baseline"].(map[string]any)["trials"].([]any)) != 1 {
+		t.Fatalf("full compare_benchmarks missing full baseline trials: %v", fullCmp["baseline"])
+	}
+
+	// get_benchmark_telemetry defaults to 200 downsampled points, full=true returns all 250.
+	leanTel := call(t, cs, "get_benchmark_telemetry", map[string]any{"id": "cmp-a", "phase": "decode"}, "")
+	if leanTel["total_samples"] != float64(250) || len(leanTel["samples"].([]any)) != 200 || leanTel["downsampled"] != true {
+		t.Fatalf("lean get_benchmark_telemetry unexpected: total=%v len=%d ds=%v", leanTel["total_samples"], len(leanTel["samples"].([]any)), leanTel["downsampled"])
+	}
+	fullTel := call(t, cs, "get_benchmark_telemetry", map[string]any{"id": "cmp-a", "full": true}, "")
+	if len(fullTel["samples"].([]any)) != 250 || fullTel["downsampled"] != nil {
+		t.Fatalf("full get_benchmark_telemetry unexpected: len=%d ds=%v", len(fullTel["samples"].([]any)), fullTel["downsampled"])
+	}
+}
+
+func TestWave5BenchmarkMCPFieldsAndLeanClipping(t *testing.T) {
+	fill, database := benchNode(t)
+	cs := poolSession(t, fill)
+	ctx := context.Background()
+
+	// Verify runBenchmarkIn wires all Wave 5 OfflineSweepSpec fields cleanly.
+	inheritFalse := false
+	in := runBenchmarkIn{
+		Name: "wave5-spec",
+		Offline: &offlineSweepIn{
+			SlotID:            "slot-1",
+			InheritSlot:       &inheritFalse,
+			LoadModes:         []string{"none", "mmap"},
+			FlashAttnMode:     "off",
+			KVOffload:         "on",
+			OpOffload:         "off",
+			Repack:            "off",
+			WarmupRepetitions: 2,
+			WarmupDurationMs:  5000,
+		},
+	}
+	req, err := in.request()
+	if err != nil {
+		t.Fatalf("in.request: %v", err)
+	}
+	off := req.GetOffline()
+	if off.InheritSlot == nil || off.GetInheritSlot() != false {
+		t.Fatalf("inherit_slot = %v, want false", off.InheritSlot)
+	}
+	if len(off.GetLoadModes()) != 2 || off.GetFlashAttnMode() != "off" || off.GetKvOffload() != "on" ||
+		off.GetOpOffload() != "off" || off.GetRepack() != "off" || off.GetWarmupRepetitions() != 2 || off.GetWarmupDurationMs() != 5000 {
+		t.Fatalf("unexpected offline spec: %+v", off)
+	}
+
+	// Seed a Wave 5 benchmark with >20 samples and >2 KiB failure diagnostics.
+	manySamples := make([]float64, 25)
+	manyNs := make([]int64, 25)
+	for i := range 25 {
+		manySamples[i] = 50.0 + float64(i)
+		manyNs[i] = int64(2_000_000_000 + i*1000)
+	}
+	bigStdout := "HEAD_MARKER_" + strings.Repeat("A", leanBenchDiagOutput+500) + "_STDOUT_TAIL"
+	bigStderr := "EARLY_LOG_" + strings.Repeat("E", leanBenchDiagOutput+500) + "_FATAL_CUDA_OOM"
+
+	if err := database.PutBenchmark(ctx, &v1.BenchmarkRun{
+		Id:                      "bench-w5",
+		Name:                    "wave5-run",
+		Kind:                    v1.BenchmarkKind_BENCHMARK_KIND_OFFLINE,
+		State:                   v1.BenchmarkState_BENCHMARK_STATE_FAILED,
+		EffectiveWarmupStrategy: "discard_initial_samples",
+		WarmupRepetitionsExcluded: 2,
+		Warnings:                []string{"offline sweep max context capacity is below production slot"},
+		Parity: &v1.BenchmarkParityReport{
+			SlotInherited: true,
+			SlotName:      "prod-slot",
+			Inherited:     []*v1.BenchmarkParitySetting{{Name: "load_mode", Value: "none", Source: "slot", BenchFlag: "--load-mode"}},
+		},
+		Provenance: &v1.BenchmarkProvenance{
+			ExecutablePath:   "/opt/llama-bench",
+			ExecutableSha256: "abc123",
+			SlotName:         "prod-slot",
+		},
+		Progress: &v1.BenchmarkProgress{
+			CompletedPoints: 1,
+			TotalPoints:     2,
+			CurrentPoint:    "tg128",
+		},
+		Diagnostics: &v1.BenchmarkFailureDiagnostics{
+			ExitCode: 2,
+			Command:  []string{"/opt/llama-bench", "-m", "/m.gguf"},
+			Stdout:   bigStdout,
+			Stderr:   bigStderr,
+		},
+		Trials: []*v1.BenchmarkTrial{{
+			Name:                  "tg128",
+			CompletionTokens:      128,
+			ContextCapacity:       4224,
+			EffectiveKvBytes:      528 << 20,
+			DecodeTokensPerSecond: 62.0,
+			SamplesTps:            manySamples,
+			SamplesNs:             manyNs,
+			DecodeStats:           &v1.BenchmarkSampleStats{Count: 25, Mean: 62, Median: 62, Min: 50, Max: 74, Stddev: 7.36, Cv: 0.118},
+		}},
+		CreatedAt: timestamppb.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lean get_benchmark clips diagnostics stdout/stderr to 2 KiB and samples to 20,
+	// while keeping DecodeStats, ContextCapacity, EffectiveKvBytes, Progress, Parity, Warnings, and Provenance.
+	leanRun := call(t, cs, "get_benchmark", map[string]any{"id": "bench-w5"}, "")["benchmark"].(map[string]any)
+	diagLean := leanRun["diagnostics"].(map[string]any)
+	leanOut := diagLean["stdout"].(string)
+	leanErr := diagLean["stderr"].(string)
+	if !strings.HasPrefix(leanOut, "HEAD_MARKER_") || !strings.Contains(leanOut, "more characters") {
+		t.Fatalf("expected head-clipped diagnostics stdout in lean mode: %q", leanOut)
+	}
+	if !strings.Contains(leanErr, "earlier characters") || !strings.HasSuffix(leanErr, "_FATAL_CUDA_OOM") || strings.Contains(leanErr, "EARLY_LOG_") {
+		t.Fatalf("expected tail-clipped diagnostics stderr preserving trailing error in lean mode: %q", leanErr)
+	}
+	trialLean := leanRun["trials"].([]any)[0].(map[string]any)
+	if len(trialLean["samples_tps"].([]any)) != leanBenchSamples || len(trialLean["samples_ns"].([]any)) != leanBenchSamples {
+		t.Fatalf("expected samples clipped to %d in lean mode, got tps=%d ns=%d", leanBenchSamples, len(trialLean["samples_tps"].([]any)), len(trialLean["samples_ns"].([]any)))
+	}
+	if trialLean["decode_stats"] == nil || trialLean["context_capacity"] != float64(4224) || trialLean["effective_kv_bytes"] == nil {
+		t.Fatalf("expected decode_stats, context_capacity, effective_kv_bytes preserved in lean mode: %v", trialLean)
+	}
+	if leanRun["parity"] == nil || leanRun["provenance"] == nil || leanRun["progress"] == nil || len(leanRun["warnings"].([]any)) != 1 {
+		t.Fatalf("expected parity, provenance, progress, warnings preserved in lean mode: %v", leanRun)
+	}
+
+	// full=true returns unclipped diagnostics and all 25 samples.
+	fullRun := call(t, cs, "get_benchmark", map[string]any{"id": "bench-w5", "full": true}, "")["benchmark"].(map[string]any)
+	if fullRun["diagnostics"].(map[string]any)["stdout"] != bigStdout {
+		t.Fatal("full mode should return unclipped diagnostics stdout")
+	}
+	if len(fullRun["trials"].([]any)[0].(map[string]any)["samples_tps"].([]any)) != 25 {
+		t.Fatal("full mode should return all 25 repetition samples")
+	}
+}
+
+func TestMCPWave6PreviewCompareRankExportTools(t *testing.T) {
+	fill, database := benchNode(t)
+	cs := poolSession(t, fill)
+	ctx := context.Background()
+
+	const secretTok = "hf_MCPWave6SecretToken123456"
+	if err := database.PutBenchmark(ctx, &v1.BenchmarkRun{
+		Id:     "mcp-w6-a",
+		Name:   "sweep-a",
+		Kind:   v1.BenchmarkKind_BENCHMARK_KIND_OFFLINE,
+		State:  v1.BenchmarkState_BENCHMARK_STATE_SUCCEEDED,
+		Params: map[string]string{"n_ubatch": "256,512", "env.HF_TOKEN": secretTok},
+		Trials: []*v1.BenchmarkTrial{
+			{
+				Name:                  "tg128/n_ubatch=256",
+				CompletionTokens:      128,
+				ContextCapacity:       4096,
+				DecodeTokensPerSecond: 90,
+				SamplesTps:            []float64{89.5, 90.0, 90.5},
+				DecodeStats:           &v1.BenchmarkSampleStats{Count: 3, Mean: 90, Median: 90, Min: 89.5, Max: 90.5, Stddev: 0.5, Cv: 0.0055},
+				PointParams:           map[string]string{"n_ubatch": "256"},
+			},
+			{
+				Name:                  "tg128/n_ubatch=512",
+				CompletionTokens:      128,
+				ContextCapacity:       4096,
+				DecodeTokensPerSecond: 110,
+				SamplesTps:            []float64{109.5, 110.0, 110.5},
+				DecodeStats:           &v1.BenchmarkSampleStats{Count: 3, Mean: 110, Median: 110, Min: 109.5, Max: 110.5, Stddev: 0.5, Cv: 0.0045},
+				PointParams:           map[string]string{"n_ubatch": "512"},
+			},
+		},
+		CreatedAt: timestamppb.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.PutBenchmark(ctx, &v1.BenchmarkRun{
+		Id:     "mcp-w6-b",
+		Name:   "single-b",
+		Kind:   v1.BenchmarkKind_BENCHMARK_KIND_OFFLINE,
+		State:  v1.BenchmarkState_BENCHMARK_STATE_SUCCEEDED,
+		Params: map[string]string{"n_ubatch": "512"},
+		Trials: []*v1.BenchmarkTrial{
+			{
+				Name:                  "tg128",
+				CompletionTokens:      128,
+				ContextCapacity:       4096,
+				DecodeTokensPerSecond: 132,
+				SamplesTps:            []float64{131.5, 132.0, 132.5},
+				DecodeStats:           &v1.BenchmarkSampleStats{Count: 3, Mean: 132, Median: 132, Min: 131.5, Max: 132.5, Stddev: 0.5, Cv: 0.0038},
+			},
+		},
+		CreatedAt: timestamppb.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. preview_benchmark (online route preview).
+	call(t, cs, "put_pool", map[string]any{
+		"id":               "w6-pool",
+		"model":            "w6-model",
+		"target_ports":     []int{18080},
+		"failure_mode":     "fail-open",
+		"static_endpoints": []map[string]any{{"address": "127.0.0.1:18080"}},
+	}, "")
+	call(t, cs, "put_route", map[string]any{
+		"name":  "any-route",
+		"rules": []map[string]any{{"targets": []map[string]any{{"pool_id": "w6-pool", "weight": 1}}}},
+	}, "")
+	prev := call(t, cs, "preview_benchmark", map[string]any{
+		"online": map[string]any{
+			"target":   "any-route",
+			"uncached": true,
+			"cases":    []any{map[string]any{"name": "c1", "prompt": "hi", "repeats": 2}},
+		},
+	}, "")
+	if prev["total_points"] != float64(1) || prev["total_repetitions"] != float64(2) {
+		t.Fatalf("preview_benchmark = %v", prev)
+	}
+
+	// 2. compare_benchmarks with baseline_filter matches ubatch=512 cleanly (132/110 = 1.2x).
+	cmp := call(t, cs, "compare_benchmarks", map[string]any{
+		"baseline_id":     "mcp-w6-a",
+		"candidate_id":    "mcp-w6-b",
+		"baseline_filter": map[string]any{"ubatch": "512"},
+	}, "")["comparison"].(map[string]any)
+	if cmp["comparable"] != true || cmp["matched_trial_count"] != float64(1) {
+		t.Fatalf("compare_benchmarks = %v", cmp)
+	}
+
+	// 3. rank_benchmarks across both runs.
+	ranked := call(t, cs, "rank_benchmarks", map[string]any{
+		"benchmark_ids":      []any{"mcp-w6-a", "mcp-w6-b"},
+		"objective":          "decode_tps",
+		"min_decode_tps":     100,
+		"exclude_unreliable": true,
+		"include_rejected":   true,
+	}, "")
+	if ranked["total_evaluated"] != float64(3) || len(ranked["ranked"].([]any)) != 2 || len(ranked["rejected"].([]any)) != 1 {
+		t.Fatalf("rank_benchmarks = %v", ranked)
+	}
+
+	// 4. export_benchmark JSON defaults to omitting telemetry in MCP and returns redacted JSON directly.
+	var bigTel []*v1.BenchmarkTelemetrySample
+	for i := range 350 {
+		bigTel = append(bigTel, &v1.BenchmarkTelemetrySample{
+			TimestampMs: int64(1700000000000 + i*100),
+			OffsetMs:    uint64(i * 100),
+			Phase:       v1.BenchmarkPhase_BENCHMARK_PHASE_DECODE,
+			TrialName:   "tg128/n_ubatch=512",
+			Gpus: []*v1.GpuTelemetrySample{{
+				DeviceId:      "GPU-00000000-0000-0000-0000-000000000000",
+				GpuUtilPct:    95.5,
+				VramUsedBytes: 12 << 30,
+				PowerWatts:    300.0,
+			}},
+			Cpu: &v1.CpuTelemetrySample{UtilPct: 45.2, FreqMhz: 4200, RssBytes: 2 << 30, LocalMemoryRatio: 0.99},
+		})
+	}
+	if err := database.PutBenchmarkTelemetry(ctx, "mcp-w6-a", bigTel); err != nil {
+		t.Fatal(err)
+	}
+
+	expJSON := call(t, cs, "export_benchmark", map[string]any{
+		"id":              "mcp-w6-a",
+		"compare_with_id": "mcp-w6-b",
+		"format":          "json",
+	}, "")
+	if expJSON["schema_version"] != "nebu.benchmark.bundle/v1" || expJSON["comparison"] == nil {
+		t.Fatalf("export_benchmark json = %v", expJSON)
+	}
+	if expJSON["telemetry"] != nil {
+		t.Fatalf("expected MCP export_benchmark to omit telemetry by default, got %v", expJSON["telemetry"])
+	}
+	if strings.Contains(fmt.Sprint(expJSON), secretTok) {
+		t.Fatalf("export_benchmark json leaked secret")
+	}
+
+	// Explicit include_telemetry=true with oversized payload (>64 KiB) returns compact metadata unless full=true.
+	expCapped := call(t, cs, "export_benchmark", map[string]any{
+		"id":                "mcp-w6-a",
+		"format":            "json",
+		"include_telemetry": true,
+	}, "")
+	if expCapped["truncated"] != true || expCapped["sha256"] == "" || expCapped["telemetry_sample_count"] != float64(350) {
+		t.Fatalf("expected capped metadata for >64 KiB export_benchmark, got %v", expCapped)
+	}
+
+	// Passing full=true returns complete inline JSON including telemetry.
+	expFull := call(t, cs, "export_benchmark", map[string]any{
+		"id":     "mcp-w6-a",
+		"format": "json",
+		"full":   true,
+	}, "")
+	if expFull["schema_version"] != "nebu.benchmark.bundle/v1" || expFull["telemetry"] == nil {
+		t.Fatalf("expected full inline JSON with telemetry when full=true, got keys=%v", expFull)
+	}
+
+	// 5. export_benchmark ZIP lean omits base64 blob; full=true includes data_base64.
+	zipLean := call(t, cs, "export_benchmark", map[string]any{
+		"id":     "mcp-w6-a",
+		"format": "zip",
+	}, "")
+	if zipLean["sha256"] == "" || zipLean["data_base64"] != nil {
+		t.Fatalf("export_benchmark zip lean unexpected: %v", zipLean)
+	}
+	zipFull := call(t, cs, "export_benchmark", map[string]any{
+		"id":     "mcp-w6-a",
+		"format": "zip",
+		"full":   true,
+	}, "")
+	if zipFull["data_base64"] == nil || zipFull["data_base64"] == "" {
+		t.Fatalf("export_benchmark zip full missing data_base64: %v", zipFull)
 	}
 }

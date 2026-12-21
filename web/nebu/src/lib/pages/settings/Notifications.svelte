@@ -79,8 +79,10 @@
 		}
 	}
 
-	function hostOf(url: string): string {
-		return url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split('/')[0] ?? url;
+	function hostOf(w: Webhook): string {
+		if (!w.url) return w.urlSet ? 'configured' : '';
+		const authority = w.url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split('/')[0] ?? w.url;
+		return authority.includes('@') ? (authority.split('@').pop() ?? authority) : authority;
 	}
 
 	function eventsOf(w: Webhook): string {
@@ -106,9 +108,9 @@
 						lamp={w.enabled ? 'success' : 'muted'}
 						shape={w.enabled ? 'filled' : 'hollow'}
 						primary={w.name}
-						secondary={hostOf(w.url)}
+						secondary={hostOf(w)}
 						secondaryKind="address"
-						secondaryTip={w.url}
+						secondaryTip={w.url || (w.urlSet ? 'Webhook URL configured' : undefined)}
 						secondaryWidth="24ch"
 						facts={[{ value: webhookFormats.find((f) => f.value === w.format)?.label ?? '' }, { value: eventsOf(w) }]}
 						selected={open && editing?.id === w.id}

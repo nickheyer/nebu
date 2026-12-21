@@ -105,11 +105,15 @@ func TestLlamaCppProjected(t *testing.T) {
 	}
 }
 
-// The tool sits beside the server, or in the source tree of a build made before the recipe kept it
+// The tool sits inside the install artifact directory, never in a retained build source tree.
 func TestFitParamsCandidates(t *testing.T) {
 	got := fitParamsCandidates(Install{Path: "/b/abc/out/llama-server", Dir: "/b/abc/out"})
-	if len(got) != 2 || got[0] != filepath.FromSlash("/b/abc/out/llama-fit-params") || got[1] != filepath.FromSlash("/b/abc/src/build/bin/llama-fit-params") {
+	if len(got) != 1 || got[0] != filepath.FromSlash("/b/abc/out/llama-fit-params") {
 		t.Fatalf("%v", got)
+	}
+	split := fitParamsCandidates(Install{Path: "/b/abc/out/bin/llama-server", Dir: "/b/abc/out"})
+	if len(split) != 2 || split[0] != filepath.FromSlash("/b/abc/out/bin/llama-fit-params") || split[1] != filepath.FromSlash("/b/abc/out/llama-fit-params") {
+		t.Fatalf("%v", split)
 	}
 	if (LlamaCpp{}).ProjectTool(recorded(map[string]string{factFitParams: " /x/llama-fit-params "})) != "/x/llama-fit-params" {
 		t.Fatal("the tool is the install's fact")
@@ -138,26 +142,18 @@ func projectionWithInstall(t *testing.T, help string, facts, overrides map[strin
 }
 
 func TestLlamaCppProjectMoeCache(t *testing.T) {
+	// moe_cache_mib is accounted in OverheadBytes rather than CPU-only llama-fit-params compute sizing,
+	// so Project omits --moe-cache-mib to prevent double-counting.
 	helpWithMoe := fitHelp + "--moe-cache-mib N\n"
-	cmd, _ := projection(t, helpWithMoe, map[string]string{"n_ctx": "8192", "moe_cache_mib": "4096"})
-	if cmd == nil {
-		t.Fatal("expected projection command")
-	}
-	args := " " + strings.Join(cmd.Args, " ") + " "
-	if !strings.Contains(args, " --moe-cache-mib 4096 ") {
-		t.Fatalf("args %q lack --moe-cache-mib 4096", args)
-	}
-	// Zero or unset moe_cache_mib is not forwarded
-	for _, overrides := range []map[string]string{{"n_ctx": "8192"}, {"n_ctx": "8192", "moe_cache_mib": "0"}} {
-		cmd, _ = projection(t, helpWithMoe, overrides)
+	for _, overrides := range []map[string]string{
+		{"n_ctx": "8192", "moe_cache_mib": "4096"},
+		{"n_ctx": "8192", "moe_cache_mib": "0"},
+		{"n_ctx": "8192"},
+	} {
+		cmd, _ := projection(t, helpWithMoe, overrides)
 		if cmd == nil || strings.Contains(strings.Join(cmd.Args, " "), "--moe-cache-mib") {
-			t.Fatalf("%v should omit --moe-cache-mib: %v", overrides, cmd)
+			t.Fatalf("%v should project without --moe-cache-mib: %v", overrides, cmd)
 		}
-	}
-	// A fit tool lacking --moe-cache-mib still projects without aborting
-	cmd, _ = projection(t, fitHelp, map[string]string{"n_ctx": "8192", "moe_cache_mib": "4096"})
-	if cmd == nil || strings.Contains(strings.Join(cmd.Args, " "), "--moe-cache-mib") {
-		t.Fatalf("missing optional --moe-cache-mib should still project: %v", cmd)
 	}
 }
 

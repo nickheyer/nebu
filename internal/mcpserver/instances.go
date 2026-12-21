@@ -18,6 +18,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nickheyer/nebu/internal/chat"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
+	"github.com/nickheyer/nebu/pkg/runtimes"
 )
 
 const (
@@ -62,7 +64,8 @@ type instanceRequestIn struct {
 
 type listParamsIn struct {
 	RuntimeID string   `json:"runtime_id" jsonschema:"runtime, such as llamacpp"`
-	Search    string   `json:"search,omitempty" jsonschema:"Filter parameters by name, flag or description"`
+	InstallID string   `json:"install_id,omitempty" jsonschema:"install id to resolve install-specific flag spellings and choices; defaults to the newest install of runtime_id when available"`
+	Search    string   `json:"search,omitempty" jsonschema:"Filter parameters by name, flag, choices or description"`
 	Names     []string `json:"names,omitempty" jsonschema:"Return full details for these parameters, including choices, bounds and rules"`
 }
 
@@ -141,8 +144,14 @@ func (n *nebu) logLines(ctx context.Context, id string, tail int, match string) 
 		lines = got
 		return nil
 	})
-	if err != nil || match == "" {
+	if err != nil {
 		return lines, err
+	}
+	for i, line := range lines {
+		lines[i] = redact.String(line)
+	}
+	if match == "" {
+		return lines, nil
 	}
 	want := strings.ToLower(match)
 	kept := lines[:0]
@@ -190,14 +199,30 @@ func paramLine(p *v1.Param) string {
 }
 
 // The launch params of a runtime as lines under their groups, or the named ones whole
-func (n *nebu) listParams(_ context.Context, _ *mcp.CallToolRequest, in listParamsIn) (*mcp.CallToolResult, any, error) {
+func (n *nebu) listParams(ctx context.Context, _ *mcp.CallToolRequest, in listParamsIn) (*mcp.CallToolResult, any, error) {
 	rt, err := n.d.Runtimes.Get(in.RuntimeID)
 	if err != nil {
 		return nil, nil, err
 	}
+	var install *v1.Install
+	if id := strings.TrimSpace(in.InstallID); id != "" {
+		if n.d.Installs == nil {
+			return nil, nil, errors.New("installs manager is unavailable")
+		}
+		install, err = n.d.Installs.Get(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if install.GetRuntimeId() != rt.ID() {
+			return nil, nil, fmt.Errorf("install %s belongs to runtime %s, not %s", install.GetId(), install.GetRuntimeId(), rt.ID())
+		}
+	} else if n.d.Installs != nil {
+		install, _ = n.d.Installs.Default(ctx, rt.ID())
+	}
+	params := runtimes.ParamsForInstall(rt, install)
 	if len(in.Names) > 0 {
 		out := &v1.Runtime{Id: rt.ID()}
-		for _, p := range rt.Params() {
+		for _, p := range params {
 			if slices.Contains(in.Names, p.GetName()) {
 				out.Params = append(out.Params, p)
 			}
@@ -210,8 +235,8 @@ func (n *nebu) listParams(_ context.Context, _ *mcp.CallToolRequest, in listPara
 	want := strings.ToLower(strings.TrimSpace(in.Search))
 	var b strings.Builder
 	group, found := "\x00", 0
-	for _, p := range rt.Params() {
-		if want != "" && !strings.Contains(strings.ToLower(p.GetName()+" "+p.GetFlag()+" "+p.GetLabel()+" "+p.GetDescription()+" "+p.GetRule()), want) {
+	for _, p := range params {
+		if want != "" && !strings.Contains(strings.ToLower(p.GetName()+" "+p.GetFlag()+" "+p.GetLabel()+" "+p.GetDescription()+" "+p.GetRule()+" "+strings.Join(p.GetChoices(), " ")), want) {
 			continue
 		}
 		if p.GetGroup() != group {

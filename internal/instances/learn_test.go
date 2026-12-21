@@ -5,12 +5,16 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nickheyer/nebu/internal/calibrate"
 	"github.com/nickheyer/nebu/internal/db"
 	"github.com/nickheyer/nebu/internal/instances/fake"
+	"github.com/nickheyer/nebu/internal/tasks"
 	"github.com/nickheyer/nebu/pkg/descriptor"
 	"github.com/nickheyer/nebu/pkg/estimate"
+	"github.com/nickheyer/nebu/pkg/host"
+	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 )
@@ -110,4 +114,211 @@ func TestPrepareLaunchesWhenPlanCannotSizeHeader(t *testing.T) {
 	if err != nil || plan.GetRemote() || plan.GetVerdict() != v1.FitVerdict_FIT_VERDICT_UNSPECIFIED {
 		t.Fatalf("Manager.Plan for unplannable local model: %+v %v", plan, err)
 	}
+}
+
+type measuredRuntime struct {
+	fake.Runtime
+	measurements []*v1.Measurement
+}
+
+func (r measuredRuntime) Measure([]string) []*v1.Measurement { return r.measurements }
+
+type staticProbe struct{ res host.Result }
+
+func (staticProbe) ID() string            { return "static" }
+func (staticProbe) Description() string   { return "static" }
+func (staticProbe) Runs(string, string) bool { return true }
+func (p staticProbe) Run(context.Context) host.Result { return p.res }
+
+type stubHandle struct {
+	pid int
+	log *launch.Log
+}
+
+func (h *stubHandle) Pid() int                                { return h.pid }
+func (h *stubHandle) Log() *launch.Log                        { return h.log }
+func (h *stubHandle) Done() <-chan struct{}                   { return make(chan struct{}) }
+func (h *stubHandle) Err() error                              { return nil }
+func (h *stubHandle) Sync()                                   {}
+func (h *stubHandle) Stop(context.Context, time.Duration) error { return nil }
+
+func TestBecomeReadyRecordsAllocationHostRSSPerPoolAndGuardsCalibration(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const gib = 1 << 30
+	n := newSeatNode(t, ctx)
+	m := n.manager(t, ctx, nil)
+	table, err := calibrate.Open(ctx, n.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Calibration = table
+	m.MeasureHostRSS = func(pid int) uint64 { return 12 * gib }
+
+	runReady := func(instID, arch string, meas []*v1.Measurement, devUsed uint64) *v1.Instance {
+		m.Host = host.New([]host.Probe{staticProbe{res: host.Result{
+			Status: v1.ProbeStatus_PROBE_STATUS_OK,
+			Devices: []*v1.Device{
+				{Id: "gpu0", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Name: "RTX"},
+			},
+			Pools: []*v1.MemoryPool{
+				{Id: "pool0", DeviceId: "gpu0", Kind: v1.PoolKind_POOL_KIND_DEVICE, TotalBytes: 24 * gib, FreeBytes: 24*gib - devUsed},
+				{Id: "host", Kind: v1.PoolKind_POOL_KIND_HOST, TotalBytes: 128 * gib, FreeBytes: 100 * gib},
+			},
+			Processes: []*v1.ProcessUse{
+				{DeviceId: "gpu0", Pid: 4242, Bytes: devUsed, InstanceId: instID},
+			},
+		}}}, nil, time.Minute)
+		plan := &v1.MemoryPlan{
+			Verdict:       v1.FitVerdict_FIT_VERDICT_PARTIAL,
+			Projected:     true,
+			CacheRatio:    1,
+			WeightsBytes:  20 * gib,
+			CacheBytes:    2 * gib,
+			OverheadBytes: 1 * gib,
+			ComputeBytes:  512 << 20,
+			Pools: []*v1.PoolUsage{
+				{PoolId: "pool0", Kind: v1.PoolKind_POOL_KIND_DEVICE, UsedBytes: 13 * gib, CapacityBytes: 24 * gib},
+				{PoolId: "host", Kind: v1.PoolKind_POOL_KIND_HOST, UsedBytes: 10 * gib, CapacityBytes: 128 * gib},
+			},
+			Placements: []*v1.GroupPlacement{
+				{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, PoolId: "device", Bytes: 10 * gib, Count: 10},
+				{Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, PoolId: "host", Bytes: 10 * gib, Count: 10},
+			},
+		}
+		rt := measuredRuntime{measurements: meas}
+		rec := &v1.Instance{
+			Id: instID, Name: instID, SourceId: "src", Repo: "org/model", Group: "q4",
+			RuntimeId: fake.RuntimeID, State: v1.InstanceState_INSTANCE_STATE_STARTING,
+			Pid: 4242, Endpoint: "http://127.0.0.1:9999", Plan: plan,
+		}
+		in := m.newInstance(rec, rt)
+		if err := m.DB.PutInstance(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+		p := &prepared{
+			rt:         rt,
+			descriptor: &v1.Descriptor{Architecture: arch, Family: "default"},
+			profile:    &v1.HostProfile{Pools: []*v1.MemoryPool{{Id: "pool0", Kind: v1.PoolKind_POOL_KIND_DEVICE, TotalBytes: 24 * gib, FreeBytes: 24 * gib}}},
+			plan:       plan,
+			generation: 1,
+		}
+		done := make(chan error, 1)
+		m.Tasks.Start("run", "run "+instID, nil, func(tctx context.Context, h *tasks.Handle) error {
+			err := m.becomeReady(tctx, h, in, p, &stubHandle{pid: 4242, log: launch.NewLog(16)}, "", false)
+			done <- err
+			return err
+		})
+		if err := <-done; err != nil {
+			t.Fatalf("%s becomeReady: %v", instID, err)
+		}
+		return in.snapshot()
+	}
+
+	// Weight-mismatched launch (7 GiB device weights vs 10 GiB planned) must NOT record overhead calibration.
+	bad := runReady("i-mismatch", "arch-mismatch", []*v1.Measurement{
+		{Key: "device.weights", Bytes: 7 * gib},
+		{Key: "host.weights", Bytes: 13 * gib},
+		{Key: "device.cache", Bytes: 2 * gib},
+	}, 10*gib)
+	if bad.GetAllocation() == nil || !bad.GetAllocation().GetWeightsMismatch() {
+		t.Fatalf("expected allocation with weights_mismatch=true, got %+v", bad.GetAllocation())
+	}
+	if bad.GetAllocation().GetDeviceTotal().GetEstimatedBytes() != 13*gib || bad.GetAllocation().GetDeviceTotal().GetMeasuredBytes() != 10*gib {
+		t.Fatalf("unexpected device_total allocation: %+v", bad.GetAllocation().GetDeviceTotal())
+	}
+	if bad.GetAllocation().GetHostTotal().GetEstimatedBytes() != 10*gib || bad.GetAllocation().GetHostTotal().GetMeasuredBytes() != 12*gib {
+		t.Fatalf("expected host.used=12 GiB vs 10 GiB est in allocation, got %+v", bad.GetAllocation().GetHostTotal())
+	}
+	if len(bad.GetAllocation().GetDetails()) != 1 || bad.GetAllocation().GetDetails()[0].GetKey() != "device.used.pool0" || bad.GetAllocation().GetDetails()[0].GetMeasuredBytes() != 10*gib {
+		t.Fatalf("expected per-pool device.used.pool0 detail, got %+v", bad.GetAllocation().GetDetails())
+	}
+	if got := table.Delta(fake.RuntimeID, "arch-mismatch"); got != 0 {
+		t.Fatalf("weight-mismatched launch corrupted calibration delta: %v", got)
+	}
+
+	// Matched weights launch records overhead calibration normally.
+	good := runReady("i-matched", "arch-matched", []*v1.Measurement{
+		{Key: "device.weights", Bytes: 10 * gib},
+		{Key: "host.weights", Bytes: 10 * gib},
+		{Key: "device.cache", Bytes: 2 * gib},
+	}, 14*gib)
+	if good.GetAllocation() == nil || good.GetAllocation().GetWeightsMismatch() {
+		t.Fatalf("matched launch should not flag weights_mismatch: %+v", good.GetAllocation())
+	}
+	if got := table.Delta(fake.RuntimeID, "arch-matched"); got == 0 {
+		t.Fatal("matched launch should record overhead calibration delta")
+	}
+}
+
+func TestStartAndApplyClearStaleMeasurementsAndAllocation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSeatNode(t, ctx)
+	m := n.manager(t, ctx, nil)
+	in, _, err := m.Run(ctx, soloRun(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, m, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
+
+	injectStale := func() {
+		inst, err := m.find(in.GetId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		inst.update(func(r *v1.Instance) {
+			r.Measurements = append(r.Measurements,
+				&v1.Measurement{Key: "host.weights", Bytes: 9 << 30},
+				&v1.Measurement{Key: "device.used.old_gpu", Bytes: 7 << 30},
+			)
+			r.Allocation = &v1.AllocationComparison{
+				Summary:         "stale-prior-launch",
+				WeightsMismatch: true,
+			}
+		})
+	}
+	assertNoStale := func(rec *v1.Instance, phase string) {
+		t.Helper()
+		for _, ms := range rec.GetMeasurements() {
+			if ms.GetKey() == "host.weights" || ms.GetKey() == "device.used.old_gpu" {
+				t.Fatalf("%s retained stale measurement %q: %+v", phase, ms.GetKey(), rec.GetMeasurements())
+			}
+		}
+		if rec.GetAllocation().GetSummary() == "stale-prior-launch" {
+			t.Fatalf("%s retained stale allocation: %+v", phase, rec.GetAllocation())
+		}
+	}
+
+	// Apply clears stale allocation immediately and clears stale measurements on the new generation's launch.
+	injectStale()
+	applied, err := m.Apply(ctx, in.GetId(), soloRun(map[string]string{fake.ParamMaxSeqs: "8"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.GetAllocation() != nil {
+		t.Fatalf("Apply should clear stale allocation immediately, got %+v", applied.GetAllocation())
+	}
+	waitFor(t, "generation 2 ready", func() bool {
+		rec := current(t, m, in.GetId())
+		return rec.GetObservedGeneration() == 2 && rec.GetState() == v1.InstanceState_INSTANCE_STATE_READY
+	})
+	assertNoStale(current(t, m, in.GetId()), "after Apply")
+
+	// Start clears stale measurements and allocation in reopen() and does not carry them into the relaunch.
+	injectStale()
+	if _, err := m.Stop(ctx, in.GetId()); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, m, in.GetId(), v1.InstanceState_INSTANCE_STATE_STOPPED)
+	started, _, err := m.Start(ctx, in.GetId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(started.GetMeasurements()) != 0 || started.GetAllocation() != nil {
+		t.Fatalf("Start reopen should clear stale measurements and allocation: meas=%+v alloc=%+v", started.GetMeasurements(), started.GetAllocation())
+	}
+	waitState(t, m, in.GetId(), v1.InstanceState_INSTANCE_STATE_READY)
+	assertNoStale(current(t, m, in.GetId()), "after Start")
+	m.Stop(ctx, in.GetId())
 }

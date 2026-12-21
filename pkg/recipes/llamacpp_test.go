@@ -116,10 +116,181 @@ func TestLlamaCppFactsAndOutputs(t *testing.T) {
 		}
 	}
 	outputs := r.Outputs()
-	for _, want := range []string{"build/bin/llama-server", "build/bin/*rpc-server*", "build/bin/llama-fit-param*", "build/bin/llama-bench*"} {
+	for _, want := range []string{
+		"build/bin/llama-server",
+		"build/bin/*rpc-server*",
+		"build/bin/llama-fit-param*",
+		"build/bin/llama-bench*",
+		"build/bin/*.so*",
+		"build/bin/*.dylib*",
+		"build/bin/*.dll",
+		"build/lib/*.so*",
+		"build/lib/*.dylib*",
+	} {
 		if !slices.Contains(outputs, want) {
 			t.Fatalf("outputs %v lack %s", outputs, want)
 		}
+	}
+
+	linuxCfg := r.Steps(&Build{Host: nvidiaLinux(), Vars: map[string]string{"build_type": "Release", "extra": "-DCMAKE_INSTALL_RPATH=/custom"}, Jobs: 2})[0].Command
+	originIdx := slices.Index(linuxCfg, "-DCMAKE_INSTALL_RPATH=$ORIGIN")
+	customIdx := slices.Index(linuxCfg, "-DCMAKE_INSTALL_RPATH=/custom")
+	if !slices.Contains(linuxCfg, "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON") || originIdx < 0 || customIdx < originIdx {
+		t.Fatalf("linux rpath flags %v", linuxCfg)
+	}
+
+	darwinCfg := r.Steps(&Build{Host: &v1.HostProfile{Os: "darwin", Arch: "arm64"}, Vars: map[string]string{"build_type": "Release"}, Jobs: 2})[0].Command
+	if !slices.Contains(darwinCfg, "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON") || !slices.Contains(darwinCfg, "-DCMAKE_INSTALL_RPATH=@loader_path") {
+		t.Fatalf("darwin rpath flags %v", darwinCfg)
+	}
+
+	winCfg := r.Steps(&Build{Host: &v1.HostProfile{Os: "windows", Arch: "amd64"}, Vars: map[string]string{"build_type": "Release"}, Jobs: 2})[0].Command
+	if slices.Contains(winCfg, "-DCMAKE_BUILD_WITH_INSTALL_RPATH=ON") {
+		t.Fatalf("windows should not emit unix rpath flags: %v", winCfg)
+	}
+}
+
+func TestLlamaCppBlackwellArchMapping(t *testing.T) {
+	makeHost := func(hostFacts map[string]string, devices ...*v1.Device) *v1.HostProfile {
+		return &v1.HostProfile{Os: "linux", Arch: "amd64", Facts: hostFacts, Devices: devices}
+	}
+	gpu := func(cc string, facts map[string]string) *v1.Device {
+		m := map[string]string{"compute_capability": cc}
+		for k, v := range facts {
+			m[k] = v
+		}
+		return &v1.Device{Id: "gpu-" + cc, Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "nvidia", Facts: m}
+	}
+
+	cases := []struct {
+		name string
+		host *v1.HostProfile
+		want string
+	}{
+		{
+			name: "12.0 with nvcc 12.8",
+			host: makeHost(map[string]string{"nvcc_version": "12.8"}, gpu("12.0", nil)),
+			want: "120a-real",
+		},
+		{
+			name: "12.0 with nvcc 12.6",
+			host: makeHost(map[string]string{"nvcc_version": "12.6"}, gpu("12.0", nil)),
+			want: "120",
+		},
+		{
+			name: "12.0 with unknown nvcc",
+			host: makeHost(nil, gpu("12.0", nil)),
+			want: "120",
+		},
+		{
+			name: "12.1 with nvcc 13.0",
+			host: makeHost(map[string]string{"nvcc_version": "13.0"}, gpu("12.1", nil)),
+			want: "121a-real",
+		},
+		{
+			name: "device cuda_version fallback",
+			host: makeHost(nil, gpu("12.0", map[string]string{"cuda_version": "release 12.8, V12.8.93"})),
+			want: "120a-real",
+		},
+		{
+			name: "host cuda_version fallback",
+			host: makeHost(map[string]string{"cuda_version": "12.9"}, gpu("12.0", nil)),
+			want: "120a-real",
+		},
+		{
+			name: "device nvcc_version overrides host",
+			host: makeHost(map[string]string{"nvcc_version": "12.6"}, gpu("12.0", map[string]string{"nvcc_version": "12.8"})),
+			want: "120a-real",
+		},
+		{
+			name: "deduplicates preserving order",
+			host: makeHost(map[string]string{"nvcc_version": "12.8"}, gpu("12.0", nil), gpu("8.6", nil), gpu("12.0", nil), gpu("12.1", nil)),
+			want: "120a-real;86;121a-real",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cudaArchitectures(tc.host); got != tc.want {
+				t.Fatalf("cudaArchitectures = %q, want %q", got, tc.want)
+			}
+			wantFlag := "-DCMAKE_CUDA_ARCHITECTURES=" + tc.want
+			if got := variant(t, "cuda").Vars(tc.host)["archs"]; got != wantFlag {
+				t.Fatalf("cuda variant archs = %q, want %q", got, wantFlag)
+			}
+		})
+	}
+}
+
+func TestLlamaCppBuildHygieneFlags(t *testing.T) {
+	r := LlamaCpp{}
+
+	// OpenSSL defaults OFF and extra placed after can override it.
+	sslCfg := r.Steps(&Build{Host: nvidiaLinux(), Vars: map[string]string{"build_type": "Release", "extra": "-DLLAMA_OPENSSL=ON"}, Jobs: 1})[0].Command
+	sslOff, sslOn := slices.Index(sslCfg, "-DLLAMA_OPENSSL=OFF"), slices.Index(sslCfg, "-DLLAMA_OPENSSL=ON")
+	if sslOff < 0 || sslOn < sslOff {
+		t.Fatalf("openssl default/override order: %v", sslCfg)
+	}
+
+	// Default (portable=false) emits no portable ISA flags.
+	defaultCfg := r.Steps(&Build{Host: nvidiaLinux(), Vars: map[string]string{"build_type": "Release", "backend": "-DGGML_NATIVE=ON", "portable": "false"}, Jobs: 1})[0].Command
+	if slices.Contains(defaultCfg, "-DGGML_NATIVE=OFF") || slices.Contains(defaultCfg, "-DGGML_AVX512=OFF") {
+		t.Fatalf("non-portable build emitted portable flags: %v", defaultCfg)
+	}
+
+	// portable=true omits conflicting -DGGML_NATIVE=ON on CPU builds and places flags before extra.
+	portableCfg := r.Steps(&Build{Host: nvidiaLinux(), Vars: map[string]string{
+		"build_type": "Release",
+		"backend":    "-DGGML_NATIVE=ON",
+		"portable":   "true",
+		"extra":      "-DGGML_AVX512=ON",
+	}, Jobs: 1})[0].Command
+	if slices.Contains(portableCfg, "-DGGML_NATIVE=ON") {
+		t.Fatalf("portable cpu build kept conflicting -DGGML_NATIVE=ON: %v", portableCfg)
+	}
+	for _, want := range []string{
+		"-DGGML_NATIVE=OFF", "-DGGML_SSE42=ON", "-DGGML_AVX=ON", "-DGGML_AVX2=ON",
+		"-DGGML_FMA=ON", "-DGGML_F16C=ON", "-DGGML_BMI2=ON",
+		"-DGGML_AVX_VNNI=OFF", "-DGGML_AVX512=OFF", "-DGGML_AVX512_VBMI=OFF",
+		"-DGGML_AVX512_VNNI=OFF", "-DGGML_AVX512_BF16=OFF",
+		"-DGGML_AMX_TILE=OFF", "-DGGML_AMX_INT8=OFF", "-DGGML_AMX_BF16=OFF",
+	} {
+		if !slices.Contains(portableCfg, want) {
+			t.Fatalf("portable build missing %s: %v", want, portableCfg)
+		}
+	}
+	if off, on := slices.Index(portableCfg, "-DGGML_AVX512=OFF"), slices.Index(portableCfg, "-DGGML_AVX512=ON"); on < off {
+		t.Fatalf("extra must follow portable flags: %v", portableCfg)
+	}
+
+	// Non-amd64 portable builds disable native tuning without emitting x86-64 flags.
+	armPortable := r.Steps(&Build{Host: &v1.HostProfile{Os: "linux", Arch: "arm64"}, Vars: map[string]string{
+		"build_type": "Release",
+		"backend":    "-DGGML_NATIVE=ON",
+		"portable":   "true",
+	}, Jobs: 1})[0].Command
+	if !slices.Contains(armPortable, "-DGGML_NATIVE=OFF") || slices.Contains(armPortable, "-DGGML_NATIVE=ON") || slices.Contains(armPortable, "-DGGML_AVX2=ON") || slices.Contains(armPortable, "-DGGML_AVX512=OFF") {
+		t.Fatalf("arm64 portable flags: %v", armPortable)
+	}
+
+	// cuda_fa_quants only applies when backend enables CUDA.
+	cudaFA := r.Steps(&Build{Host: nvidiaLinux(), Vars: map[string]string{
+		"build_type":     "Release",
+		"backend":        "-DGGML_CUDA=ON",
+		"cuda_fa_quants": "all",
+		"extra":          "-DGGML_CUDA_FA_QUANTS=f16",
+	}, Jobs: 1})[0].Command
+	faAll, faF16 := slices.Index(cudaFA, "-DGGML_CUDA_FA_QUANTS=all"), slices.Index(cudaFA, "-DGGML_CUDA_FA_QUANTS=f16")
+	if faAll < 0 || faF16 < faAll {
+		t.Fatalf("cuda_fa_quants flag order: %v", cudaFA)
+	}
+	vulkanFA := r.Steps(&Build{Host: nvidiaLinux(), Vars: map[string]string{
+		"build_type":     "Release",
+		"backend":        "-DGGML_VULKAN=ON",
+		"cuda_fa_quants": "all",
+	}, Jobs: 1})[0].Command
+	if slices.Contains(vulkanFA, "-DGGML_CUDA_FA_QUANTS=all") {
+		t.Fatalf("non-CUDA build emitted cuda_fa_quants: %v", vulkanFA)
 	}
 }
 

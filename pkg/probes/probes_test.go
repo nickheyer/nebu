@@ -111,6 +111,23 @@ func TestNvidiaSMIPCIeLinkFacts(t *testing.T) {
 	}
 }
 
+func TestNvidiaSMIPStateAndUtilizationFacts(t *testing.T) {
+	out := "0, NVIDIA RTX 5090, GPU-5090, 32768, 1024, 31744, 12.0, 610.57.04, 00000000:81:00.0, 1, 16, 5, 16, P8, 2, 1\n" +
+		"1, NVIDIA RTX 5090, GPU-5091, 32768, 20480, 12288, 12.0, 610.57.04, 00000000:c1:00.0, 5, 16, 5, 16, P0, 97, 84\n"
+	res := parseNvidiaSMI([]byte(out))
+	if res.Status != v1.ProbeStatus_PROBE_STATUS_OK || len(res.Devices) != 2 {
+		t.Fatalf("result %+v", res)
+	}
+	f0 := res.Devices[0].GetFacts()
+	if f0["pcie_gen"] != "1" || f0["pcie_max_gen"] != "5" || f0["pstate"] != "P8" || f0["gpu_util_pct"] != "2" || f0["mem_util_pct"] != "1" {
+		t.Fatalf("gpu0 pstate/util facts = %v", f0)
+	}
+	f1 := res.Devices[1].GetFacts()
+	if f1["pcie_gen"] != "5" || f1["pstate"] != "P0" || f1["gpu_util_pct"] != "97" || f1["mem_util_pct"] != "84" {
+		t.Fatalf("gpu1 pstate/util facts = %v", f1)
+	}
+}
+
 func TestFormatNumaDetailIncludesCacheDomains(t *testing.T) {
 	withCCDs := &v1.NumaTopology{
 		Nodes: []*v1.NumaNode{

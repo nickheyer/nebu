@@ -20,11 +20,11 @@
 	type Group = { title: string; plain: Param[]; advanced: Param[] };
 	type Cell = { param: Param; units: number };
 
-	// Pixels a control needs across, and the gap between two
-	const cellMin = 240;
-	const gap = 16;
+	// Pixels a control needs across, capped to two columns so rows stay readable
+	const cellMin = 280;
+	const gap = 24;
 	let width = $state(0);
-	const columns = $derived(Math.max(1, Math.min(4, Math.floor((width + gap) / (cellMin + gap)))));
+	const columns = $derived(Math.max(1, Math.min(2, Math.floor((width + gap) / (cellMin + gap)))));
 
 	// Scaled lists another list's control fills, which draw no control of their own
 	const folded = $derived(new Set(params.map((p) => p.scaledIn).filter(Boolean)));
@@ -36,6 +36,10 @@
 		for (const p of params) if (p.advanced && (values[p.name] ?? '') !== '') pinned.add(p.name);
 	});
 
+	function stateOf(name: string): ParamState | undefined {
+		return states.find((s) => s.name === name);
+	}
+
 	// Whether a parameter is set, or a parameter it depends on holds a value that calls for it
 	function offered(p: Param): boolean {
 		if (!p.when.length || (values[p.name] ?? '') !== '') return true;
@@ -45,11 +49,19 @@
 		});
 	}
 
+	// Hide inapplicable unset parameters when the planner reports model-aware states (e.g. n_cpu_moe on dense models)
+	function applicable(p: Param): boolean {
+		if ((values[p.name] ?? '') !== '') return true;
+		const st = stateOf(p.name);
+		if (states.length > 0 && p.solved && (p.type === ParamType.INT || p.type === ParamType.FLOAT) && p.max === 0 && !st) return false;
+		return true;
+	}
+
 	// One group per heading in first seen order, a group offering nothing left out
 	const groups = $derived.by(() => {
 		const by = new Map<string, Group>();
 		for (const p of params) {
-			if (folded.has(p.name) || !offered(p)) continue;
+			if (folded.has(p.name) || !offered(p) || !applicable(p)) continue;
 			const head = p.group || title;
 			const g = by.get(head) ?? { title: head, plain: [], advanced: [] };
 			by.set(head, g);
@@ -62,6 +74,10 @@
 	function standing(g: Group): Param[] {
 		return [...g.plain, ...g.advanced.filter((p) => pinned.has(p.name))];
 	}
+
+	const coreGroups = $derived(groups.filter((g) => g.plain.length > 0 || standing(g).length > 0));
+	const extraGroups = $derived(coreGroups.length > 0 ? groups.filter((g) => g.plain.length === 0 && standing(g).length === 0) : []);
+	const primaryGroups = $derived(coreGroups.length > 0 ? coreGroups : groups);
 
 	// Rows that each fill the form's width, a list of files alone on one and the rest spread evenly over as few as hold them
 	function rows(list: Param[]): Cell[][] {
@@ -96,10 +112,6 @@
 		return out;
 	}
 
-	function stateOf(name: string): ParamState | undefined {
-		return states.find((s) => s.name === name);
-	}
-
 	function fold(title: string, open: boolean) {
 		if (open) opened.add(title);
 		else opened.delete(title);
@@ -122,27 +134,42 @@
 	{/if}
 {/snippet}
 
-<!-- A group with everyday params shows them under its title and folds the rest, one of advanced params alone folds whole under its title -->
-<div class="params" bind:clientWidth={width}>
-	{#each groups as g (g.title)}
-		{@const open = opened.has(g.title)}
-		<section class="group" aria-label={g.title}>
-			{#if g.plain.length}
-				<h3 class="title">{g.title}</h3>
-				{@render fields(open ? g.plain : standing(g))}
-				{#if g.advanced.length}
-					<Collapse bind:open={() => open, (v) => fold(g.title, v)} label="Advanced {g.title.toLowerCase()}" quiet indent={false}>
-						<div class="folded">{@render fields(g.advanced)}</div>
-					</Collapse>
-				{/if}
-			{:else}
-				<Collapse bind:open={() => open, (v) => fold(g.title, v)} label={g.title} group indent={false}>
+{#snippet groupBlock(g: Group)}
+	{@const open = opened.has(g.title)}
+	<section class="group" aria-label={g.title}>
+		{#if g.plain.length}
+			<h3 class="title">{g.title}</h3>
+			{@render fields(open ? g.plain : standing(g))}
+			{#if g.advanced.length}
+				<Collapse bind:open={() => open, (v) => fold(g.title, v)} label="Advanced {g.title.toLowerCase()}" quiet indent={false}>
 					<div class="folded">{@render fields(g.advanced)}</div>
 				</Collapse>
-				{#if !open}{@render fields(standing(g))}{/if}
 			{/if}
-		</section>
+		{:else}
+			<Collapse bind:open={() => open, (v) => fold(g.title, v)} label={g.title} group indent={false}>
+				<div class="folded">{@render fields(g.advanced)}</div>
+			</Collapse>
+			{#if !open}{@render fields(standing(g))}{/if}
+		{/if}
+	</section>
+{/snippet}
+
+<!-- Core groups stand open under distinct area rules; pure-advanced groups tuck into one disclosure unless holding a set value -->
+<div class="params" bind:clientWidth={width}>
+	{#each primaryGroups as g (g.title)}
+		{@render groupBlock(g)}
 	{/each}
+	{#if extraGroups.length}
+		<div class="more-groups">
+			<Collapse label="More parameter groups" note={String(extraGroups.length)} quiet indent={false}>
+				<div class="extra-list">
+					{#each extraGroups as g (g.title)}
+						{@render groupBlock(g)}
+					{/each}
+				</div>
+			</Collapse>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -155,29 +182,48 @@
 	.group {
 		display: flex;
 		flex-direction: column;
-		gap: var(--nebu-space-2);
+		gap: var(--nebu-space-3);
 		min-width: 0;
 	}
-	/* A group's title sits a step under the section title of the page that holds the form */
+	.group + .group,
+	.more-groups {
+		padding-top: var(--nebu-space-4);
+		border-top: 1px solid var(--nebu-border);
+	}
+	.extra-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--nebu-space-2);
+		padding-top: var(--nebu-space-2);
+	}
+	.extra-list .group + .group {
+		padding-top: var(--nebu-space-2);
+		border-top: 1px solid color-mix(in srgb, var(--nebu-border) 50%, transparent);
+	}
 	.title {
-		font-size: var(--nebu-text-secondary);
+		font-size: var(--nebu-text-caption);
 		font-weight: 500;
-		line-height: 24px;
-		letter-spacing: 0;
+		line-height: 20px;
+		letter-spacing: 0.04em;
+		text-transform: uppercase;
 		color: var(--nebu-text-muted);
 	}
 	.rows {
 		display: flex;
 		flex-direction: column;
-		gap: var(--nebu-space-2);
+		gap: var(--nebu-space-3);
 		min-width: 0;
 	}
-	/* Every row spans the form, its cells sharing it by the columns each takes */
+	/* Every row spans the form, separated subtly from the next row inside the same group */
 	.row {
 		display: flex;
-		gap: var(--nebu-space-4);
+		gap: var(--nebu-space-5);
 		align-items: flex-start;
 		min-width: 0;
+	}
+	.rows > .row + .row {
+		padding-top: var(--nebu-space-3);
+		border-top: 1px solid color-mix(in srgb, var(--nebu-border) 42%, transparent);
 	}
 	.cell {
 		flex: var(--units) 1 0;
@@ -186,7 +232,7 @@
 	/* What a fold opens hangs from a rule under its trigger, apart from the fields that stand open */
 	.folded {
 		margin-left: 7px;
-		padding: var(--nebu-space-1) 0 var(--nebu-space-1) var(--nebu-space-3);
+		padding: var(--nebu-space-2) 0 var(--nebu-space-1) var(--nebu-space-3);
 		border-left: 2px solid var(--nebu-border);
 		animation: nebu-reveal 220ms var(--nebu-settle) backwards;
 	}

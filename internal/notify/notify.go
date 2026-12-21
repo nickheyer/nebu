@@ -15,6 +15,7 @@ import (
 
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/redact"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -227,7 +228,7 @@ func (n *Notifier) Test(ctx context.Context, hook *v1.Webhook) (int, error) {
 	}
 	status, err := send(ctx, &http.Client{Timeout: postTimeout}, hook.GetUrl(), body)
 	if err != nil {
-		return 0, fmt.Errorf("%s did not answer: %w", hook.GetUrl(), err)
+		return 0, fmt.Errorf("%s did not answer: %s", redact.URL(hook.GetUrl()), redact.String(err.Error()))
 	}
 	return status, nil
 }
@@ -235,16 +236,21 @@ func (n *Notifier) Test(ctx context.Context, hook *v1.Webhook) (int, error) {
 // Posts to one webhook, retrying connection and server errors.
 func (n *Notifier) deliver(ctx context.Context, client *http.Client, p post) {
 	name, url := p.hook.GetName(), p.hook.GetUrl()
+	safeURL := redact.URL(url)
 	for attempt := 1; attempt <= attempts; attempt++ {
 		status, err := send(ctx, client, url, p.body)
 		if err == nil && status < http.StatusInternalServerError {
 			if status >= http.StatusMultipleChoices {
-				n.Log.Warn("webhook refused the event", "webhook", name, "url", url, "status", status)
+				n.Log.Warn("webhook refused the event", "webhook", name, "url", safeURL, "status", status)
 			}
 			return
 		}
 		if attempt == attempts || ctx.Err() != nil {
-			n.Log.Warn("webhook gave up", "webhook", name, "url", url, "status", status, "err", err, "attempts", attempt)
+			var errText string
+			if err != nil {
+				errText = redact.String(err.Error())
+			}
+			n.Log.Warn("webhook gave up", "webhook", name, "url", safeURL, "status", status, "err", errText, "attempts", attempt)
 			return
 		}
 		select {
