@@ -23,7 +23,7 @@ func (SDCpp) Source() Source {
 
 func (SDCpp) Tools() []string { return []string{"git", "cmake", "cc", "c++"} }
 func (SDCpp) Facts() []string {
-	return []string{"device.vendor", "device.compute_capability", "device.driver_version"}
+	return []string{"device.vendor", "device.compute_capability", "device.driver_version", "nvcc_version"}
 }
 func (SDCpp) Vars() []Var {
 	return []Var{

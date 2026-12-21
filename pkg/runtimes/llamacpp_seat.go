@@ -426,6 +426,11 @@ func usesLoadModeFlag(in *v1.Install) bool {
 	return in.GetFacts()[factLoadMode] == "" && !has(in, factNoMmap) && !has(in, factMlock)
 }
 
+// LlamaLoadModeArgs returns the CLI flags that load weights with mode on install.
+func LlamaLoadModeArgs(install *v1.Install, mode string) ([]string, error) {
+	return loadModeArgs(install, mode)
+}
+
 // The arguments that load weights the way a load mode names on this build. A build listing
 // --load-mode takes the mode itself. Older builds spell the modes as separate flags, direct io
 // as --direct-io, mmap off as --no-mmap, and locking as --mlock, and take mmap and auto as

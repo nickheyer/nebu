@@ -40,21 +40,24 @@ type onlineCandidateIn struct {
 }
 
 type onlineBenchmarkIn struct {
-	Target      string              `json:"target" jsonschema:"target slot ID/name, instance ID/name, or route name"`
-	Direct      bool                `json:"direct,omitempty" jsonschema:"send requests directly to the instance endpoint rather than through the gateway"`
-	Cases       []promptCaseIn      `json:"cases,omitempty" jsonschema:"prompt cases to execute; omitted runs the default decode and prefill suite"`
-	ProfilePath string              `json:"profile_path,omitempty" jsonschema:"optional relative HTTP path on the runtime server returning JSON profiler counters, such as /profile"`
-	Uncached    bool                `json:"uncached,omitempty" jsonschema:"disable prompt/KV prefix caching via cache_prompt=false and unique per-request nonces"`
-	Candidates  []onlineCandidateIn `json:"candidates,omitempty" jsonschema:"candidate slot configurations to launch sequentially against the target slot with uncached prompts; original slot settings and running state are automatically restored"`
-	DrainFirst  bool                `json:"drain_first,omitempty" jsonschema:"drain and stop the active occupant before starting each online sweep candidate"`
+	Target         string              `json:"target" jsonschema:"target slot ID/name, instance ID/name, or route name"`
+	Direct         bool                `json:"direct,omitempty" jsonschema:"send requests directly to the instance endpoint rather than through the gateway"`
+	Cases          []promptCaseIn      `json:"cases,omitempty" jsonschema:"prompt cases to execute; omitted runs the default decode and prefill suite"`
+	ProfilePath    string              `json:"profile_path,omitempty" jsonschema:"optional relative HTTP path on the runtime server returning JSON profiler counters, such as /profile"`
+	Uncached       bool                `json:"uncached,omitempty" jsonschema:"disable prompt/KV prefix caching via cache_prompt=false and unique per-request nonces"`
+	Candidates     []onlineCandidateIn `json:"candidates,omitempty" jsonschema:"candidate slot configurations to launch sequentially against the target slot with uncached prompts; original slot settings and running state are automatically restored"`
+	DrainFirst     bool                `json:"drain_first,omitempty" jsonschema:"drain and stop the active occupant before starting each online sweep candidate"`
+	VerifyParity   bool                `json:"verify_parity,omitempty" jsonschema:"verify greedy token-level output parity against the baseline at temperature 0 with a fixed seed"`
+	AbbaInterleave bool                `json:"abba_interleave,omitempty" jsonschema:"interleave baseline and candidate evaluations in ABBA order to reduce thermal drift bias"`
+	PromoteWinner  bool                `json:"promote_winner,omitempty" jsonschema:"promote the verified winning candidate's parameters onto the target slot when parity and statistical significance pass"`
 }
 
 type offlineSweepIn struct {
-	SourceID     string      `json:"source_id,omitempty" jsonschema:"model source, such as huggingface"`
-	Repo         string      `json:"repo,omitempty" jsonschema:"repository to sweep; inherits from slot_id when omitted"`
-	Group        string      `json:"group,omitempty" jsonschema:"weight group in the repo; inherits from slot_id when omitted"`
-	RuntimeID    string      `json:"runtime_id,omitempty" jsonschema:"runtime ID to benchmark (defaults to slot runtime or llamacpp)"`
-	InstallID    string      `json:"install_id,omitempty" jsonschema:"install ID providing llama-bench (defaults to slot install or runtime default)"`
+	SourceID          string      `json:"source_id,omitempty" jsonschema:"model source, such as huggingface"`
+	Repo              string      `json:"repo,omitempty" jsonschema:"repository to sweep; inherits from slot_id when omitted"`
+	Group             string      `json:"group,omitempty" jsonschema:"weight group in the repo; inherits from slot_id when omitted"`
+	RuntimeID         string      `json:"runtime_id,omitempty" jsonschema:"runtime ID to benchmark (defaults to slot runtime or llamacpp)"`
+	InstallID         string      `json:"install_id,omitempty" jsonschema:"install ID providing llama-bench (defaults to slot install or runtime default)"`
 	SlotID            string      `json:"slot_id,omitempty" jsonschema:"slot ID or name to inherit model, install, devices, params, env, args, and affinity from"`
 	InheritSlot       *bool       `json:"inherit_slot,omitempty" jsonschema:"inherit compatible params, environment variables, and args from slot_id; defaults to true when slot_id is set"`
 	BorrowSlot        bool        `json:"borrow_slot,omitempty" jsonschema:"when true and slot_id is running, cleanly stop the slot before sweeping and relaunch it afterward"`
@@ -245,11 +248,14 @@ func (in runBenchmarkIn) buildSpecs() (*v1.OnlineBenchmarkSpec, *v1.OfflineSweep
 	var online *v1.OnlineBenchmarkSpec
 	if in.Online != nil {
 		spec := &v1.OnlineBenchmarkSpec{
-			Target:      in.Online.Target,
-			Direct:      in.Online.Direct,
-			ProfilePath: in.Online.ProfilePath,
-			Uncached:    in.Online.Uncached,
-			DrainFirst:  in.Online.DrainFirst,
+			Target:         in.Online.Target,
+			Direct:         in.Online.Direct,
+			ProfilePath:    in.Online.ProfilePath,
+			Uncached:       in.Online.Uncached,
+			DrainFirst:     in.Online.DrainFirst,
+			VerifyParity:   in.Online.VerifyParity,
+			AbbaInterleave: in.Online.AbbaInterleave,
+			PromoteWinner:  in.Online.PromoteWinner,
 		}
 		for _, c := range in.Online.Cases {
 			spec.Cases = append(spec.Cases, &v1.BenchmarkPromptCase{

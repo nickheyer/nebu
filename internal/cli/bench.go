@@ -69,6 +69,9 @@ func runBenchRun(ctx context.Context, e *env, args []string) error {
 	profilePath := fs.String("profile-path", "", "relative HTTP path on the runtime server returning JSON profiler counters (for example /profile)")
 	uncached := fs.Bool("uncached", false, "disable KV prefix caching via cache_prompt=false and unique per-request nonces")
 	drainFirst := fs.Bool("drain-first", false, "drain and stop the active occupant before starting each online sweep candidate")
+	verifyParity := fs.Bool("verify-parity", false, "verify greedy token-level output parity against the baseline at temperature 0 with a fixed seed")
+	abbaInterleave := fs.Bool("abba-interleave", false, "interleave baseline and candidate evaluations in ABBA order to reduce thermal drift bias")
+	promoteWinner := fs.Bool("promote-winner", false, "promote the verified winning candidate's parameters onto the target slot when parity and statistical significance pass")
 	var candidates multi
 	fs.Var(&candidates, "candidate", "online sweep candidate spec (JSON object or comma-separated name=...,install_id=...,args=...,param=value), repeatable")
 	sampleGPU := fs.Bool("sample-gpu", false, "poll GPU utilization, peak VRAM, power, and PCIe throughput via nvidia-smi")
@@ -130,13 +133,16 @@ func runBenchRun(ctx context.Context, e *env, args []string) error {
 	}
 
 	spec := &v1.OnlineBenchmarkSpec{
-		Target:      target,
-		Direct:      *direct,
-		Cases:       cases,
-		ProfilePath: *profilePath,
-		Uncached:    *uncached,
-		Candidates:  parsedCandidates,
-		DrainFirst:  *drainFirst,
+		Target:         target,
+		Direct:         *direct,
+		Cases:          cases,
+		ProfilePath:    *profilePath,
+		Uncached:       *uncached,
+		Candidates:     parsedCandidates,
+		DrainFirst:     *drainFirst,
+		VerifyParity:   *verifyParity,
+		AbbaInterleave: *abbaInterleave,
+		PromoteWinner:  *promoteWinner,
 	}
 	if *preview {
 		return e.executePreviewBenchmark(ctx, &v1.PreviewBenchmarkRequest{

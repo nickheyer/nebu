@@ -13,9 +13,17 @@ import (
 	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/nickheyer/nebu/pkg/text"
 )
 
-const mmapMempolicyWarning = "NUMA memory policy is set with mmap weight loading; file-backed page cache may reside on remote nodes (consider load_mode=none or dio)"
+const (
+	mmapMempolicyWarning = "NUMA memory policy is set with mmap weight loading; file-backed page cache may reside on remote nodes (consider load_mode=none or dio)"
+
+	// numaLoadModeMinHeadroom reserves free RAM on target NUMA nodes before auto-promoting
+	// mmap weight loading to anonymous load_mode=none under bind/preferred policies.
+	numaLoadModeMinHeadroom = 4 << 30
+)
 
 // The process affinity policy this launch carries from its seat or slot, nil when unconfigured.
 func (p *prepared) affinity() *v1.Affinity {
@@ -392,4 +400,159 @@ func loadModeUsesMmap(mode string) bool {
 	default:
 		return true
 	}
+}
+
+// promoteNumaLoadMode switches automatic (unset or "auto") llama.cpp weight loading to
+// load_mode=none when a multi-NUMA host pins memory via bind/preferred to a subset of
+// nodes and planned host-resident weights fit inside target-node available RAM.
+// Explicit load_mode settings and CLI flags are preserved untouched.
+func promoteNumaLoadMode(
+	runtimeID string,
+	helper bool,
+	plan *affinity.Plan,
+	topo *v1.NumaTopology,
+	memPlan *v1.MemoryPlan,
+	install *v1.Install,
+	args []string,
+	params map[string]string,
+) ([]string, map[string]string, string, bool) {
+	if plan == nil || runtimeID != "llamacpp" || helper || topo == nil || memPlan == nil {
+		return args, params, "", false
+	}
+	if !plan.ApplyMemory || (plan.MemoryPolicy != v1.MemoryPolicy_MEMORY_POLICY_BIND && plan.MemoryPolicy != v1.MemoryPolicy_MEMORY_POLICY_PREFERRED) {
+		return args, params, "", false
+	}
+	if len(topo.GetNodes()) < 2 || len(plan.TargetNodes) == 0 || len(plan.TargetNodes) >= len(topo.GetNodes()) {
+		return args, params, "", false
+	}
+	if !llamaLoadModeIsAutomatic(args, params) {
+		return args, params, "", false
+	}
+	if tier := memPlan.GetPlacementTier(); tier == "nvme-stream" || tier == "selective-pin" {
+		return args, params, "", false
+	}
+
+	hostNeed := plannedHostWeightNeed(memPlan)
+	if hostNeed == 0 {
+		return args, params, "", false
+	}
+	localAvail := numaNodesAvailableBytes(topo, plan.TargetNodes)
+	if localAvail == 0 || hostNeed > localAvail || localAvail-hostNeed < numaLoadModeMinHeadroom {
+		return args, params, "", false
+	}
+
+	nextArgs, ok := applyLlamaLoadModeNone(args, install)
+	if !ok {
+		return args, params, "", false
+	}
+	nextParams := maps.Clone(params)
+	if nextParams == nil {
+		nextParams = map[string]string{}
+	}
+	nextParams["load_mode"] = "none"
+	detail := fmt.Sprintf("promoted automatic load_mode to none for NUMA %s locality (%s host memory fits in %s available on node(s) %s)",
+		affinity.FormatMemoryPolicy(plan.MemoryPolicy), estimate.Human(hostNeed), estimate.Human(localAvail), affinity.FormatList(plan.TargetNodes))
+	return nextArgs, nextParams, detail, true
+}
+
+// llamaLoadModeIsAutomatic reports whether neither params nor CLI args specify an explicit
+// non-auto weight loading mode.
+func llamaLoadModeIsAutomatic(args []string, params map[string]string) bool {
+	if params != nil {
+		if mode := strings.TrimSpace(params["load_mode"]); mode != "" && !strings.EqualFold(mode, "auto") {
+			return false
+		}
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--mmap" || a == "--no-mmap" || a == "--mlock" || a == "--direct-io" || a == "-dio":
+			return false
+		case a == "--load-mode":
+			if i+1 >= len(args) {
+				return false
+			}
+			if v := strings.TrimSpace(args[i+1]); v != "" && !strings.EqualFold(v, "auto") {
+				return false
+			}
+			i++
+		case strings.HasPrefix(a, "--load-mode="):
+			if v := strings.TrimSpace(strings.TrimPrefix(a, "--load-mode=")); v != "" && !strings.EqualFold(v, "auto") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// plannedHostWeightNeed returns the estimated host memory required when memPlan places
+// model weights in host RAM, or 0 when all model weights reside on device memory.
+func plannedHostWeightNeed(memPlan *v1.MemoryPlan) uint64 {
+	if memPlan == nil {
+		return 0
+	}
+	hostPool := text.Enum(v1.PoolKind_POOL_KIND_HOST)
+	var hostWeights uint64
+	for _, pl := range memPlan.GetPlacements() {
+		if pl.GetPoolId() == hostPool {
+			hostWeights += pl.GetBytes()
+		}
+	}
+	if hostWeights == 0 {
+		return 0
+	}
+	var hostPoolUsed uint64
+	for _, pu := range memPlan.GetPools() {
+		if pu.GetKind() == v1.PoolKind_POOL_KIND_HOST {
+			hostPoolUsed += pu.GetUsedBytes()
+		}
+	}
+	return max(hostWeights, hostPoolUsed)
+}
+
+func numaNodesAvailableBytes(topo *v1.NumaTopology, targetNodes []uint32) uint64 {
+	if topo == nil || len(targetNodes) == 0 {
+		return 0
+	}
+	byID := make(map[uint32]*v1.NumaNode, len(topo.GetNodes()))
+	for _, n := range topo.GetNodes() {
+		byID[n.GetId()] = n
+	}
+	var total uint64
+	for _, id := range targetNodes {
+		n := byID[id]
+		if n == nil {
+			continue
+		}
+		avail := n.GetMemoryAvailableBytes()
+		if avail == 0 {
+			avail = n.GetMemoryFreeBytes()
+		}
+		total += avail
+	}
+	return total
+}
+
+func applyLlamaLoadModeNone(args []string, install *v1.Install) ([]string, bool) {
+	out := slices.Clone(args)
+	replaced := false
+	for i := 0; i < len(out); i++ {
+		switch {
+		case out[i] == "--load-mode" && i+1 < len(out):
+			out[i+1] = "none"
+			replaced = true
+			i++
+		case strings.HasPrefix(out[i], "--load-mode="):
+			out[i] = "--load-mode=none"
+			replaced = true
+		}
+	}
+	if replaced {
+		return out, true
+	}
+	flags, err := runtimes.LlamaLoadModeArgs(install, "none")
+	if err != nil || len(flags) == 0 {
+		return args, false
+	}
+	return append(out, flags...), true
 }

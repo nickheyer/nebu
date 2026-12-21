@@ -356,12 +356,23 @@ func autoFillCTAs(in Launch, p estimate.Params, devices []*v1.Device, env, emitt
 	}
 	facts := primary.GetFacts()
 	smCount, _ := strconv.Atoi(strings.TrimSpace(facts["sm_count"]))
-	pcieGen, _ := strconv.ParseUint(strings.TrimSpace(facts["pcie_gen"]), 10, 32)
-	pcieWidth, _ := strconv.ParseUint(strings.TrimSpace(facts["pcie_width"]), 10, 32)
-	ctas := affinity.RecommendFillCTAs(smCount, facts["compute_capability"], uint32(pcieGen), uint32(pcieWidth))
+	pcieGen, pcieWidth := effectivePCIeLink(facts)
+	ctas := affinity.RecommendFillCTAs(smCount, facts["compute_capability"], pcieGen, pcieWidth)
 	val := strconv.Itoa(ctas)
 	env["LLAMA_MOE_CACHE_FILL_CTAS"] = val
 	emitted["moe_cache_fill_ctas"] = val
+}
+
+// effectivePCIeLink selects the link generation and width from device facts, avoiding idle
+// power-saving Gen1 readings when peak observed or maximum negotiated link facts are present.
+func effectivePCIeLink(facts map[string]string) (gen, width uint32) {
+	parse := func(key string) uint32 {
+		v, _ := strconv.ParseUint(strings.TrimSpace(facts[key]), 10, 32)
+		return uint32(v)
+	}
+	gen = max(parse("pcie_peak_gen"), parse("pcie_max_gen"), parse("pcie_gen"))
+	width = max(parse("pcie_peak_width"), parse("pcie_max_width"), parse("pcie_width"))
+	return gen, width
 }
 
 // pinLlamaDevices pins the command to the launch devices plus any local companion GPU named

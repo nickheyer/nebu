@@ -21,6 +21,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/launch"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/nickheyer/nebu/pkg/text"
 )
 
 type staticHostProbe struct{ res host.Result }
@@ -693,4 +694,234 @@ func TestAutoNumaForPinnedMoELaunch(t *testing.T) {
 	if specOther.Affinity != nil || strings.Contains(logsOther, "auto-numa:") {
 		t.Fatalf("non-llamacpp launch should not trigger auto-numa: affinity=%+v logs=%s", specOther.Affinity, logsOther)
 	}
+}
+
+func TestPromoteNumaLoadMode(t *testing.T) {
+	hostPool := text.Enum(v1.PoolKind_POOL_KIND_HOST)
+	devPool := text.Enum(v1.PoolKind_POOL_KIND_DEVICE)
+
+	dualTopo := &v1.NumaTopology{
+		Nodes: []*v1.NumaNode{
+			{Id: 0, Cpus: []uint32{0, 1}, PhysicalCpus: []uint32{0, 1}, MemoryTotalBytes: 512 << 30, MemoryAvailableBytes: 450 << 30},
+			{Id: 1, Cpus: []uint32{2, 3}, PhysicalCpus: []uint32{2, 3}, MemoryTotalBytes: 512 << 30, MemoryAvailableBytes: 450 << 30},
+		},
+		AllowedNodes:          []uint32{0, 1},
+		AllowedCpus:           []uint32{0, 1, 2, 3},
+		CpuAffinityPermitted:  true,
+		MemoryPolicyPermitted: true,
+	}
+	hostWeightsPlan := &v1.MemoryPlan{
+		PlacementTier: "pinned-ram-cache",
+		Placements: []*v1.GroupPlacement{
+			{PoolId: hostPool, Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_EXPERTS, Bytes: 160 << 30},
+			{PoolId: devPool, Kind: v1.TensorGroupKind_TENSOR_GROUP_KIND_LAYER, Bytes: 60 << 30},
+		},
+		Pools: []*v1.PoolUsage{
+			{PoolId: hostPool, Kind: v1.PoolKind_POOL_KIND_HOST, UsedBytes: 165 << 30},
+		},
+	}
+	bindNode0 := &affinity.Plan{
+		TargetNodes:  []uint32{0},
+		TargetCPUs:   []uint32{0, 1},
+		MemoryPolicy: v1.MemoryPolicy_MEMORY_POLICY_BIND,
+		ApplyCPU:     true,
+		ApplyMemory:  true,
+	}
+	modernInstall := &v1.Install{Facts: map[string]string{"load_mode": "--load-mode"}}
+	legacyInstall := &v1.Install{Facts: map[string]string{"no_mmap": "--no-mmap"}}
+
+	t.Run("promotes unset load_mode to --load-mode none on modern build", func(t *testing.T) {
+		args := []string{"--model", "m.gguf"}
+		params := map[string]string{"n_cpu_moe": "39"}
+		gotArgs, gotParams, detail, ok := promoteNumaLoadMode("llamacpp", false, bindNode0, dualTopo, hostWeightsPlan, modernInstall, args, params)
+		if !ok {
+			t.Fatalf("expected promotion")
+		}
+		if want := []string{"--model", "m.gguf", "--load-mode", "none"}; !slices.Equal(gotArgs, want) {
+			t.Fatalf("gotArgs = %v, want %v", gotArgs, want)
+		}
+		if gotParams["load_mode"] != "none" || gotParams["n_cpu_moe"] != "39" {
+			t.Fatalf("gotParams = %v", gotParams)
+		}
+		if !strings.Contains(detail, "promoted automatic load_mode to none") {
+			t.Fatalf("unexpected detail: %q", detail)
+		}
+		if params["load_mode"] != "" {
+			t.Fatalf("input params mutated: %v", params)
+		}
+	})
+
+	t.Run("replaces explicit --load-mode auto in place", func(t *testing.T) {
+		args := []string{"--model", "m.gguf", "--load-mode", "auto"}
+		params := map[string]string{"load_mode": "auto"}
+		gotArgs, gotParams, _, ok := promoteNumaLoadMode("llamacpp", false, bindNode0, dualTopo, hostWeightsPlan, modernInstall, args, params)
+		if !ok {
+			t.Fatalf("expected promotion")
+		}
+		if want := []string{"--model", "m.gguf", "--load-mode", "none"}; !slices.Equal(gotArgs, want) {
+			t.Fatalf("gotArgs = %v, want %v", gotArgs, want)
+		}
+		if gotParams["load_mode"] != "none" {
+			t.Fatalf("gotParams = %v", gotParams)
+		}
+	})
+
+	t.Run("uses --no-mmap on legacy install", func(t *testing.T) {
+		gotArgs, gotParams, _, ok := promoteNumaLoadMode("llamacpp", false, bindNode0, dualTopo, hostWeightsPlan, legacyInstall, []string{"--model", "m.gguf"}, nil)
+		if !ok {
+			t.Fatalf("expected promotion on legacy build")
+		}
+		if want := []string{"--model", "m.gguf", "--no-mmap"}; !slices.Equal(gotArgs, want) || gotParams["load_mode"] != "none" {
+			t.Fatalf("got args=%v params=%v", gotArgs, gotParams)
+		}
+	})
+
+	t.Run("respects explicit mmap, single-NUMA, VRAM-only, tight-RAM, and interleave", func(t *testing.T) {
+		// Explicit mmap param.
+		if _, _, _, ok := promoteNumaLoadMode("llamacpp", false, bindNode0, dualTopo, hostWeightsPlan, modernInstall, []string{"--load-mode", "mmap"}, map[string]string{"load_mode": "mmap"}); ok {
+			t.Fatal("explicit load_mode=mmap must not be promoted")
+		}
+		// Explicit --mmap CLI arg.
+		if _, _, _, ok := promoteNumaLoadMode("llamacpp", false, bindNode0, dualTopo, hostWeightsPlan, modernInstall, []string{"--model", "m.gguf", "--mmap"}, nil); ok {
+			t.Fatal("explicit --mmap arg must not be promoted")
+		}
+		// Single-NUMA host.
+		singleTopo := &v1.NumaTopology{Nodes: []*v1.NumaNode{dualTopo.Nodes[0]}}
+		if _, _, _, ok := promoteNumaLoadMode("llamacpp", false, bindNode0, singleTopo, hostWeightsPlan, modernInstall, []string{"--model", "m.gguf"}, nil); ok {
+			t.Fatal("single-NUMA host must not promote load_mode")
+		}
+		// All weights in VRAM (no host weights).
+		vramOnly := &v1.MemoryPlan{
+			Placements: []*v1.GroupPlacement{{PoolId: devPool, Bytes: 40 << 30}},
+		}
+		if _, _, _, ok := promoteNumaLoadMode("llamacpp", false, bindNode0, dualTopo, vramOnly, modernInstall, []string{"--model", "m.gguf"}, nil); ok {
+			t.Fatal("VRAM-only model must not promote load_mode")
+		}
+		// Tight RAM on target NUMA node (165 GiB needed, 166 GiB available < 4 GiB headroom).
+		tightTopo := &v1.NumaTopology{
+			Nodes: []*v1.NumaNode{
+				{Id: 0, MemoryAvailableBytes: 166 << 30},
+				{Id: 1, MemoryAvailableBytes: 512 << 30},
+			},
+		}
+		if _, _, _, ok := promoteNumaLoadMode("llamacpp", false, bindNode0, tightTopo, hostWeightsPlan, modernInstall, []string{"--model", "m.gguf"}, nil); ok {
+			t.Fatal("tight local NUMA RAM must not promote load_mode")
+		}
+		// nvme-stream placement tier.
+		nvmePlan := &v1.MemoryPlan{
+			PlacementTier: "nvme-stream",
+			Placements:    hostWeightsPlan.Placements,
+			Pools:         hostWeightsPlan.Pools,
+		}
+		if _, _, _, ok := promoteNumaLoadMode("llamacpp", false, bindNode0, dualTopo, nvmePlan, modernInstall, []string{"--model", "m.gguf"}, nil); ok {
+			t.Fatal("nvme-stream tier must not promote load_mode")
+		}
+		// Interleave policy.
+		interleavePlan := &affinity.Plan{TargetNodes: []uint32{0, 1}, MemoryPolicy: v1.MemoryPolicy_MEMORY_POLICY_INTERLEAVE, ApplyMemory: true}
+		if _, _, _, ok := promoteNumaLoadMode("llamacpp", false, interleavePlan, dualTopo, hostWeightsPlan, modernInstall, []string{"--model", "m.gguf"}, nil); ok {
+			t.Fatal("interleave policy must not promote load_mode")
+		}
+	})
+
+	t.Run("startRanks promotes load_mode, coordinates threads, and suppresses mmap warning", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		profile := &v1.HostProfile{
+			Devices: []*v1.Device{
+				{Id: "GPU-0", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "nvidia", Facts: map[string]string{"numa_node": "0"}},
+			},
+			Numa: dualTopo,
+		}
+		database, err := db.Open(filepath.Join(t.TempDir(), "test.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { database.Close() })
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		bus := events.New()
+		tm := tasks.New(ctx, logger, database, bus)
+		recLauncher := &recordingLauncher{}
+		m := &Manager{
+			Dir:      t.TempDir(),
+			DB:       database,
+			Events:   bus,
+			Log:      logger,
+			Launcher: recLauncher,
+			MeasureAffinity: func(int) affinity.Observed {
+				return affinity.Observed{
+					CPUs:         "0-1",
+					MemoryPolicy: "bind:0",
+					MemoryNodes:  []*v1.NumaMemory{{Node: 0, Bytes: 165 << 30, AnonBytes: 165 << 30}},
+				}
+			},
+		}
+		in := &instance{
+			mgr: m,
+			rec: &v1.Instance{
+				Id:        "inst-numa-promote",
+				RuntimeId: "llamacpp",
+				State:     v1.InstanceState_INSTANCE_STATE_STARTING,
+				Command:   []string{"llama-server", "--model", "m.gguf", "--threads", "-1"},
+				Params:    map[string]string{"threads": "-1"},
+			},
+			exited: make(chan struct{}),
+		}
+		prep := &prepared{
+			profile: profile,
+			planned: profile,
+			plan:    hostWeightsPlan,
+			install: modernInstall,
+			res: &Reservation{
+				DeviceIDs: []string{"GPU-0"},
+				Affinity: &v1.Affinity{
+					CpuPolicy:         v1.CpuPolicy_CPU_POLICY_GPU_LOCAL,
+					MemoryPolicy:      v1.MemoryPolicy_MEMORY_POLICY_BIND,
+					PhysicalCoresOnly: true,
+					NumaNode:          "auto",
+				},
+			},
+		}
+		cmds := []*runtimes.Command{{
+			Command: "llama-server",
+			Args:    []string{"--model", "m.gguf", "--threads", "-1"},
+			Params:  map[string]string{"threads": "-1"},
+		}}
+		var report *v1.AffinityReport
+		task := tm.Start("launch", "inst-numa-promote", nil, func(ctx context.Context, h *tasks.Handle) error {
+			if _, err := m.startRanks(ctx, h, in, prep, cmds, t.TempDir()); err != nil {
+				return err
+			}
+			report, _, _ = m.evaluateAffinity(h, in)
+			return nil
+		})
+		done, err := tm.Wait(ctx, task.GetId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, taskLogs, err := tm.Get(task.GetId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done.GetState() != v1.TaskState_TASK_STATE_SUCCEEDED {
+			t.Fatalf("task failed: %s (logs: %v)", done.GetError(), taskLogs)
+		}
+		wantArgs := []string{"--model", "m.gguf", "--threads", "2", "--load-mode", "none"}
+		if !slices.Equal(recLauncher.specs[0].Args, wantArgs) {
+			t.Fatalf("launched args = %v, want %v", recLauncher.specs[0].Args, wantArgs)
+		}
+		snap := in.snapshot()
+		if snap.GetParams()["load_mode"] != "none" || snap.GetParams()["threads"] != "2" {
+			t.Fatalf("instance params = %v", snap.GetParams())
+		}
+		if wantCmd := append([]string{"llama-server"}, wantArgs...); !slices.Equal(snap.GetCommand(), wantCmd) {
+			t.Fatalf("instance command = %v, want %v", snap.GetCommand(), wantCmd)
+		}
+		if report == nil || !report.GetAchieved() || len(report.GetWarnings()) != 0 {
+			t.Fatalf("expected clean achieved report with no mmap warning, got %+v", report)
+		}
+		logs := strings.Join(taskLogs, "\n")
+		if !strings.Contains(logs, "promoted automatic load_mode to none") {
+			t.Fatalf("expected promotion log, got:\n%s", logs)
+		}
+	})
 }

@@ -333,6 +333,54 @@ func TestChonkAutoFillCTAsAndNemochonkMirror(t *testing.T) {
 	if cmd.Env["LLAMA_MOE_CACHE_FILL_CTAS"] != "11" {
 		t.Fatalf("expected HostExpertLayers to trigger auto fill CTAs=11, got %v", cmd.Env)
 	}
+
+	// Idle P8 Gen1 link must use pcie_max_gen/pcie_peak_gen rather than throttling CTAs to 3.
+	idleGPU := &v1.Device{
+		Id:               "GPU-idle",
+		Kind:             v1.DeviceKind_DEVICE_KIND_GPU,
+		Vendor:           "nvidia",
+		MemoryTotalBytes: 96 << 30,
+		Facts: map[string]string{
+			"index":              "0",
+			"sm_count":           "188",
+			"compute_capability": "12.0",
+			"pcie_gen":           "1",
+			"pcie_width":         "16",
+			"pcie_peak_gen":      "1",
+			"pcie_peak_width":    "16",
+			"pcie_max_gen":       "4",
+			"pcie_max_width":     "16",
+			"pstate":             "P8",
+		},
+	}
+	idleProfile := &v1.HostProfile{
+		Devices: []*v1.Device{idleGPU},
+		Pools:   []*v1.MemoryPool{{Id: "gpu0", DeviceId: "GPU-idle", Kind: v1.PoolKind_POOL_KIND_DEVICE, TotalBytes: 96 << 30}},
+	}
+	cmd, err = rt.Launch(Launch{
+		Params:        params,
+		Artifacts:     map[string]string{"weights": "/w.gguf"},
+		Install:       Install{Path: "/bin/llama-server"},
+		Devices:       []*v1.Device{idleGPU},
+		Profile:       idleProfile,
+		InstallRecord: chonkInst,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// sm_120 base=8 * sqrt(Gen4 x16 / Gen4 x16)=1.0 -> 8 (not 3 from idle Gen1).
+	if cmd.Env["LLAMA_MOE_CACHE_FILL_CTAS"] != "8" || cmd.Params["moe_cache_fill_ctas"] != "8" {
+		t.Fatalf("idle P8 GPU got LLAMA_MOE_CACHE_FILL_CTAS=%q (params=%q), want 8", cmd.Env["LLAMA_MOE_CACHE_FILL_CTAS"], cmd.Params["moe_cache_fill_ctas"])
+	}
+
+	// Active peak Gen4 beats idle Gen1 even when pcie_max_gen is absent.
+	if gen, width := effectivePCIeLink(map[string]string{"pcie_gen": "1", "pcie_width": "1", "pcie_peak_gen": "4", "pcie_peak_width": "16"}); gen != 4 || width != 16 {
+		t.Fatalf("effectivePCIeLink peak = (%d, %d), want (4, 16)", gen, width)
+	}
+	// Genuine Gen1 link without peak/max falls back to current link.
+	if gen, width := effectivePCIeLink(map[string]string{"pcie_gen": "1", "pcie_width": "16"}); gen != 1 || width != 16 {
+		t.Fatalf("effectivePCIeLink gen1 = (%d, %d), want (1, 16)", gen, width)
+	}
 }
 
 func TestPinDevicesIncludesCompanionGPU(t *testing.T) {

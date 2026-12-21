@@ -774,13 +774,13 @@ func TestWave5CLISweepFlagsAndRendering(t *testing.T) {
 				WarmupRepetitionsExcluded: 2,
 				Warnings:                  []string{"offline sweep max context capacity is smaller than production slot"},
 				AffinityReport: &v1.AffinityReport{
-					Achieved:              true,
-					TargetNodes:           []uint32{0},
-					PeakRssBytes:          16 << 30,
-					PeakRssLocalRatio:     0.98,
-					SteadyStateRssBytes:   12 << 30,
-					SteadyStateLocalRatio: 0.99,
-					MemoryNodes:           []*v1.NumaMemory{{Node: 0, Bytes: 16 << 30, AnonBytes: 16 << 30}},
+					Achieved:               true,
+					TargetNodes:            []uint32{0},
+					PeakRssBytes:           16 << 30,
+					PeakRssLocalRatio:      0.98,
+					SteadyStateRssBytes:    12 << 30,
+					SteadyStateLocalRatio:  0.99,
+					MemoryNodes:            []*v1.NumaMemory{{Node: 0, Bytes: 16 << 30, AnonBytes: 16 << 30}},
 					SteadyStateMemoryNodes: []*v1.NumaMemory{{Node: 0, Bytes: 12 << 30, AnonBytes: 12 << 30}},
 				},
 				Parity: &v1.BenchmarkParityReport{
@@ -917,23 +917,23 @@ func TestCLIBenchWave6PreviewSweepCompareRankExport(t *testing.T) {
 	svc := &fakeBenchService{
 		runs: map[string]*v1.BenchmarkRun{},
 		cmpResp: &v1.BenchmarkComparison{
-			Baseline:                 &v1.BenchmarkRun{Id: "b1", Name: "base"},
-			Candidate:                &v1.BenchmarkRun{Id: "b2", Name: "cand"},
-			Comparable:               true,
-			Inconclusive:             false,
-			MatchedTrialCount:        1,
-			MatchedDimensions:        []string{"ubatch"},
-			DecodeSpeedup:            1.2,
-			UnmatchedBaselineTrials:  []string{"tg128/n_ubatch=1024"},
-			CompatibilityWarnings:    []string{"1 baseline trial had no match"},
-			ReliabilityWarnings:      []*v1.BenchmarkReliabilityWarning{{Code: "high_cv", Severity: "warning", Metric: "decode", Message: "elevated variance"}},
+			Baseline:                &v1.BenchmarkRun{Id: "b1", Name: "base"},
+			Candidate:               &v1.BenchmarkRun{Id: "b2", Name: "cand"},
+			Comparable:              true,
+			Inconclusive:            false,
+			MatchedTrialCount:       1,
+			MatchedDimensions:       []string{"ubatch"},
+			DecodeSpeedup:           1.2,
+			UnmatchedBaselineTrials: []string{"tg128/n_ubatch=1024"},
+			CompatibilityWarnings:   []string{"1 baseline trial had no match"},
+			ReliabilityWarnings:     []*v1.BenchmarkReliabilityWarning{{Code: "high_cv", Severity: "warning", Metric: "decode", Message: "elevated variance"}},
 			Trials: []*v1.BenchmarkTrialDiff{{
-				Name:                    "tg128/ubatch=512",
-				BaselineDecodeTps:       100,
-				CandidateDecodeTps:      120,
-				DecodeSpeedup:           1.2,
+				Name:                     "tg128/ubatch=512",
+				BaselineDecodeTps:        100,
+				CandidateDecodeTps:       120,
+				DecodeSpeedup:            1.2,
 				StatisticallySignificant: true,
-				PValue:                  0.002,
+				PValue:                   0.002,
 			}},
 		},
 	}
@@ -950,7 +950,7 @@ func TestCLIBenchWave6PreviewSweepCompareRankExport(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("bench sweep --preview exited %d: %s", code, errOut)
 	}
-	_, errOut, code = runCLI(t, t.TempDir(), "", url, "bench", "run", "coder", "--uncached", "--drain-first", "--candidate", "name=fast,n_ubatch=1024", "--preview")
+	_, errOut, code = runCLI(t, t.TempDir(), "", url, "bench", "run", "coder", "--uncached", "--drain-first", "--verify-parity", "--abba-interleave", "--promote-winner", "--candidate", "name=fast,n_ubatch=1024", "--preview")
 	if code != 0 {
 		t.Fatalf("bench run --preview exited %d: %s", code, errOut)
 	}
@@ -958,7 +958,7 @@ func TestCLIBenchWave6PreviewSweepCompareRankExport(t *testing.T) {
 		t.Fatalf("expected 3 preview reqs and 0 run reqs, got preview=%d run=%d", len(svc.previewReqs), len(svc.runReqs))
 	}
 	onPrev := svc.previewReqs[2].GetOnline()
-	if !onPrev.GetUncached() || !onPrev.GetDrainFirst() || len(onPrev.GetCandidates()) != 1 || onPrev.GetCandidates()[0].GetName() != "fast" || onPrev.GetCandidates()[0].GetParams()["n_ubatch"] != "1024" {
+	if !onPrev.GetUncached() || !onPrev.GetDrainFirst() || !onPrev.GetVerifyParity() || !onPrev.GetAbbaInterleave() || !onPrev.GetPromoteWinner() || len(onPrev.GetCandidates()) != 1 || onPrev.GetCandidates()[0].GetName() != "fast" || onPrev.GetCandidates()[0].GetParams()["n_ubatch"] != "1024" {
 		t.Fatalf("unexpected online preview spec: %+v", onPrev)
 	}
 

@@ -649,13 +649,13 @@ func TestWave5BenchmarkMCPFieldsAndLeanClipping(t *testing.T) {
 	bigStderr := "EARLY_LOG_" + strings.Repeat("E", leanBenchDiagOutput+500) + "_FATAL_CUDA_OOM"
 
 	if err := database.PutBenchmark(ctx, &v1.BenchmarkRun{
-		Id:                      "bench-w5",
-		Name:                    "wave5-run",
-		Kind:                    v1.BenchmarkKind_BENCHMARK_KIND_OFFLINE,
-		State:                   v1.BenchmarkState_BENCHMARK_STATE_FAILED,
-		EffectiveWarmupStrategy: "discard_initial_samples",
+		Id:                        "bench-w5",
+		Name:                      "wave5-run",
+		Kind:                      v1.BenchmarkKind_BENCHMARK_KIND_OFFLINE,
+		State:                     v1.BenchmarkState_BENCHMARK_STATE_FAILED,
+		EffectiveWarmupStrategy:   "discard_initial_samples",
 		WarmupRepetitionsExcluded: 2,
-		Warnings:                []string{"offline sweep max context capacity is below production slot"},
+		Warnings:                  []string{"offline sweep max context capacity is below production slot"},
 		Parity: &v1.BenchmarkParityReport{
 			SlotInherited: true,
 			SlotName:      "prod-slot",
@@ -898,5 +898,35 @@ func TestMCPWave6PreviewCompareRankExportTools(t *testing.T) {
 	}, "")
 	if zipFull["data_base64"] == nil || zipFull["data_base64"] == "" {
 		t.Fatalf("export_benchmark zip full missing data_base64: %v", zipFull)
+	}
+}
+
+func TestRunBenchmarkMCPOnlineQualificationFlags(t *testing.T) {
+	in := runBenchmarkIn{
+		Name: "qualify-test",
+		Online: &onlineBenchmarkIn{
+			Target:         "slot-a",
+			Direct:         true,
+			Uncached:       true,
+			DrainFirst:     true,
+			VerifyParity:   true,
+			AbbaInterleave: true,
+			PromoteWinner:  true,
+			Candidates: []onlineCandidateIn{
+				{Name: "base", Params: map[string]string{"load_mode": "none"}},
+				{Name: "chonk", Params: map[string]string{"load_mode": "none", "nemochonk_gdp3": "compact"}},
+			},
+		},
+	}
+	online, offline, _, err := in.buildSpecs()
+	if err != nil {
+		t.Fatalf("buildSpecs: %v", err)
+	}
+	if offline != nil || online == nil {
+		t.Fatalf("unexpected specs: online=%v offline=%v", online, offline)
+	}
+	if !online.GetVerifyParity() || !online.GetAbbaInterleave() || !online.GetPromoteWinner() {
+		t.Fatalf("qualification flags not mapped: verify_parity=%v abba_interleave=%v promote_winner=%v",
+			online.GetVerifyParity(), online.GetAbbaInterleave(), online.GetPromoteWinner())
 	}
 }

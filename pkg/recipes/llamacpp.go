@@ -36,7 +36,7 @@ func (LlamaCpp) Tools() []string { return []string{"cmake", "cc", "c++"} }
 // Facts lists host and device properties folded into the build identity hash, including CPU name
 // and ISA flags so native builds hash per host microarchitecture.
 func (LlamaCpp) Facts() []string {
-	return []string{"device.vendor", "device.name", "device.flags", "device.compute_capability", "device.driver_version"}
+	return []string{"device.vendor", "device.name", "device.flags", "device.compute_capability", "device.driver_version", "nvcc_version"}
 }
 func (LlamaCpp) Vars() []Var {
 	return []Var{

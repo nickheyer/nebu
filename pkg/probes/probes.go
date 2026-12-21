@@ -24,6 +24,8 @@ type Options struct {
 	PerfBin string
 	// NvidiaSMIBin overrides the nvidia-smi binary path used by the NVIDIA GPU probe.
 	NvidiaSMIBin string
+	// NVCCBin overrides the nvcc binary path used by the CUDA toolkit probe.
+	NVCCBin string
 }
 
 // All returns every host probe with default tool paths.
@@ -35,6 +37,7 @@ func All() []host.Probe {
 func AllWithOptions(opts Options) []host.Probe {
 	return []host.Probe{
 		nvidiaSMI{bin: opts.NvidiaSMIBin},
+		cudaToolkit{bin: opts.NVCCBin},
 		rocmSMI{},
 		drmSysfs{},
 		cpuinfo{},

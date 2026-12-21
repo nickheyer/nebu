@@ -194,7 +194,17 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 						prefix = fmt.Sprintf("rank %d affinity", i)
 					}
 					helper := p != nil && p.role.Helper
-					updatedArgs, updatedParams, threadsSet := coordinateAffinityLaunch(rec.GetRuntimeId(), helper, plan, spec.Args, cmd.Params)
+					cmdParams := cmd.Params
+					if p != nil {
+						if nextArgs, nextParams, detail, ok := promoteNumaLoadMode(rec.GetRuntimeId(), helper, plan, topo, p.plan, p.install, spec.Args, cmdParams); ok {
+							spec.Args = nextArgs
+							cmdParams = nextParams
+							adjustedArgs[i] = nextArgs
+							adjustedParams[i] = nextParams
+							h.Logf("%s %s", prefix, detail)
+						}
+					}
+					updatedArgs, updatedParams, threadsSet := coordinateAffinityLaunch(rec.GetRuntimeId(), helper, plan, spec.Args, cmdParams)
 					if threadsSet > 0 {
 						spec.Args = updatedArgs
 						adjustedArgs[i] = updatedArgs

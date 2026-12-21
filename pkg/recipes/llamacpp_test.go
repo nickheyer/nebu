@@ -110,7 +110,7 @@ func TestLlamaCppLeavesTheWebPageOut(t *testing.T) {
 func TestLlamaCppFactsAndOutputs(t *testing.T) {
 	r := LlamaCpp{}
 	facts := r.Facts()
-	for _, want := range []string{"device.vendor", "device.name", "device.flags", "device.compute_capability", "device.driver_version"} {
+	for _, want := range []string{"device.vendor", "device.name", "device.flags", "device.compute_capability", "device.driver_version", "nvcc_version"} {
 		if !slices.Contains(facts, want) {
 			t.Fatalf("facts %v lack %s", facts, want)
 		}

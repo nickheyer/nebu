@@ -252,7 +252,8 @@ func (m *Manager) previewOnline(ctx context.Context, spec *v1.OnlineBenchmarkSpe
 	}
 
 	if len(prep.candidates) > 0 {
-		for _, cand := range prep.candidates {
+		for _, candIdx := range buildCandidateSchedule(len(prep.candidates), prep.spec.GetAbbaInterleave()) {
+			cand := prep.candidates[candIdx]
 			candPM := candidatePointParams(cand)
 			for _, c := range prep.cases {
 				recordCase(cand.GetName(), candPM, c)
@@ -293,6 +294,15 @@ func (m *Manager) previewOnline(ctx context.Context, spec *v1.OnlineBenchmarkSpe
 		"concurrency": "1",
 		"uncached":    strconv.FormatBool(uncached),
 		"direct":      strconv.FormatBool(prep.spec.GetDirect()),
+	}
+	if prep.spec.GetVerifyParity() {
+		effDefaults["verify_parity"] = "true"
+	}
+	if prep.spec.GetAbbaInterleave() {
+		effDefaults["abba_interleave"] = "true"
+	}
+	if prep.spec.GetPromoteWinner() {
+		effDefaults["promote_winner"] = "true"
 	}
 	if prep.spec.GetDirect() && prep.endpoint != "" {
 		effDefaults["endpoint"] = prep.endpoint

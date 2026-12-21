@@ -28,7 +28,7 @@ func (AudioCpp) Source() Source {
 
 func (AudioCpp) Tools() []string { return []string{"cmake", "cc", "c++"} }
 func (AudioCpp) Facts() []string {
-	return []string{"device.vendor", "device.compute_capability", "device.driver_version"}
+	return []string{"device.vendor", "device.compute_capability", "device.driver_version", "nvcc_version"}
 }
 func (AudioCpp) Vars() []Var {
 	return []Var{

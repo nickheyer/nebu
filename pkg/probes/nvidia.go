@@ -50,6 +50,9 @@ func (p nvidiaSMI) Run(ctx context.Context) host.Result {
 		return result
 	}
 	result.GPUTopology = attachPCITopology(result.Devices)
+	if p.bin == "" {
+		attachNvidiaSMCounts(result.Devices)
+	}
 	apps, res, ok := command(ctx, 0, bin, "--query-compute-apps=pid,process_name,used_memory,gpu_uuid", "--format=csv,noheader,nounits")
 	if !ok {
 		result.Detail += ", processes unlisted: " + res.Detail
