@@ -83,4 +83,14 @@ message AffinityReport {
   repeated string warnings = 13;
   // L3/CCD cache domain indices resolved within target_nodes, empty when unrestricted.
   repeated uint32 target_cache_domains = 14;
+  // Maximum total resident memory observed across NUMA nodes during periodic sampling.
+  uint64 peak_rss_bytes = 15;
+  // Local NUMA memory ratio (0..1) captured at the peak-RSS observation.
+  double peak_rss_local_ratio = 16;
+  // Per-NUMA-node memory breakdown captured at the peak-RSS observation.
+  repeated NumaMemory peak_rss_memory_nodes = 17;
+  // Lowest local NUMA memory ratio observed once resident memory reached warmup (>=50% of peak RSS).
+  double min_local_ratio_after_warmup = 18;
+  // Number of non-empty /proc/<pid>/numa_maps residency samples collected.
+  uint32 residency_samples = 19;
 }

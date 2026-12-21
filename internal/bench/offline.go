@@ -24,6 +24,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/affinity"
 	"github.com/nickheyer/nebu/pkg/estimate"
 	"github.com/nickheyer/nebu/pkg/host"
+	"github.com/nickheyer/nebu/pkg/proc"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/store"
@@ -35,10 +36,38 @@ const (
 	borrowRelaunchTimeout = 2 * time.Minute
 	maxStderrKeepBytes    = 64 << 10
 	affinityPollInterval  = 250 * time.Millisecond
+	benchHelpTimeout      = 3 * time.Second
 )
+
+type offlineEffective struct {
+	promptTokens []uint32
+	genTokens    []uint32
+	depthTokens  []uint32
+	ubatches     []uint32
+	batches      []uint32
+	threads      []uint32
+	cpuMoeLayers []uint32
+	gpuLayers    []uint32
+	moeCacheMib  []uint32
+	repetitions  uint32
+	flashAttn    bool
+	cacheTypeK   string
+	cacheTypeV   string
+	loadMode     string
+	kvOffloadOff bool
+	opOffloadOff bool
+	repackOff    bool
+	splitMode    string
+	tensorSplit  string
+	mainGPU      string
+	numa         string
+	env          map[string]string
+	extraArgs    []string
+}
 
 type offlinePrepared struct {
 	spec        *v1.OfflineSweepSpec
+	effective   offlineEffective
 	slot        *v1.Slot
 	stored      *v1.StoredModel
 	weightsPath string
@@ -62,6 +91,11 @@ func (m *Manager) prepareOffline(ctx context.Context, spec *v1.OfflineSweepSpec,
 	}
 	if err := affinity.Validate(spec.GetAffinity()); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrBenchmark, err)
+	}
+	if lm := strings.TrimSpace(spec.GetLoadMode()); lm != "" {
+		if _, err := normalizeBenchLoadMode(lm); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrBenchmark, err)
+		}
 	}
 	var extraArgs []string
 	if raw := strings.TrimSpace(spec.GetExtraArgs()); raw != "" {
@@ -205,6 +239,8 @@ func (m *Manager) prepareOffline(ctx context.Context, spec *v1.OfflineSweepSpec,
 		}
 	}
 
+	effective := resolveOfflineEffective(spec, slot, liveInst, affPlan, extraArgs)
+
 	run.SlotId = slot.GetId()
 	run.SourceId = stored.GetSourceId()
 	run.Repo = stored.GetRepo()
@@ -213,7 +249,7 @@ func (m *Manager) prepareOffline(ctx context.Context, spec *v1.OfflineSweepSpec,
 	run.InstallId = install.GetId()
 	run.BuildCommit = buildCommitOf(install)
 	run.Affinity = aff
-	run.Params = offlineParamMap(spec, weightsPath, benchBinary, targetDevices)
+	run.Params = offlineParamMap(spec, effective, weightsPath, benchBinary, targetDevices)
 
 	label := path.Base(stored.GetRepo())
 	if stored.GetGroup() != "" {
@@ -222,6 +258,7 @@ func (m *Manager) prepareOffline(ctx context.Context, spec *v1.OfflineSweepSpec,
 
 	return &offlinePrepared{
 		spec:        spec,
+		effective:   effective,
 		slot:        slot,
 		stored:      stored,
 		weightsPath: weightsPath,
@@ -273,12 +310,20 @@ func (m *Manager) runOffline(ctx context.Context, h *tasks.Handle, run *v1.Bench
 		}
 	}
 
-	args := buildLlamaBenchArgs(prep.weightsPath, prep.spec, prep.extraArgs)
-	env := buildOfflineEnv(os.Environ(), prep.devices, prep.explicitDev)
+	var benchHelp string
+	if needsBenchHelp(prep.effective) {
+		benchHelp = m.probeBenchHelp(ctx, prep.benchBinary)
+	}
+	args := buildLlamaBenchArgs(prep.weightsPath, prep.effective, benchHelp)
+	env := buildOfflineEnv(proc.Environ(), prep.effective.env, prep.devices, prep.explicitDev)
 	workDir := cmp.Or(prep.install.GetDir(), filepath.Dir(prep.benchBinary))
 
 	h.Message("running llama-bench")
 	h.Logf("launching %s %s", prep.benchBinary, strings.Join(args, " "))
+	mmapWarn := offlineMmapWarning(prep.affPlan, prep.effective.loadMode, args)
+	if mmapWarn != "" {
+		h.Logf("warning: %s", mmapWarn)
+	}
 
 	hw := newHardwareSession(run.GetHardwareOptions(), m.NvidiaSMIBin, m.PerfBin, prep.devices)
 	if hw != nil {
@@ -314,57 +359,32 @@ func (m *Manager) runOffline(ctx context.Context, h *tasks.Handle, run *v1.Bench
 		hw.startPerf(ctx, pid)
 	}
 
-	doneCh := make(chan struct{})
-	var affWG sync.WaitGroup
-	var affMu sync.Mutex
-	var affObs affinity.Observed
-	if prep.affPlan != nil {
-		affObs = m.measureAffinity(pid)
-		affWG.Add(1)
-		go func() {
-			defer affWG.Done()
-			ticker := time.NewTicker(affinityPollInterval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-doneCh:
-					return
-				case <-ticker.C:
-					obs := m.measureAffinity(pid)
-					affMu.Lock()
-					if len(obs.MemoryNodes) > 0 || (obs.CPUs != "" && affObs.CPUs == "") {
-						affObs = obs
-					}
-					affMu.Unlock()
-				}
-			}
-		}()
-	}
+	residency := startResidencyTracker(prep.affPlan, m.measureAffinity, pid, affinityPollInterval)
 
 	waitErr := cmd.Wait()
-	close(doneCh)
-	affWG.Wait()
 	stderrLog.flush()
 
 	if hw != nil {
 		run.Hardware = hw.stop()
 	}
 
-	if prep.affPlan != nil {
-		affMu.Lock()
-		obs := affObs
-		affMu.Unlock()
-		report := affinity.Evaluate(prep.affPlan, applied, obs)
-		run.AffinityReport = report
-		for _, nm := range report.GetMemoryNodes() {
-			if nm.GetBytes() == 0 {
-				continue
+	if residency != nil {
+		report := residency.stopAndEvaluate(applied)
+		if report != nil {
+			if mmapWarn != "" && !slices.Contains(report.Warnings, mmapWarn) {
+				report.Warnings = append(report.Warnings, mmapWarn)
 			}
-			run.Measurements = append(run.Measurements, &v1.Measurement{
-				Key:   fmt.Sprintf("host.numa.node%d", nm.GetNode()),
-				Bytes: nm.GetBytes(),
-				Line:  fmt.Sprintf("anon %s, file %s", estimate.Human(nm.GetAnonBytes()), estimate.Human(nm.GetFileBytes())),
-			})
+			run.AffinityReport = report
+			for _, nm := range report.GetMemoryNodes() {
+				if nm.GetBytes() == 0 {
+					continue
+				}
+				run.Measurements = append(run.Measurements, &v1.Measurement{
+					Key:   fmt.Sprintf("host.numa.node%d", nm.GetNode()),
+					Bytes: nm.GetBytes(),
+					Line:  fmt.Sprintf("anon %s, file %s", estimate.Human(nm.GetAnonBytes()), estimate.Human(nm.GetFileBytes())),
+				})
+			}
 		}
 	}
 
@@ -605,7 +625,248 @@ func selectProfileDevices(prof *v1.HostProfile, ids []string) []*v1.Device {
 	return out
 }
 
-func buildLlamaBenchArgs(weightsPath string, spec *v1.OfflineSweepSpec, extraArgs []string) []string {
+func resolveOfflineEffective(spec *v1.OfflineSweepSpec, slot *v1.Slot, liveInst *v1.Instance, affPlan *affinity.Plan, extraArgs []string) offlineEffective {
+	slotParams := effectiveSlotParams(slot, liveInst)
+	eff := offlineEffective{
+		promptTokens: slices.Clone(spec.GetPromptTokens()),
+		genTokens:    slices.Clone(spec.GetGenTokens()),
+		depthTokens:  slices.Clone(spec.GetDepthTokens()),
+		ubatches:     slices.Clone(spec.GetUbatches()),
+		batches:      slices.Clone(spec.GetBatches()),
+		threads:      slices.Clone(spec.GetThreads()),
+		cpuMoeLayers: slices.Clone(spec.GetCpuMoeLayers()),
+		gpuLayers:    slices.Clone(spec.GetGpuLayers()),
+		moeCacheMib:  slices.Clone(spec.GetMoeCacheMib()),
+		repetitions:  spec.GetRepetitions(),
+		flashAttn:    spec.GetFlashAttn(),
+		cacheTypeK:   strings.TrimSpace(spec.GetCacheTypeK()),
+		cacheTypeV:   strings.TrimSpace(spec.GetCacheTypeV()),
+		extraArgs:    slices.Clone(extraArgs),
+	}
+
+	if lm := strings.TrimSpace(spec.GetLoadMode()); lm != "" {
+		if norm, err := normalizeBenchLoadMode(lm); err == nil {
+			eff.loadMode = norm
+		}
+	} else if lm := strings.TrimSpace(slotParams["load_mode"]); lm != "" {
+		if norm, err := normalizeBenchLoadMode(lm); err == nil {
+			eff.loadMode = norm
+		}
+	}
+
+	if eff.cacheTypeK == "" {
+		eff.cacheTypeK = strings.TrimSpace(slotParams["cache_type_k"])
+	}
+	if eff.cacheTypeV == "" {
+		eff.cacheTypeV = strings.TrimSpace(slotParams["cache_type_v"])
+	}
+	if !eff.flashAttn && !hasAnyFlag(extraArgs, "-fa", "--flash-attn") && isExplicitOn(slotParams["flash_attn"]) {
+		eff.flashAttn = true
+	}
+
+	if len(eff.batches) == 0 && !hasAnyFlag(extraArgs, "-b", "--batch-size") {
+		if v, ok := parsePositiveUint32(slotParams["n_batch"]); ok {
+			eff.batches = []uint32{v}
+		}
+	}
+	if len(eff.ubatches) == 0 && !hasAnyFlag(extraArgs, "-ub", "--ubatch-size") {
+		if v, ok := parsePositiveUint32(slotParams["n_ubatch"]); ok {
+			eff.ubatches = []uint32{v}
+		}
+	}
+	if len(eff.gpuLayers) == 0 && !hasAnyFlag(extraArgs, "-ngl", "--n-gpu-layers") {
+		if v, ok := parseNonNegativeUint32(slotParams["n_gpu_layers"]); ok {
+			eff.gpuLayers = []uint32{v}
+		}
+	}
+	if len(eff.cpuMoeLayers) == 0 && !hasAnyFlag(extraArgs, "-ncmoe", "--n-cpu-moe") {
+		if v, ok := parseNonNegativeUint32(slotParams["n_cpu_moe"]); ok {
+			eff.cpuMoeLayers = []uint32{v}
+		}
+	}
+	if len(eff.moeCacheMib) == 0 && !hasAnyFlag(extraArgs, "--moe-cache-mib") {
+		if v, ok := parsePositiveUint32(slotParams["moe_cache_mib"]); ok {
+			eff.moeCacheMib = []uint32{v}
+		}
+	}
+	if len(eff.threads) == 0 && !hasAnyFlag(extraArgs, "-t", "--threads") {
+		if v, ok := parsePositiveUint32(slotParams["threads"]); ok {
+			eff.threads = []uint32{v}
+		} else if affPlan != nil && affPlan.ApplyCPU && len(affPlan.TargetCPUs) > 0 {
+			eff.threads = []uint32{uint32(len(affPlan.TargetCPUs))}
+		}
+	}
+
+	if !hasAnyFlag(extraArgs, "-nkvo", "--no-kv-offload") && strings.EqualFold(strings.TrimSpace(slotParams["kv_offload"]), "off") {
+		eff.kvOffloadOff = true
+	}
+	if !hasAnyFlag(extraArgs, "-nopo", "--no-op-offload") && strings.EqualFold(strings.TrimSpace(slotParams["op_offload"]), "off") {
+		eff.opOffloadOff = true
+	}
+	if !hasAnyFlag(extraArgs, "--repack", "-rtr", "--no-repack") && strings.EqualFold(strings.TrimSpace(slotParams["repack"]), "off") {
+		eff.repackOff = true
+	}
+	if !hasAnyFlag(extraArgs, "-sm", "--split-mode") {
+		if sm := strings.TrimSpace(slotParams["split_mode"]); sm != "" {
+			eff.splitMode = sm
+		}
+	}
+	if !hasAnyFlag(extraArgs, "-ts", "--tensor-split") {
+		if ts := strings.TrimSpace(slotParams["tensor_split"]); ts != "" {
+			eff.tensorSplit = ts
+		}
+	}
+	if !hasAnyFlag(extraArgs, "-mg", "--main-gpu") {
+		if mg := strings.TrimSpace(slotParams["main_gpu"]); mg != "" {
+			eff.mainGPU = mg
+		}
+	}
+	if !hasAnyFlag(extraArgs, "--numa") {
+		if numa := strings.TrimSpace(slotParams["numa"]); numa != "" {
+			eff.numa = numa
+		}
+	}
+
+	for k, v := range slotParams {
+		if name, ok := strings.CutPrefix(k, "env."); ok && name != "" {
+			if eff.env == nil {
+				eff.env = map[string]string{}
+			}
+			eff.env[name] = v
+		}
+	}
+	return eff
+}
+
+func effectiveSlotParams(slot *v1.Slot, liveInst *v1.Instance) map[string]string {
+	if slot == nil && liveInst == nil {
+		return nil
+	}
+	out := map[string]string{}
+	if liveInst != nil {
+		for k, v := range liveInst.GetParams() {
+			out[k] = v
+		}
+	}
+	if slot != nil {
+		if req := slot.GetRequest(); req != nil {
+			for k, v := range req.GetParams() {
+				out[k] = v
+			}
+		}
+		for k, v := range slot.GetParams() {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func normalizeBenchLoadMode(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "auto":
+		return "auto", nil
+	case "none", "no-mmap", "nommap":
+		return "none", nil
+	case "mmap":
+		return "mmap", nil
+	case "mlock":
+		return "mlock", nil
+	case "mmap+mlock":
+		return "mmap+mlock", nil
+	case "dio", "direct-io":
+		return "dio", nil
+	default:
+		return "", fmt.Errorf("load_mode %q must be auto, none, mmap, mlock, mmap+mlock, or dio", raw)
+	}
+}
+
+func isExplicitOn(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "on", "1", "true":
+		return true
+	default:
+		return false
+	}
+}
+
+func parsePositiveUint32(raw string) (uint32, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n <= 0 || n > int64(^uint32(0)) {
+		return 0, false
+	}
+	return uint32(n), true
+}
+
+func parseNonNegativeUint32(raw string) (uint32, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || n < 0 || n > int64(^uint32(0)) {
+		return 0, false
+	}
+	return uint32(n), true
+}
+
+func hasAnyFlag(args []string, flags ...string) bool {
+	for _, a := range args {
+		for _, f := range flags {
+			if a == f || strings.HasPrefix(a, f+"=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func needsBenchHelp(eff offlineEffective) bool {
+	if eff.loadMode != "" && eff.loadMode != "auto" && !hasAnyFlag(eff.extraArgs, "-mmp", "--mmap", "-lm", "--load-mode", "-dio", "--direct-io") {
+		return true
+	}
+	return eff.opOffloadOff || eff.repackOff || eff.numa != ""
+}
+
+func (m *Manager) probeBenchHelp(ctx context.Context, benchBinary string) string {
+	key := benchBinary
+	if info, err := os.Stat(benchBinary); err == nil {
+		key = fmt.Sprintf("%s|%d|%d", benchBinary, info.Size(), info.ModTime().UnixNano())
+	}
+	m.mu.Lock()
+	if cached, ok := m.helpCache[key]; ok {
+		m.mu.Unlock()
+		return cached
+	}
+	m.mu.Unlock()
+
+	hctx, cancel := context.WithTimeout(ctx, benchHelpTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(hctx, benchBinary, "--help")
+	cmd.Env = proc.Environ()
+	out, _ := cmd.CombinedOutput()
+	text := string(out)
+
+	m.mu.Lock()
+	if m.helpCache == nil {
+		m.helpCache = map[string]string{}
+	}
+	m.helpCache[key] = text
+	m.mu.Unlock()
+	return text
+}
+
+func listsBenchFlag(help, flag string) bool {
+	if help == "" || flag == "" {
+		return false
+	}
+	for _, line := range strings.Split(help, "\n") {
+		for _, field := range strings.Fields(line) {
+			clean := strings.TrimRight(field, ",:;")
+			if clean == flag || strings.HasPrefix(clean, flag+"=") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func buildLlamaBenchArgs(weightsPath string, eff offlineEffective, help string) []string {
 	args := []string{"-m", weightsPath, "-o", "json"}
 	appendCSV := func(flag string, vals []uint32) {
 		if len(vals) == 0 {
@@ -613,29 +874,122 @@ func buildLlamaBenchArgs(weightsPath string, spec *v1.OfflineSweepSpec, extraArg
 		}
 		args = append(args, flag, csvUint32(vals))
 	}
-	appendCSV("-p", spec.GetPromptTokens())
-	appendCSV("-n", spec.GetGenTokens())
-	appendCSV("-d", spec.GetDepthTokens())
-	appendCSV("-ub", spec.GetUbatches())
-	appendCSV("-b", spec.GetBatches())
-	appendCSV("-t", spec.GetThreads())
-	appendCSV("-ncmoe", spec.GetCpuMoeLayers())
-	appendCSV("-ngl", spec.GetGpuLayers())
-	appendCSV("--moe-cache-mib", spec.GetMoeCacheMib())
-	if r := spec.GetRepetitions(); r > 0 {
-		args = append(args, "-r", strconv.FormatUint(uint64(r), 10))
+	appendCSV("-p", eff.promptTokens)
+	appendCSV("-n", eff.genTokens)
+	appendCSV("-d", eff.depthTokens)
+	appendCSV("-ub", eff.ubatches)
+	appendCSV("-b", eff.batches)
+	appendCSV("-t", eff.threads)
+	appendCSV("-ncmoe", eff.cpuMoeLayers)
+	appendCSV("-ngl", eff.gpuLayers)
+	appendCSV("--moe-cache-mib", eff.moeCacheMib)
+	if eff.repetitions > 0 {
+		args = append(args, "-r", strconv.FormatUint(uint64(eff.repetitions), 10))
 	}
-	if spec.GetFlashAttn() {
+	if eff.flashAttn {
 		args = append(args, "-fa", "1")
 	}
-	if ctk := strings.TrimSpace(spec.GetCacheTypeK()); ctk != "" {
-		args = append(args, "-ctk", ctk)
+	if eff.cacheTypeK != "" {
+		args = append(args, "-ctk", eff.cacheTypeK)
 	}
-	if ctv := strings.TrimSpace(spec.GetCacheTypeV()); ctv != "" {
-		args = append(args, "-ctv", ctv)
+	if eff.cacheTypeV != "" {
+		args = append(args, "-ctv", eff.cacheTypeV)
 	}
-	args = append(args, extraArgs...)
+	if eff.loadMode != "" && eff.loadMode != "auto" && !hasAnyFlag(eff.extraArgs, "-mmp", "--mmap", "-lm", "--load-mode", "-dio", "--direct-io") {
+		switch {
+		case listsBenchFlag(help, "--load-mode"):
+			args = append(args, "--load-mode", eff.loadMode)
+		case listsBenchFlag(help, "-lm"):
+			args = append(args, "-lm", eff.loadMode)
+		default:
+			switch eff.loadMode {
+			case "none":
+				args = append(args, "-mmp", "0")
+			case "mmap":
+				args = append(args, "-mmp", "1")
+			case "dio":
+				args = append(args, "-mmp", "0")
+				if listsBenchFlag(help, "--direct-io") {
+					args = append(args, "--direct-io", "1")
+				} else if listsBenchFlag(help, "-dio") {
+					args = append(args, "-dio", "1")
+				}
+			case "mlock":
+				args = append(args, "-mmp", "0")
+			}
+		}
+	}
+	if eff.kvOffloadOff {
+		args = append(args, "-nkvo", "1")
+	}
+	if eff.opOffloadOff {
+		if listsBenchFlag(help, "--no-op-offload") {
+			args = append(args, "--no-op-offload", "1")
+		} else if listsBenchFlag(help, "-nopo") {
+			args = append(args, "-nopo", "1")
+		}
+	}
+	if eff.repackOff {
+		if listsBenchFlag(help, "--repack") {
+			args = append(args, "--repack", "0")
+		} else if listsBenchFlag(help, "-rtr") {
+			args = append(args, "-rtr", "0")
+		}
+	}
+	if eff.splitMode != "" {
+		args = append(args, "-sm", eff.splitMode)
+	}
+	if eff.tensorSplit != "" {
+		args = append(args, "-ts", eff.tensorSplit)
+	}
+	if eff.mainGPU != "" {
+		args = append(args, "-mg", eff.mainGPU)
+	}
+	if eff.numa != "" && listsBenchFlag(help, "--numa") {
+		args = append(args, "--numa", eff.numa)
+	}
+	args = append(args, eff.extraArgs...)
 	return args
+}
+
+func offlineMmapWarning(plan *affinity.Plan, loadMode string, args []string) string {
+	if plan == nil {
+		return ""
+	}
+	mp := plan.MemoryPolicy
+	if mp != v1.MemoryPolicy_MEMORY_POLICY_BIND && mp != v1.MemoryPolicy_MEMORY_POLICY_PREFERRED {
+		return ""
+	}
+	if loadMode == "none" || loadMode == "dio" || loadMode == "mlock" {
+		return ""
+	}
+	// Respect explicit --mmap 0 / -mmp 0 / --load-mode none / -lm none in extra_args.
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		val := ""
+		flag := a
+		if f, v, eq := strings.Cut(a, "="); eq {
+			flag, val = f, v
+		} else if i+1 < len(args) {
+			val = args[i+1]
+		}
+		switch flag {
+		case "-mmp", "--mmap":
+			if val == "0" || strings.EqualFold(val, "false") || strings.EqualFold(val, "off") {
+				return ""
+			}
+		case "-lm", "--load-mode":
+			v := strings.ToLower(strings.TrimSpace(val))
+			if v == "none" || v == "dio" || v == "mlock" {
+				return ""
+			}
+		case "-dio", "--direct-io":
+			if val == "1" || strings.EqualFold(val, "true") || strings.EqualFold(val, "on") {
+				return ""
+			}
+		}
+	}
+	return fmt.Sprintf("memory_policy is %s while llama-bench uses mmap (file-backed page cache can reside on remote NUMA nodes and cause cold-page variance); set load_mode to none or dio", affinity.FormatMemoryPolicy(mp))
 }
 
 func csvUint32(vals []uint32) string {
@@ -646,8 +1000,11 @@ func csvUint32(vals []uint32) string {
 	return strings.Join(parts, ",")
 }
 
-func buildOfflineEnv(base []string, devices []*v1.Device, explicit bool) []string {
+func buildOfflineEnv(base []string, extra map[string]string, devices []*v1.Device, explicit bool) []string {
 	overrides := map[string]string{}
+	for k, v := range extra {
+		overrides[k] = v
+	}
 	if len(devices) > 0 {
 		nvidia := visibleDevices(devices, "nvidia", false)
 		amd := visibleDevices(devices, "amd", true)
@@ -720,7 +1077,7 @@ func visibleDevices(devices []*v1.Device, vendor string, byIndex bool) string {
 	return strings.Join(out, ",")
 }
 
-func offlineParamMap(spec *v1.OfflineSweepSpec, weightsPath, benchBinary string, devices []*v1.Device) map[string]string {
+func offlineParamMap(spec *v1.OfflineSweepSpec, eff offlineEffective, weightsPath, benchBinary string, devices []*v1.Device) map[string]string {
 	params := map[string]string{
 		"bench_binary": filepath.Base(benchBinary),
 		"weights":      filepath.Base(weightsPath),
@@ -737,26 +1094,50 @@ func offlineParamMap(spec *v1.OfflineSweepSpec, weightsPath, benchBinary string,
 			params[k] = csvUint32(vals)
 		}
 	}
-	setCSV("prompt_tokens", spec.GetPromptTokens())
-	setCSV("gen_tokens", spec.GetGenTokens())
-	setCSV("depth_tokens", spec.GetDepthTokens())
-	setCSV("n_ubatch", spec.GetUbatches())
-	setCSV("n_batch", spec.GetBatches())
-	setCSV("threads", spec.GetThreads())
-	setCSV("n_cpu_moe", spec.GetCpuMoeLayers())
-	setCSV("n_gpu_layers", spec.GetGpuLayers())
-	setCSV("moe_cache_mib", spec.GetMoeCacheMib())
-	if spec.GetRepetitions() > 0 {
-		params["repetitions"] = strconv.FormatUint(uint64(spec.GetRepetitions()), 10)
+	setCSV("prompt_tokens", eff.promptTokens)
+	setCSV("gen_tokens", eff.genTokens)
+	setCSV("depth_tokens", eff.depthTokens)
+	setCSV("n_ubatch", eff.ubatches)
+	setCSV("n_batch", eff.batches)
+	setCSV("threads", eff.threads)
+	setCSV("n_cpu_moe", eff.cpuMoeLayers)
+	setCSV("n_gpu_layers", eff.gpuLayers)
+	setCSV("moe_cache_mib", eff.moeCacheMib)
+	if eff.repetitions > 0 {
+		params["repetitions"] = strconv.FormatUint(uint64(eff.repetitions), 10)
 	}
-	if spec.GetFlashAttn() {
+	if eff.flashAttn {
 		params["flash_attn"] = "1"
 	}
-	if ctk := strings.TrimSpace(spec.GetCacheTypeK()); ctk != "" {
-		params["cache_type_k"] = ctk
+	if eff.cacheTypeK != "" {
+		params["cache_type_k"] = eff.cacheTypeK
 	}
-	if ctv := strings.TrimSpace(spec.GetCacheTypeV()); ctv != "" {
-		params["cache_type_v"] = ctv
+	if eff.cacheTypeV != "" {
+		params["cache_type_v"] = eff.cacheTypeV
+	}
+	if eff.loadMode != "" {
+		params["load_mode"] = eff.loadMode
+	}
+	if eff.kvOffloadOff {
+		params["kv_offload"] = "off"
+	}
+	if eff.opOffloadOff {
+		params["op_offload"] = "off"
+	}
+	if eff.repackOff {
+		params["repack"] = "off"
+	}
+	if eff.splitMode != "" {
+		params["split_mode"] = eff.splitMode
+	}
+	if eff.tensorSplit != "" {
+		params["tensor_split"] = eff.tensorSplit
+	}
+	if eff.mainGPU != "" {
+		params["main_gpu"] = eff.mainGPU
+	}
+	if eff.numa != "" {
+		params["numa"] = eff.numa
 	}
 	if extra := strings.TrimSpace(spec.GetExtraArgs()); extra != "" {
 		params["extra_args"] = extra

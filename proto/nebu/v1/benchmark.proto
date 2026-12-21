@@ -111,6 +111,8 @@ message OfflineSweepSpec {
   string cache_type_v = 23 [(buf.validate.field).string.max_len = 32];
   // Additional CLI flags appended to the benchmark command.
   string extra_args = 24 [(buf.validate.field).string.max_len = 2048];
+  // Weight loading mode (auto, none, mmap, mlock, mmap+mlock, dio). Empty inherits from slot_id.
+  string load_mode = 25 [(buf.validate.field).string.max_len = 32];
 }
 
 // Opt-in host hardware telemetry samplers attached during a benchmark run.
@@ -176,6 +178,24 @@ message BenchmarkHardwareSummary {
   // Aggregated perf stat counters such as cycles, instructions, ipc, cache-misses, and llc-load-misses.
   map<string, double> perf_counters = 11;
   repeated string warnings = 12;
+  // Total GPU telemetry polls collected across the benchmark run.
+  uint32 gpu_samples_total = 13;
+  // GPU telemetry polls where GPU compute or memory utilization was non-zero.
+  uint32 gpu_samples_active = 14;
+  // Average GPU compute utilization across active polls (excluding idle model-load periods).
+  double gpu_util_active_avg_pct = 15;
+  // Average GPU memory controller utilization across active polls.
+  double gpu_mem_util_active_avg_pct = 16;
+  // Average GPU power draw in watts across active polls.
+  double gpu_power_active_avg_watts = 17;
+  // Average PCIe host-to-device/TX throughput in MB/s across active polls.
+  double pcie_tx_mbps_active_avg = 18;
+  // Peak PCIe TX throughput in MB/s observed during the run.
+  double pcie_tx_mbps_peak = 19;
+  // Average PCIe RX throughput in MB/s across active polls.
+  double pcie_rx_mbps_active_avg = 20;
+  // Peak PCIe RX throughput in MB/s observed during the run.
+  double pcie_rx_mbps_peak = 21;
 }
 
 // Aggregate headline metrics across all successful trials in a benchmark run.

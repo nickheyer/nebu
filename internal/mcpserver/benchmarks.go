@@ -56,6 +56,7 @@ type offlineSweepIn struct {
 	FlashAttn    bool        `json:"flash_attn,omitempty" jsonschema:"enable flash attention (-fa 1)"`
 	CacheTypeK   string      `json:"cache_type_k,omitempty" jsonschema:"KV cache K quantization type (-ctk)"`
 	CacheTypeV   string      `json:"cache_type_v,omitempty" jsonschema:"KV cache V quantization type (-ctv)"`
+	LoadMode     string      `json:"load_mode,omitempty" jsonschema:"weight loading mode: auto, none (no mmap), mmap, mlock, mmap+mlock, or dio; inherits from slot_id when empty"`
 	ExtraArgs    string      `json:"extra_args,omitempty" jsonschema:"additional CLI flags appended to the benchmark command"`
 }
 
@@ -64,8 +65,8 @@ type runBenchmarkIn struct {
 	Tags             []string           `json:"tags,omitempty" jsonschema:"optional tags for categorizing and filtering runs (up to 16)"`
 	Online           *onlineBenchmarkIn `json:"online,omitempty" jsonschema:"online prompt suite against a running slot, instance, or route (mutually exclusive with offline)"`
 	Offline          *offlineSweepIn    `json:"offline,omitempty" jsonschema:"offline llama-bench parameter sweep (mutually exclusive with online)"`
-	SampleGPU        bool               `json:"sample_gpu,omitempty" jsonschema:"poll GPU utilization, memory utilization, peak VRAM, power, and PCIe throughput via nvidia-smi"`
-	SamplePerf       bool               `json:"sample_perf,omitempty" jsonschema:"collect CPU hardware counters via Linux perf stat when host permissions allow"`
+	SampleGPU        bool               `json:"sample_gpu,omitempty" jsonschema:"poll GPU utilization, active-compute window stats, memory utilization, peak VRAM, power, and PCIe TX/RX throughput via NVML (falling back to nvidia-smi)"`
+	SamplePerf       bool               `json:"sample_perf,omitempty" jsonschema:"collect CPU PMU counters (cycles, instructions, IPC, cache/LLC misses) via Linux perf or native perf_event_open when host permissions allow"`
 	SampleIntervalMs uint32             `json:"sample_interval_ms,omitempty" jsonschema:"hardware telemetry polling interval in milliseconds (default 500, max 60000)"`
 }
 
@@ -169,6 +170,7 @@ func (in runBenchmarkIn) request() (*v1.RunBenchmarkRequest, error) {
 			FlashAttn:    in.Offline.FlashAttn,
 			CacheTypeK:   in.Offline.CacheTypeK,
 			CacheTypeV:   in.Offline.CacheTypeV,
+			LoadMode:     in.Offline.LoadMode,
 			ExtraArgs:    in.Offline.ExtraArgs,
 		}
 	}

@@ -99,7 +99,17 @@
 	let flashAttn = $state(false);
 	let cacheTypeK = $state('');
 	let cacheTypeV = $state('');
+	let loadMode = $state<string | undefined>(undefined);
 	let extraArgs = $state('');
+
+	const loadModeOptions: Option<string>[] = [
+		{ value: 'none', label: 'none (no mmap)' },
+		{ value: 'dio', label: 'dio (direct I/O)' },
+		{ value: 'mmap', label: 'mmap' },
+		{ value: 'mlock', label: 'mlock' },
+		{ value: 'mmap+mlock', label: 'mmap+mlock' },
+		{ value: 'auto', label: 'auto' }
+	];
 	let affinity = $state(create(AffinitySchema));
 
 	// Hardware samplers
@@ -375,6 +385,7 @@
 								flashAttn,
 								cacheTypeK: cacheTypeK.trim(),
 								cacheTypeV: cacheTypeV.trim(),
+								loadMode: loadMode ?? '',
 								extraArgs: extraArgs.trim()
 							})
 						});
@@ -538,8 +549,15 @@
 					<NumberField bind:value={repetitions} label="Repetitions (-r)" min={0} max={100} emptyZero unset="Default" />
 				</FieldRow>
 				<FieldRow>
+					<Select
+						bind:value={loadMode}
+						options={loadModeOptions}
+						label="Weight loading (load_mode)"
+						unset={pickedSlot ? 'Inherit from slot' : 'llama-bench default'}
+						clearable
+					/>
 					<Switch bind:checked={flashAttn} label="Flash attention (-fa 1)" />
-					<Text bind:value={extraArgs} label="Extra arguments" placeholder="--no-mmap" max={2048} mono />
+					<Text bind:value={extraArgs} label="Extra arguments" placeholder="-ot blk.0.ffn=CPU" max={2048} mono />
 				</FieldRow>
 			</FormSection>
 
@@ -555,8 +573,8 @@
 
 		<FormSection title="Hardware telemetry" info="Opt-in samplers recorded during the benchmark run.">
 			<FieldRow>
-				<Switch bind:checked={sampleGpu} label="Sample GPU" info="Poll GPU utilization, memory utilization, peak VRAM, power, and PCIe TX/RX throughput via nvidia-smi." />
-				<Switch bind:checked={samplePerf} label="Sample CPU perf" info="Collect cycles, instructions, IPC, and LLC misses via Linux perf stat when permitted." />
+				<Switch bind:checked={sampleGpu} label="Sample GPU" info="Poll GPU utilization, active-compute window stats, peak VRAM, power, and PCIe TX/RX throughput via NVML (falling back to nvidia-smi)." />
+				<Switch bind:checked={samplePerf} label="Sample CPU perf" info="Collect cycles, instructions, IPC, and LLC misses via Linux perf or native perf_event_open when permitted." />
 			</FieldRow>
 			{#if sampleGpu || samplePerf}
 				<FieldRow>

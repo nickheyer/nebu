@@ -66,8 +66,9 @@ type Manager struct {
 	// PerfBin overrides the perf executable path for Linux hardware counter sampling in tests.
 	PerfBin string
 
-	mu      sync.Mutex
-	running map[string]*v1.Task
+	mu        sync.Mutex
+	running   map[string]*v1.Task
+	helpCache map[string]string
 }
 
 // Recover marks benchmark runs left running by a previous daemon as failed.

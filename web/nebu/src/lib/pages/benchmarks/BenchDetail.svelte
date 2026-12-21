@@ -178,6 +178,12 @@
 			if (rep.memoryNodes.length) {
 				out.push({ label: 'local memory', value: `${(rep.localMemoryRatio * 100).toFixed(1)}% (anon ${(rep.localAnonRatio * 100).toFixed(1)}%)` });
 			}
+			if (rep.peakRssBytes > 0n) {
+				const parts = [`${bytes(rep.peakRssBytes)}`, `${(rep.peakRssLocalRatio * 100).toFixed(1)}% local`];
+				if (rep.minLocalRatioAfterWarmup > 0) parts.push(`min post-warmup ${(rep.minLocalRatioAfterWarmup * 100).toFixed(1)}%`);
+				if (rep.residencySamples > 0) parts.push(`${rep.residencySamples} samples`);
+				out.push({ label: 'peak RSS', value: parts.join(' · ') });
+			}
 			if (rep.detail) out.push({ label: 'detail', value: rep.detail });
 		}
 		return out;
@@ -186,19 +192,49 @@
 	const gpuFacts = $derived.by((): FactItem[] => {
 		const hw = run?.hardware;
 		if (!hw?.gpuSampled) return [];
+		const hasActiveWindow = hw.gpuSamplesActive > 0 && hw.gpuSamplesActive < hw.gpuSamplesTotal;
+		const utilNoteParts: string[] = [];
+		if (hasActiveWindow) utilNoteParts.push(`overall ${pct(hw.gpuUtilAvgPct, 1)}`);
+		if (hw.gpuUtilPeakPct > 0) utilNoteParts.push(`peak ${pct(hw.gpuUtilPeakPct, 0)}`);
+		if (hasActiveWindow) utilNoteParts.push(`${hw.gpuSamplesActive}/${hw.gpuSamplesTotal} active`);
 		const out: FactItem[] = [
-			{ id: 'gpu-util', label: 'GPU util', value: pct(hw.gpuUtilAvgPct, 1), note: hw.gpuUtilPeakPct > 0 ? `peak ${pct(hw.gpuUtilPeakPct, 0)}` : undefined },
-			{ id: 'mem-util', label: 'Mem util', value: pct(hw.gpuMemUtilAvgPct, 1) }
+			{
+				id: 'gpu-util',
+				label: hasActiveWindow ? 'GPU util (active)' : 'GPU util',
+				value: pct(hasActiveWindow ? hw.gpuUtilActiveAvgPct : hw.gpuUtilAvgPct, 1),
+				note: utilNoteParts.length ? utilNoteParts.join(' · ') : undefined
+			},
+			{
+				id: 'mem-util',
+				label: hasActiveWindow ? 'Mem util (active)' : 'Mem util',
+				value: pct(hasActiveWindow ? hw.gpuMemUtilActiveAvgPct : hw.gpuMemUtilAvgPct, 1),
+				note: hasActiveWindow ? `overall ${pct(hw.gpuMemUtilAvgPct, 1)}` : undefined
+			}
 		];
 		if (hw.gpuVramPeakBytes > 0n) out.push({ id: 'vram-peak', label: 'Peak VRAM', value: bytes(hw.gpuVramPeakBytes) });
-		if (hw.pcieTxMbpsAvg > 0 || hw.pcieRxMbpsAvg > 0) {
+		if (hw.pcieTxMbpsAvg > 0 || hw.pcieRxMbpsAvg > 0 || hw.pcieTxMbpsPeak > 0 || hw.pcieRxMbpsPeak > 0) {
+			const tx = hasActiveWindow && hw.pcieTxMbpsActiveAvg > 0 ? hw.pcieTxMbpsActiveAvg : hw.pcieTxMbpsAvg;
+			const rx = hasActiveWindow && hw.pcieRxMbpsActiveAvg > 0 ? hw.pcieRxMbpsActiveAvg : hw.pcieRxMbpsAvg;
+			const pcieNote =
+				hw.pcieTxMbpsPeak > 0 || hw.pcieRxMbpsPeak > 0
+					? `peak ${hw.pcieTxMbpsPeak.toFixed(0)} / ${hw.pcieRxMbpsPeak.toFixed(0)} MB/s`
+					: undefined;
 			out.push({
 				id: 'pcie',
-				label: 'PCIe TX / RX',
-				value: `${hw.pcieTxMbpsAvg.toFixed(1)} / ${hw.pcieRxMbpsAvg.toFixed(1)} MB/s`
+				label: hasActiveWindow ? 'PCIe TX / RX (active)' : 'PCIe TX / RX',
+				value: `${tx.toFixed(1)} / ${rx.toFixed(1)} MB/s`,
+				note: pcieNote
 			});
 		}
-		if (hw.gpuPowerAvgWatts > 0) out.push({ id: 'power', label: 'Power avg', value: `${hw.gpuPowerAvgWatts.toFixed(1)} W` });
+		if (hw.gpuPowerAvgWatts > 0) {
+			const pwr = hasActiveWindow && hw.gpuPowerActiveAvgWatts > 0 ? hw.gpuPowerActiveAvgWatts : hw.gpuPowerAvgWatts;
+			out.push({
+				id: 'power',
+				label: hasActiveWindow ? 'Power (active)' : 'Power avg',
+				value: `${pwr.toFixed(1)} W`,
+				note: hasActiveWindow && hw.gpuPowerActiveAvgWatts > 0 ? `overall ${hw.gpuPowerAvgWatts.toFixed(1)} W` : undefined
+			});
+		}
 		return out;
 	});
 

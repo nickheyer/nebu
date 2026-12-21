@@ -101,13 +101,122 @@ esac
 	}
 	foundFallbackWarn := false
 	for _, w := range summary.GetWarnings() {
-		if strings.Contains(w, "pcie") {
+		if strings.Contains(strings.ToLower(w), "pcie") {
 			foundFallbackWarn = true
 		}
 	}
 	if !foundFallbackWarn {
 		t.Fatalf("expected fallback warning about pcie, got %v", summary.GetWarnings())
 	}
+}
+
+func TestGPUSamplerActiveComputeWindowAndDmonPCIe(t *testing.T) {
+	g := &gpuSampler{}
+	// 3 idle model-load polls (0% GPU/mem, 40 W) + 2 active inference polls (60% & 80% GPU, 280 W & 320 W, PCIe TX/RX).
+	for range 3 {
+		g.accumulate([]gpuSampleRow{{
+			gpuUtil: 0, hasGPUUtil: true,
+			memUtil: 0, hasMemUtil: true,
+			vramBytes: 20 << 30, hasVRAM: true,
+			powerWatts: 40, hasPower: true,
+			pcieTxMbps: 10, hasPCIeTx: true,
+			pcieRxMbps: 5, hasPCIeRx: true,
+		}})
+	}
+	g.accumulate([]gpuSampleRow{{
+		gpuUtil: 60, hasGPUUtil: true,
+		memUtil: 40, hasMemUtil: true,
+		vramBytes: 74 << 30, hasVRAM: true,
+		powerWatts: 280, hasPower: true,
+		pcieTxMbps: 1000, hasPCIeTx: true,
+		pcieRxMbps: 600, hasPCIeRx: true,
+	}})
+	g.accumulate([]gpuSampleRow{{
+		gpuUtil: 80, hasGPUUtil: true,
+		memUtil: 60, hasMemUtil: true,
+		vramBytes: 75 << 30, hasVRAM: true,
+		powerWatts: 320, hasPower: true,
+		pcieTxMbps: 2000, hasPCIeTx: true,
+		pcieRxMbps: 1400, hasPCIeRx: true,
+	}})
+
+	summary := &v1.BenchmarkHardwareSummary{}
+	g.stop(summary)
+
+	if summary.GetGpuSamplesTotal() != 5 || summary.GetGpuSamplesActive() != 2 {
+		t.Fatalf("samples total=%d active=%d, want 5 and 2", summary.GetGpuSamplesTotal(), summary.GetGpuSamplesActive())
+	}
+	if !almostEqual(summary.GetGpuUtilAvgPct(), 28.0, 1e-6) || !almostEqual(summary.GetGpuUtilActiveAvgPct(), 70.0, 1e-6) {
+		t.Fatalf("gpu util avg=%v active=%v, want 28 and 70", summary.GetGpuUtilAvgPct(), summary.GetGpuUtilActiveAvgPct())
+	}
+	if !almostEqual(summary.GetGpuMemUtilActiveAvgPct(), 50.0, 1e-6) {
+		t.Fatalf("gpu mem util active=%v, want 50", summary.GetGpuMemUtilActiveAvgPct())
+	}
+	if !almostEqual(summary.GetGpuPowerActiveAvgWatts(), 300.0, 1e-6) {
+		t.Fatalf("gpu power active=%v, want 300", summary.GetGpuPowerActiveAvgWatts())
+	}
+	if !almostEqual(summary.GetPcieTxMbpsActiveAvg(), 1500.0, 1e-6) || !almostEqual(summary.GetPcieTxMbpsPeak(), 2000.0, 1e-6) {
+		t.Fatalf("pcie tx active=%v peak=%v, want 1500 and 2000", summary.GetPcieTxMbpsActiveAvg(), summary.GetPcieTxMbpsPeak())
+	}
+	if !almostEqual(summary.GetPcieRxMbpsActiveAvg(), 1000.0, 1e-6) || !almostEqual(summary.GetPcieRxMbpsPeak(), 1400.0, 1e-6) {
+		t.Fatalf("pcie rx active=%v peak=%v, want 1000 and 1400", summary.GetPcieRxMbpsActiveAvg(), summary.GetPcieRxMbpsPeak())
+	}
+
+	dmonOut := `# gpu  rxpci  txpci
+# Idx   MB/s   MB/s
+    0    380    125
+    1    120     75
+`
+	tx, rx, ok := parseNvidiaDmonPCIe([]byte(dmonOut))
+	if !ok || !almostEqual(tx, 200.0, 1e-6) || !almostEqual(rx, 500.0, 1e-6) {
+		t.Fatalf("parseNvidiaDmonPCIe = tx=%v rx=%v ok=%v, want 200/500/true", tx, rx, ok)
+	}
+}
+
+func TestLiveNVMLAndNativePerf(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("live NVML and native perf_event_open test runs on Linux")
+	}
+	t.Run("NVML direct poller if libnvidia-ml present", func(t *testing.T) {
+		poller, err := openNVMLPoller(nil)
+		if err != nil {
+			t.Skipf("NVML unavailable on this host: %v", err)
+		}
+		defer poller.close()
+		rows, warns := poller.poll()
+		if len(rows) == 0 {
+			t.Fatalf("NVML returned 0 GPU rows (warnings=%v)", warns)
+		}
+		t.Logf("NVML live poll: %d GPU(s), row[0]=%+v warnings=%v", len(rows), rows[0], warns)
+		if !rows[0].hasVRAM || !rows[0].hasGPUUtil {
+			t.Fatalf("expected VRAM and GPU util from NVML, got %+v", rows[0])
+		}
+		if !rows[0].hasPCIeTx && !rows[0].hasPCIeRx && len(warns) == 0 {
+			t.Fatalf("expected either NVML PCIe throughput or an explicit unsupported warning, got %+v", rows[0])
+		}
+	})
+
+	t.Run("native perf_event_open", func(t *testing.T) {
+		native, reason := startNativePerf(os.Getpid())
+		if reason != "" {
+			t.Skipf("native perf_event_open unavailable on this kernel: %s", reason)
+		}
+		// Burn deterministic user-space cycles to verify counter increments.
+		var acc uint64
+		for i := range uint64(2_000_000) {
+			acc += i*3 + 1
+		}
+		if acc == 0 {
+			t.Fatal("unreachable")
+		}
+		summary := &v1.BenchmarkHardwareSummary{}
+		native.stop(summary)
+		t.Logf("native perf_event_open counters: %+v", summary.GetPerfCounters())
+		if !summary.GetPerfSampled() || summary.GetPerfCounters()["cycles"] <= 0 || summary.GetPerfCounters()["instructions"] <= 0 || summary.GetPerfCounters()["ipc"] <= 0 {
+			t.Fatalf("expected live cycles/instructions/ipc from perf_event_open, got sampled=%v reason=%q counters=%v",
+				summary.GetPerfSampled(), summary.GetPerfUnavailableReason(), summary.GetPerfCounters())
+		}
+	})
 }
 
 func TestParsePerfCSV(t *testing.T) {

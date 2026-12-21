@@ -21,18 +21,23 @@ const (
 	minSampleInterval     = 50 * time.Millisecond
 	nvidiaPollTimeout     = 5 * time.Second
 	perfEvents            = "cycles,instructions,cache-misses,LLC-load-misses"
+	perfUserEvents        = "cycles:u,instructions:u,cache-misses:u,LLC-load-misses:u"
 )
 
 var (
-	nvidiaFullArgs = []string{
-		"--query-gpu=utilization.gpu,utilization.memory,memory.used,power.draw,pcie.tx_throughput,pcie.rx_throughput",
-		"--format=csv,noheader,nounits",
-	}
 	nvidiaBasicArgs = []string{
 		"--query-gpu=utilization.gpu,utilization.memory,memory.used,power.draw",
 		"--format=csv,noheader,nounits",
 	}
+	nvidiaDmonArgs = []string{
+		"dmon", "-s", "t", "-c", "1",
+	}
 )
+
+type gpuPoller interface {
+	poll() ([]gpuSampleRow, []string)
+	close()
+}
 
 // hardwareSession coordinates opt-in GPU and Linux perf samplers for one benchmark run.
 type hardwareSession struct {
@@ -40,6 +45,7 @@ type hardwareSession struct {
 	nvidiaBin  string
 	perfBin    string
 	gpuIDs     []string
+	gpuIndices []string
 	gpu        *gpuSampler
 	perf       *perfHandle
 	warningsMu sync.Mutex
@@ -50,17 +56,24 @@ func newHardwareSession(opts *v1.BenchmarkHardwareOptions, nvidiaBin, perfBin st
 	if opts == nil || (!opts.GetSampleGpu() && !opts.GetSamplePerf()) {
 		return nil
 	}
-	var gpuIDs []string
+	var gpuIDs, gpuIndices []string
 	for _, d := range devices {
-		if d.GetVendor() == "nvidia" && d.GetId() != "" {
+		if d.GetVendor() != "nvidia" {
+			continue
+		}
+		if d.GetId() != "" {
 			gpuIDs = append(gpuIDs, d.GetId())
+		}
+		if idx := strings.TrimSpace(d.GetFacts()["index"]); idx != "" {
+			gpuIndices = append(gpuIndices, idx)
 		}
 	}
 	return &hardwareSession{
-		opts:      opts,
-		nvidiaBin: nvidiaBin,
-		perfBin:   perfBin,
-		gpuIDs:    gpuIDs,
+		opts:       opts,
+		nvidiaBin:  nvidiaBin,
+		perfBin:    perfBin,
+		gpuIDs:     gpuIDs,
+		gpuIndices: gpuIndices,
 	}
 }
 
@@ -68,17 +81,26 @@ func (s *hardwareSession) startGPU(ctx context.Context) {
 	if s == nil || !s.opts.GetSampleGpu() {
 		return
 	}
+	interval := defaultSampleInterval
+	if ms := s.opts.GetSampleIntervalMs(); ms > 0 {
+		interval = max(time.Duration(ms)*time.Millisecond, minSampleInterval)
+	}
+
+	// Prefer native NVML via purego when no custom nvidia-smi binary override is configured.
+	if s.nvidiaBin == "" {
+		if poller, err := openNVMLPoller(s.gpuIDs); err == nil {
+			s.gpu = startNVMLGPUSampler(ctx, poller, interval)
+			return
+		}
+	}
+
 	binName := cmp.Or(s.nvidiaBin, "nvidia-smi")
 	binPath, err := exec.LookPath(binName)
 	if err != nil {
 		s.addWarning(fmt.Sprintf("GPU sampling unavailable: %s not found in PATH", binName))
 		return
 	}
-	interval := defaultSampleInterval
-	if ms := s.opts.GetSampleIntervalMs(); ms > 0 {
-		interval = max(time.Duration(ms)*time.Millisecond, minSampleInterval)
-	}
-	s.gpu = startGPUSampler(ctx, binPath, s.gpuIDs, interval)
+	s.gpu = startGPUSampler(ctx, binPath, s.gpuIDs, s.gpuIndices, interval)
 }
 
 func (s *hardwareSession) startPerf(ctx context.Context, pid int) {
@@ -128,37 +150,65 @@ type gpuSampleRow struct {
 }
 
 type gpuSampler struct {
-	bin      string
-	gpuIDs   []string
-	interval time.Duration
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	stopOnce sync.Once
+	poller     gpuPoller
+	bin        string
+	gpuIDs     []string
+	gpuIndices []string
+	interval   time.Duration
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+	stopOnce   sync.Once
 
-	gpuUtilSum  float64
-	gpuUtilN    int
-	gpuUtilPeak float64
-	memUtilSum  float64
-	memUtilN    int
-	vramPeak    uint64
-	powerSum    float64
-	powerN      int
-	pcieTxSum   float64
-	pcieTxN     int
-	pcieRxSum   float64
-	pcieRxN     int
-	polls       int
-	fallback    bool
-	warnings    []string
+	gpuUtilSum       float64
+	gpuUtilN         int
+	gpuUtilPeak      float64
+	memUtilSum       float64
+	memUtilN         int
+	vramPeak         uint64
+	powerSum         float64
+	powerN           int
+	pcieTxSum        float64
+	pcieTxN          int
+	pcieTxPeak       float64
+	pcieRxSum        float64
+	pcieRxN          int
+	pcieRxPeak       float64
+	polls            int
+	activePolls      int
+	activeGPUUtilSum float64
+	activeGPUUtilN   int
+	activeMemUtilSum float64
+	activeMemUtilN   int
+	activePowerSum   float64
+	activePowerN     int
+	activePcieTxSum  float64
+	activePcieTxN    int
+	activePcieRxSum  float64
+	activePcieRxN    int
+	dmonDisabled     bool
+	warnings         []string
 }
 
-func startGPUSampler(parent context.Context, bin string, gpuIDs []string, interval time.Duration) *gpuSampler {
+func startNVMLGPUSampler(parent context.Context, poller gpuPoller, interval time.Duration) *gpuSampler {
 	ctx, cancel := context.WithCancel(parent)
 	g := &gpuSampler{
-		bin:      bin,
-		gpuIDs:   gpuIDs,
+		poller:   poller,
 		interval: interval,
 		cancel:   cancel,
+	}
+	g.wg.Add(1)
+	go g.loop(ctx)
+	return g
+}
+
+func startGPUSampler(parent context.Context, bin string, gpuIDs, gpuIndices []string, interval time.Duration) *gpuSampler {
+	ctx, cancel := context.WithCancel(parent)
+	g := &gpuSampler{
+		bin:        bin,
+		gpuIDs:     gpuIDs,
+		gpuIndices: gpuIndices,
+		interval:   interval,
+		cancel:     cancel,
 	}
 	g.wg.Add(1)
 	go g.loop(ctx)
@@ -184,21 +234,16 @@ func (g *gpuSampler) poll(ctx context.Context) {
 	if ctx.Err() != nil {
 		return
 	}
-	var out []byte
-	var err error
-	if !g.fallback {
-		out, err = g.query(ctx, nvidiaFullArgs)
-		if err != nil && ctx.Err() == nil {
-			basicOut, basicErr := g.query(ctx, nvidiaBasicArgs)
-			if basicErr == nil {
-				g.fallback = true
-				g.warnings = append(g.warnings, "nvidia-smi does not support pcie throughput queries; fell back to basic GPU metrics")
-				out, err = basicOut, nil
-			}
+	if g.poller != nil {
+		rows, warns := g.poller.poll()
+		g.warnings = append(g.warnings, warns...)
+		if len(rows) > 0 {
+			g.accumulate(rows)
 		}
-	} else {
-		out, err = g.query(ctx, nvidiaBasicArgs)
+		return
 	}
+
+	out, err := g.query(ctx, nvidiaBasicArgs)
 	if err != nil {
 		if g.polls == 0 && ctx.Err() == nil && len(g.warnings) == 0 {
 			g.warnings = append(g.warnings, fmt.Sprintf("nvidia-smi poll failed: %v", err))
@@ -209,7 +254,80 @@ func (g *gpuSampler) poll(ctx context.Context) {
 	if err != nil || len(rows) == 0 {
 		return
 	}
+
+	// If basic CSV omitted PCIe columns, probe nvidia-smi dmon -s t -c 1 for real rxpci/txpci MB/s.
+	hasPCIe := false
+	for _, r := range rows {
+		if r.hasPCIeTx || r.hasPCIeRx {
+			hasPCIe = true
+			break
+		}
+	}
+	if !hasPCIe && !g.dmonDisabled {
+		if tx, rx, ok := g.pollDmonPCIe(ctx); ok {
+			rows[0].pcieTxMbps, rows[0].hasPCIeTx = tx, true
+			rows[0].pcieRxMbps, rows[0].hasPCIeRx = rx, true
+		} else if ctx.Err() == nil {
+			g.dmonDisabled = true
+			g.warnings = append(g.warnings, "nvidia-smi dmon PCIe throughput query unavailable; continuing with core GPU metrics")
+		}
+	}
 	g.accumulate(rows)
+}
+
+func (g *gpuSampler) pollDmonPCIe(ctx context.Context) (txMbps, rxMbps float64, ok bool) {
+	qctx, cancel := context.WithTimeout(ctx, nvidiaPollTimeout)
+	defer cancel()
+	args := make([]string, 0, len(nvidiaDmonArgs)+2)
+	args = append(args, nvidiaDmonArgs...)
+	if len(g.gpuIndices) > 0 {
+		args = append(args, "-i", strings.Join(g.gpuIndices, ","))
+	}
+	cmd := exec.CommandContext(qctx, g.bin, args...)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return 0, 0, false
+	}
+	return parseNvidiaDmonPCIe(stdout.Bytes())
+}
+
+// parseNvidiaDmonPCIe parses `nvidia-smi dmon -s t -c 1` output (columns: gpu, rxpci, txpci in MB/s).
+func parseNvidiaDmonPCIe(data []byte) (txMbps, rxMbps float64, ok bool) {
+	rxIdx, txIdx := -1, -1
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			fields := strings.Fields(strings.TrimPrefix(line, "#"))
+			for i, f := range fields {
+				switch strings.ToLower(f) {
+				case "rxpci":
+					rxIdx = i
+				case "txpci":
+					txIdx = i
+				}
+			}
+			continue
+		}
+		if rxIdx < 0 || txIdx < 0 {
+			continue
+		}
+		fields := strings.Fields(line)
+		if rxIdx >= len(fields) || txIdx >= len(fields) {
+			continue
+		}
+		rx, okRx := parseNvidiaFloat(fields[rxIdx])
+		tx, okTx := parseNvidiaFloat(fields[txIdx])
+		if okRx && okTx && rx >= 0 && tx >= 0 {
+			rxMbps += rx
+			txMbps += tx
+			ok = true
+		}
+	}
+	return txMbps, rxMbps, ok
 }
 
 func (g *gpuSampler) query(ctx context.Context, baseArgs []string) ([]byte, error) {
@@ -274,12 +392,15 @@ func (g *gpuSampler) accumulate(rows []gpuSampleRow) {
 		}
 	}
 
+	var avgGPU, avgMem float64
 	if pollGPUN > 0 {
-		g.gpuUtilSum += pollGPU / float64(pollGPUN)
+		avgGPU = pollGPU / float64(pollGPUN)
+		g.gpuUtilSum += avgGPU
 		g.gpuUtilN++
 	}
 	if pollMemN > 0 {
-		g.memUtilSum += pollMem / float64(pollMemN)
+		avgMem = pollMem / float64(pollMemN)
+		g.memUtilSum += avgMem
 		g.memUtilN++
 	}
 	if pollVRAM > g.vramPeak {
@@ -292,10 +413,41 @@ func (g *gpuSampler) accumulate(rows []gpuSampleRow) {
 	if hasTx {
 		g.pcieTxSum += pollTx
 		g.pcieTxN++
+		if pollTx > g.pcieTxPeak {
+			g.pcieTxPeak = pollTx
+		}
 	}
 	if hasRx {
 		g.pcieRxSum += pollRx
 		g.pcieRxN++
+		if pollRx > g.pcieRxPeak {
+			g.pcieRxPeak = pollRx
+		}
+	}
+
+	// Track active-compute window separately so long idle/load phases do not dilute inference stats.
+	if avgGPU > 0 || avgMem > 0 {
+		g.activePolls++
+		if pollGPUN > 0 {
+			g.activeGPUUtilSum += avgGPU
+			g.activeGPUUtilN++
+		}
+		if pollMemN > 0 {
+			g.activeMemUtilSum += avgMem
+			g.activeMemUtilN++
+		}
+		if hasPower {
+			g.activePowerSum += pollPower
+			g.activePowerN++
+		}
+		if hasTx {
+			g.activePcieTxSum += pollTx
+			g.activePcieTxN++
+		}
+		if hasRx {
+			g.activePcieRxSum += pollRx
+			g.activePcieRxN++
+		}
 	}
 }
 
@@ -305,12 +457,17 @@ func (g *gpuSampler) stop(summary *v1.BenchmarkHardwareSummary) {
 			g.cancel()
 		}
 		g.wg.Wait()
+		if g.poller != nil {
+			g.poller.close()
+		}
 	})
 	summary.Warnings = append(summary.Warnings, g.warnings...)
 	if g.polls == 0 {
 		return
 	}
 	summary.GpuSampled = true
+	summary.GpuSamplesTotal = uint32(g.polls)
+	summary.GpuSamplesActive = uint32(g.activePolls)
 	if g.gpuUtilN > 0 {
 		summary.GpuUtilAvgPct = g.gpuUtilSum / float64(g.gpuUtilN)
 		summary.GpuUtilPeakPct = g.gpuUtilPeak
@@ -324,14 +481,31 @@ func (g *gpuSampler) stop(summary *v1.BenchmarkHardwareSummary) {
 	}
 	if g.pcieTxN > 0 {
 		summary.PcieTxMbpsAvg = g.pcieTxSum / float64(g.pcieTxN)
+		summary.PcieTxMbpsPeak = g.pcieTxPeak
 	}
 	if g.pcieRxN > 0 {
 		summary.PcieRxMbpsAvg = g.pcieRxSum / float64(g.pcieRxN)
+		summary.PcieRxMbpsPeak = g.pcieRxPeak
+	}
+	if g.activeGPUUtilN > 0 {
+		summary.GpuUtilActiveAvgPct = g.activeGPUUtilSum / float64(g.activeGPUUtilN)
+	}
+	if g.activeMemUtilN > 0 {
+		summary.GpuMemUtilActiveAvgPct = g.activeMemUtilSum / float64(g.activeMemUtilN)
+	}
+	if g.activePowerN > 0 {
+		summary.GpuPowerActiveAvgWatts = g.activePowerSum / float64(g.activePowerN)
+	}
+	if g.activePcieTxN > 0 {
+		summary.PcieTxMbpsActiveAvg = g.activePcieTxSum / float64(g.activePcieTxN)
+	}
+	if g.activePcieRxN > 0 {
+		summary.PcieRxMbpsActiveAvg = g.activePcieRxSum / float64(g.activePcieRxN)
 	}
 }
 
 // parseNvidiaSMICSV parses nvidia-smi --format=csv,noheader,nounits rows with 4 or 6 columns.
-// memory.used is reported in MiB; pcie.tx_throughput and pcie.rx_throughput are reported in KB/s and converted to MB/s.
+// memory.used is reported in MiB; optional columns 5-6 are treated as PCIe TX/RX in KB/s and converted to MB/s.
 func parseNvidiaSMICSV(data []byte) ([]gpuSampleRow, error) {
 	r := csv.NewReader(bytes.NewReader(data))
 	r.TrimLeadingSpace = true
@@ -379,7 +553,7 @@ func parseNvidiaSMICSV(data []byte) ([]gpuSampleRow, error) {
 
 func parseNvidiaFloat(s string) (float64, bool) {
 	s = strings.TrimSpace(s)
-	if s == "" || strings.HasPrefix(s, "[") || strings.EqualFold(s, "N/A") {
+	if s == "" || s == "-" || strings.HasPrefix(s, "[") || strings.EqualFold(s, "N/A") {
 		return 0, false
 	}
 	v, err := strconv.ParseFloat(s, 64)

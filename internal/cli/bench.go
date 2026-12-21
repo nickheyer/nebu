@@ -152,6 +152,7 @@ func runBenchSweep(ctx context.Context, e *env, args []string) error {
 	flashAttn := fs.Bool("flash-attn", false, "enable flash attention (-fa 1)")
 	cacheTypeK := fs.String("cache-type-k", "", "KV cache K quantization type (-ctk)")
 	cacheTypeV := fs.String("cache-type-v", "", "KV cache V quantization type (-ctv)")
+	loadMode := fs.String("load-mode", "", "weight loading mode: auto, none, mmap, mlock, mmap+mlock, or dio (empty inherits from --slot)")
 	var repeats u32
 	fs.Var(&repeats, "repeats", "repetitions per sweep point (-r), up to 100")
 	fs.Var(&extraArgs, "extra-arg", "additional flag passed to llama-bench, repeatable")
@@ -220,6 +221,7 @@ func runBenchSweep(ctx context.Context, e *env, args []string) error {
 		FlashAttn:   *flashAttn,
 		CacheTypeK:  *cacheTypeK,
 		CacheTypeV:  *cacheTypeV,
+		LoadMode:    *loadMode,
 		ExtraArgs:   strings.TrimSpace(strings.Join(extraArgs, " ")),
 	}
 	if spec.PromptTokens, err = parseUint32List(promptTokens, "prompt-tokens"); err != nil {
@@ -654,14 +656,39 @@ func renderBenchmarkRun(w io.Writer, b *v1.BenchmarkRun) {
 		section(w, "hardware")
 		var hRows [][]string
 		if hw.GetGpuSampled() {
+			utilStr := fmt.Sprintf("avg %.1f%% / peak %.1f%%", hw.GetGpuUtilAvgPct(), hw.GetGpuUtilPeakPct())
+			if hw.GetGpuSamplesActive() > 0 && hw.GetGpuSamplesActive() < hw.GetGpuSamplesTotal() {
+				utilStr = fmt.Sprintf("active %.1f%% / avg %.1f%% / peak %.1f%% (%d/%d active polls)",
+					hw.GetGpuUtilActiveAvgPct(), hw.GetGpuUtilAvgPct(), hw.GetGpuUtilPeakPct(),
+					hw.GetGpuSamplesActive(), hw.GetGpuSamplesTotal())
+			}
+			memStr := fmt.Sprintf("%.1f%%", hw.GetGpuMemUtilAvgPct())
+			if hw.GetGpuSamplesActive() > 0 && hw.GetGpuSamplesActive() < hw.GetGpuSamplesTotal() {
+				memStr = fmt.Sprintf("active %.1f%% / avg %.1f%%", hw.GetGpuMemUtilActiveAvgPct(), hw.GetGpuMemUtilAvgPct())
+			}
+			powerStr := fmt.Sprintf("%.1f W", hw.GetGpuPowerAvgWatts())
+			if hw.GetGpuPowerActiveAvgWatts() > 0 && hw.GetGpuSamplesActive() < hw.GetGpuSamplesTotal() {
+				powerStr = fmt.Sprintf("active %.1f W / avg %.1f W", hw.GetGpuPowerActiveAvgWatts(), hw.GetGpuPowerAvgWatts())
+			}
 			hRows = append(hRows,
-				[]string{"gpu util", fmt.Sprintf("avg %.1f%% / peak %.1f%%", hw.GetGpuUtilAvgPct(), hw.GetGpuUtilPeakPct())},
-				[]string{"gpu mem util", fmt.Sprintf("%.1f%%", hw.GetGpuMemUtilAvgPct())},
+				[]string{"gpu util", utilStr},
+				[]string{"gpu mem util", memStr},
 				[]string{"peak vram", estimate.Human(hw.GetGpuVramPeakBytes())},
-				[]string{"gpu power", fmt.Sprintf("%.1f W", hw.GetGpuPowerAvgWatts())},
+				[]string{"gpu power", powerStr},
 			)
-			if hw.GetPcieTxMbpsAvg() > 0 || hw.GetPcieRxMbpsAvg() > 0 {
-				hRows = append(hRows, []string{"pcie tx/rx", fmt.Sprintf("%.1f / %.1f MB/s", hw.GetPcieTxMbpsAvg(), hw.GetPcieRxMbpsAvg())})
+			if hw.GetPcieTxMbpsAvg() > 0 || hw.GetPcieRxMbpsAvg() > 0 || hw.GetPcieTxMbpsPeak() > 0 || hw.GetPcieRxMbpsPeak() > 0 {
+				pcieStr := fmt.Sprintf("%.1f / %.1f MB/s", hw.GetPcieTxMbpsAvg(), hw.GetPcieRxMbpsAvg())
+				if hw.GetPcieTxMbpsActiveAvg() > 0 || hw.GetPcieRxMbpsActiveAvg() > 0 {
+					pcieStr = fmt.Sprintf("active %.1f / %.1f MB/s (avg %.1f / %.1f, peak %.1f / %.1f)",
+						hw.GetPcieTxMbpsActiveAvg(), hw.GetPcieRxMbpsActiveAvg(),
+						hw.GetPcieTxMbpsAvg(), hw.GetPcieRxMbpsAvg(),
+						hw.GetPcieTxMbpsPeak(), hw.GetPcieRxMbpsPeak())
+				} else if hw.GetPcieTxMbpsPeak() > 0 || hw.GetPcieRxMbpsPeak() > 0 {
+					pcieStr = fmt.Sprintf("avg %.1f / %.1f MB/s (peak %.1f / %.1f)",
+						hw.GetPcieTxMbpsAvg(), hw.GetPcieRxMbpsAvg(),
+						hw.GetPcieTxMbpsPeak(), hw.GetPcieRxMbpsPeak())
+				}
+				hRows = append(hRows, []string{"pcie tx/rx", pcieStr})
 			}
 		}
 		if hw.GetPerfSampled() {

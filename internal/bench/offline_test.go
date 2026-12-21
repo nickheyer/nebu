@@ -647,3 +647,228 @@ func TestOfflineBorrowSlotRelaunchesOnTaskCancellation(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 }
+
+func TestOfflineSlotParamInheritanceLoadModeAndMmapWarning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script stub requires POSIX sh")
+	}
+	t.Setenv("NEBU_BENCH_SECRET_TEST", "should-not-leak")
+	ctx := context.Background()
+	dir := t.TempDir()
+	database := openTestDB(t)
+	blobs, err := store.Open(filepath.Join(dir, "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	weights := filepath.Join(dir, "chonk.gguf")
+	if err := os.WriteFile(weights, []byte("gguf"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := blobs.WriteManifest(&v1.StoredModel{
+		SourceId: "hf",
+		Repo:     "org/chonk",
+		Group:    "MXFP4",
+		FormatId: "gguf",
+		Path:     dir,
+		Artifacts: []*v1.StoredArtifact{{
+			Digest:   "sha256:1",
+			Path:     weights,
+			Artifact: &v1.Artifact{Path: "chonk.gguf", Role: v1.ArtifactRole_ARTIFACT_ROLE_WEIGHTS},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	writeHelpBench := func(name, helpText, argsFile, envFile string) string {
+		bin := filepath.Join(dir, name)
+		script := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "--help" ]; then
+  cat <<'HELP'
+%s
+HELP
+  exit 0
+fi
+printf '%%s\n' "$@" > %q
+env > %q
+cat <<'JSON'
+[{"build_commit":"abc123","n_batch":4096,"n_ubatch":512,"n_threads":4,"n_gpu_layers":99,"n_cpu_moe":39,"type_k":"q8_0","type_v":"q8_0","flash_attn":1,"n_prompt":0,"n_gen":128,"n_depth":0,"avg_ns":5000000000,"avg_ts":25.6,"stddev_ts":0.3}]
+JSON
+`, helpText, argsFile, envFile)
+		if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return bin
+	}
+
+	modernArgs := filepath.Join(dir, "modern.args")
+	modernEnv := filepath.Join(dir, "modern.env")
+	modernBin := writeHelpBench("llama-bench-modern", "  -lm, --load-mode <mode>\n  -mmp, --mmap <0|1>\n  -nopo, --no-op-offload <0|1>\n  --repack <0|1>\n", modernArgs, modernEnv)
+
+	legacyArgs := filepath.Join(dir, "legacy.args")
+	legacyEnv := filepath.Join(dir, "legacy.env")
+	legacyBin := writeHelpBench("llama-bench-legacy", "  -mmp, --mmap <0|1>\n", legacyArgs, legacyEnv)
+
+	if err := database.PutInstall(ctx, &v1.Install{
+		Id: "inst-modern", RuntimeId: "llamacpp", Kind: v1.InstallKind_INSTALL_KIND_BUILT,
+		Path: filepath.Join(dir, "llama-server"), Dir: dir, Facts: map[string]string{"bench": modernBin}, CreatedAt: timestamppb.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.PutInstall(ctx, &v1.Install{
+		Id: "inst-legacy", RuntimeId: "llamacpp", Kind: v1.InstallKind_INSTALL_KIND_BUILT,
+		Path: filepath.Join(dir, "llama-server"), Dir: dir, Facts: map[string]string{"bench": legacyBin}, CreatedAt: timestamppb.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &testProbe{
+		devices: []*v1.Device{
+			{Id: "GPU-0", Kind: v1.DeviceKind_DEVICE_KIND_GPU, Vendor: "nvidia", Name: "RTX PRO 6000", MemoryTotalBytes: 96 << 30, MemoryFreeBytes: 96 << 30, Facts: map[string]string{"index": "0", "numa_node": "0"}},
+		},
+		pools: []*v1.MemoryPool{
+			{Id: "GPU-0", Kind: v1.PoolKind_POOL_KIND_DEVICE, DeviceId: "GPU-0", TotalBytes: 96 << 30, FreeBytes: 96 << 30},
+		},
+		numa: &v1.NumaTopology{
+			Nodes:                 []*v1.NumaNode{{Id: 0, Cpus: []uint32{0, 1, 2, 3}, PhysicalCpus: []uint32{0, 1}}},
+			AllowedNodes:          []uint32{0},
+			AllowedCpus:           []uint32{0, 1, 2, 3},
+			CpuAffinityPermitted:  false,
+			MemoryPolicyPermitted: false,
+		},
+	}
+	prober := host.New([]host.Probe{probe}, nil, time.Minute)
+	bus := events.New()
+	work := tasks.New(ctx, discardLogger(), database, bus)
+	slot := &v1.Slot{
+		Id: "slot-chonk", Name: "chonk", RuntimeId: "llamacpp", InstallId: "inst-modern",
+		DeviceIds: []string{"GPU-0"},
+		Request:   &v1.RunRequest{SourceId: "hf", Repo: "org/chonk", Group: "MXFP4"},
+		Params: map[string]string{
+			"load_mode":          "none",
+			"flash_attn":         "on",
+			"cache_type_k":       "q8_0",
+			"cache_type_v":       "q8_0",
+			"n_batch":            "4096",
+			"kv_offload":         "off",
+			"op_offload":         "off",
+			"repack":             "off",
+			"split_mode":         "layer",
+			"env.GGML_TEST_FLAG": "42",
+		},
+		Affinity: &v1.Affinity{
+			CpuPolicy:         v1.CpuPolicy_CPU_POLICY_GPU_LOCAL,
+			MemoryPolicy:      v1.MemoryPolicy_MEMORY_POLICY_BIND,
+			PhysicalCoresOnly: true,
+		},
+	}
+
+	// Verify resolveOfflineEffective inherits slot params and auto-coordinates threads when ApplyCPU is true.
+	plan := &affinity.Plan{
+		Requested:    slot.GetAffinity(),
+		TargetNodes:  []uint32{0},
+		TargetCPUs:   []uint32{0, 1, 2, 3},
+		MemoryPolicy: v1.MemoryPolicy_MEMORY_POLICY_BIND,
+		ApplyCPU:     true,
+		ApplyMemory:  true,
+	}
+	eff := resolveOfflineEffective(&v1.OfflineSweepSpec{
+		CpuMoeLayers: []uint32{39, 37},
+	}, slot, nil, plan, nil)
+	if eff.loadMode != "none" || !eff.flashAttn || eff.cacheTypeK != "q8_0" || eff.cacheTypeV != "q8_0" || !eff.kvOffloadOff || !eff.opOffloadOff || !eff.repackOff || eff.splitMode != "layer" {
+		t.Fatalf("slot param inheritance incomplete: %+v", eff)
+	}
+	if len(eff.batches) != 1 || eff.batches[0] != 4096 {
+		t.Fatalf("expected inherited n_batch=4096, got %v", eff.batches)
+	}
+	if len(eff.threads) != 1 || eff.threads[0] != 4 {
+		t.Fatalf("expected affinity-coordinated threads=4, got %v", eff.threads)
+	}
+	if eff.env["GGML_TEST_FLAG"] != "42" {
+		t.Fatalf("expected inherited env.GGML_TEST_FLAG=42, got %v", eff.env)
+	}
+
+	// Verify modern llama-bench receives --load-mode none, --no-op-offload 1, --repack 0, and filtered env.
+	mgr := &Manager{
+		DB:       database,
+		Installs: &installs.Manager{DB: database},
+		Store:    blobs,
+		Host:     prober,
+		Tasks:    work,
+		Events:   bus,
+		Log:      discardLogger(),
+		MeasureAffinity: func(int) affinity.Observed {
+			return affinity.Observed{
+				CPUs:         "0-1",
+				MemoryPolicy: "bind:0",
+				MemoryNodes:  []*v1.NumaMemory{{Node: 0, Bytes: 150 << 30, AnonBytes: 150 << 30}},
+			}
+		},
+	}
+
+	// Run directly against modern install with explicit load_mode="none" and verify --load-mode none + no mmap warning.
+	runModern, taskModern, err := mgr.Run(ctx, &v1.RunBenchmarkRequest{
+		Offline: &v1.OfflineSweepSpec{
+			SourceId:  "hf",
+			Repo:      "org/chonk",
+			Group:     "MXFP4",
+			InstallId: "inst-modern",
+			LoadMode:  "none",
+			Affinity:  slot.GetAffinity(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run modern: %v", err)
+	}
+	if err := work.WaitOK(ctx, taskModern.GetId()); err != nil {
+		t.Fatalf("modern sweep failed: %v", err)
+	}
+	gotModern, _ := mgr.Get(ctx, runModern.GetId())
+	rawModernArgs, _ := os.ReadFile(modernArgs)
+	if !strings.Contains(strings.ReplaceAll(string(rawModernArgs), "\n", " "), "--load-mode none") {
+		t.Fatalf("expected --load-mode none in modern args, got %q", string(rawModernArgs))
+	}
+	rawModernEnv, _ := os.ReadFile(modernEnv)
+	if strings.Contains(string(rawModernEnv), "NEBU_BENCH_SECRET_TEST") {
+		t.Fatalf("daemon NEBU_* env var leaked into llama-bench")
+	}
+	for _, w := range gotModern.GetAffinityReport().GetWarnings() {
+		if strings.Contains(w, "mmap") {
+			t.Fatalf("unexpected mmap warning when load_mode=none: %v", gotModern.GetAffinityReport().GetWarnings())
+		}
+	}
+	if gotModern.GetAffinityReport().GetPeakRssBytes() != (150 << 30) {
+		t.Fatalf("peak_rss_bytes = %d, want %d", gotModern.GetAffinityReport().GetPeakRssBytes(), uint64(150<<30))
+	}
+
+	// Run against legacy install with load_mode="none" and verify -mmp 0 fallback.
+	_, taskLegacy, err := mgr.Run(ctx, &v1.RunBenchmarkRequest{
+		Offline: &v1.OfflineSweepSpec{
+			SourceId:  "hf",
+			Repo:      "org/chonk",
+			Group:     "MXFP4",
+			InstallId: "inst-legacy",
+			LoadMode:  "none",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run legacy: %v", err)
+	}
+	if err := work.WaitOK(ctx, taskLegacy.GetId()); err != nil {
+		t.Fatalf("legacy sweep failed: %v", err)
+	}
+	rawLegacyArgs, _ := os.ReadFile(legacyArgs)
+	if !strings.Contains(strings.ReplaceAll(string(rawLegacyArgs), "\n", " "), "-mmp 0") {
+		t.Fatalf("expected -mmp 0 fallback in legacy args, got %q", string(rawLegacyArgs))
+	}
+
+	// Verify offlineMmapWarning triggers on bind/preferred + mmap and clears when disabled.
+	if w := offlineMmapWarning(plan, "mmap", []string{"-m", weights, "-mmp", "1"}); w == "" {
+		t.Fatal("expected NUMA + mmap warning for bind + mmap")
+	}
+	if w := offlineMmapWarning(plan, "none", []string{"-m", weights, "-mmp", "0"}); w != "" {
+		t.Fatalf("unexpected warning when load_mode=none: %q", w)
+	}
+	if w := offlineMmapWarning(plan, "", []string{"-m", weights, "--mmap", "0"}); w != "" {
+		t.Fatalf("unexpected warning when --mmap 0 in extra_args: %q", w)
+	}
+}

@@ -309,6 +309,17 @@ func renderAffinityReport(w io.Writer, aff *v1.AffinityReport) {
 	if len(aff.GetMemoryNodes()) > 0 {
 		affRows = append(affRows, []string{"local memory", fmt.Sprintf("%.1f%% (anon %.1f%%)", aff.GetLocalMemoryRatio()*100, aff.GetLocalAnonRatio()*100)})
 	}
+	if aff.GetPeakRssBytes() > 0 {
+		peakStr := fmt.Sprintf("%s (%.1f%% local", estimate.Human(aff.GetPeakRssBytes()), aff.GetPeakRssLocalRatio()*100)
+		if aff.GetMinLocalRatioAfterWarmup() > 0 {
+			peakStr += fmt.Sprintf(", min post-warmup %.1f%%", aff.GetMinLocalRatioAfterWarmup()*100)
+		}
+		if aff.GetResidencySamples() > 0 {
+			peakStr += fmt.Sprintf(", %d samples", aff.GetResidencySamples())
+		}
+		peakStr += ")"
+		affRows = append(affRows, []string{"peak rss", peakStr})
+	}
 	if aff.GetDetail() != "" {
 		affRows = append(affRows, []string{"detail", aff.GetDetail()})
 	}

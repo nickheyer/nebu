@@ -4,16 +4,18 @@ package bench
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
@@ -27,6 +29,7 @@ type perfHandle struct {
 	unavailableReason string
 	warnings          []string
 
+	native   *nativePerfHandle
 	cmd      *exec.Cmd
 	stderr   bytes.Buffer
 	cancel   context.CancelFunc
@@ -34,28 +37,77 @@ type perfHandle struct {
 	stopOnce sync.Once
 }
 
-func probePerf(ctx context.Context, perfBin string) (string, string) {
-	binName := cmp.Or(perfBin, "perf")
-	binPath, err := exec.LookPath(binName)
-	if err != nil {
-		return "", fmt.Sprintf("%s binary not found in PATH", binName)
+func findPerfBinary(explicit string) string {
+	if explicit != "" {
+		p, err := exec.LookPath(explicit)
+		if err != nil {
+			return ""
+		}
+		return p
 	}
+	if p, err := exec.LookPath("perf"); err == nil {
+		return p
+	}
+	candidates := []string{
+		"/usr/bin/perf",
+		"/usr/sbin/perf",
+		"/usr/local/bin/perf",
+		"/run/current-system/sw/bin/perf",
+	}
+	var uts unix.Utsname
+	if unix.Uname(&uts) == nil {
+		rel := unix.ByteSliceToString(uts.Release[:])
+		if rel != "" {
+			candidates = append(candidates, filepath.Join("/usr/lib/linux-tools-"+rel, "perf"))
+			candidates = append(candidates, filepath.Join("/usr/lib/linux-tools", rel, "perf"))
+		}
+	}
+	for _, cand := range candidates {
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return cand
+		}
+	}
+	if matches, err := filepath.Glob("/usr/lib/linux-tools*/perf"); err == nil {
+		for _, cand := range matches {
+			if info, err := os.Stat(cand); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func probePerfCLI(ctx context.Context, binPath string) (events string, warning string, reason string) {
 	paranoid := readPerfParanoid()
 
-	pctx, cancel := context.WithTimeout(ctx, perfProbeTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(pctx, binPath, "stat", "-x", ",", "-e", "cycles,instructions", "--", "true")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	err = cmd.Run()
-	out := strings.TrimSpace(stderr.String())
-	if err != nil {
-		return "", formatPerfUnavailable(paranoid, out, err)
+	tryProbe := func(probeEvents string) (string, error, bool) {
+		pctx, cancel := context.WithTimeout(ctx, perfProbeTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(pctx, binPath, "stat", "-x", ",", "-e", probeEvents, "--", "true")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		out := strings.TrimSpace(stderr.String())
+		if err != nil {
+			return out, err, false
+		}
+		counters, ok := parsePerfCSV(out)
+		return out, nil, ok && len(counters) > 0
 	}
-	if counters, ok := parsePerfCSV(out); !ok || len(counters) == 0 {
-		return "", formatPerfUnavailable(paranoid, out, nil)
+
+	out, err, ok := tryProbe("cycles,instructions")
+	if ok {
+		return perfEvents, "", ""
 	}
-	return binPath, ""
+	// Under default Linux perf_event_paranoid=2, user-space (:u) events succeed where kernel+user fail.
+	if _, _, okUser := tryProbe("cycles:u,instructions:u"); okUser {
+		warn := "collected user-space (:u) CPU PMU counters because kernel counters are restricted"
+		if paranoid != "" {
+			warn = fmt.Sprintf("collected user-space (:u) CPU PMU counters (perf_event_paranoid=%s restricts kernel counters)", paranoid)
+		}
+		return perfUserEvents, warn, ""
+	}
+	return "", "", formatPerfUnavailable(paranoid, out, err)
 }
 
 func readPerfParanoid() string {
@@ -69,7 +121,7 @@ func readPerfParanoid() string {
 func formatPerfUnavailable(paranoid, stderr string, err error) string {
 	lower := strings.ToLower(stderr)
 	if paranoid != "" && (strings.Contains(lower, "paranoid") || strings.Contains(lower, "permission") || strings.Contains(lower, "access to performance") || strings.Contains(lower, "not permitted")) {
-		return fmt.Sprintf("perf stat blocked by kernel permissions (perf_event_paranoid=%s; lower to <=1 or grant CAP_PERFMON)", paranoid)
+		return fmt.Sprintf("perf stat blocked by kernel permissions (perf_event_paranoid=%s; lower to <=2 for user-space counters or grant CAP_PERFMON)", paranoid)
 	}
 	if strings.Contains(lower, "<not supported>") {
 		return "hardware PMU counters are not supported in this environment"
@@ -103,16 +155,41 @@ func startPerf(ctx context.Context, perfBin string, pid int) *perfHandle {
 	if pid <= 0 {
 		return &perfHandle{unavailableReason: "no target process PID available for perf stat"}
 	}
-	binPath, reason := probePerf(ctx, perfBin)
+
+	// If no explicit perf binary override was set and perf is not installed, use Linux perf_event_open directly.
+	binPath := findPerfBinary(perfBin)
+	if binPath == "" {
+		if perfBin != "" {
+			return &perfHandle{unavailableReason: fmt.Sprintf("%s binary not found in PATH", perfBin)}
+		}
+		native, reason := startNativePerf(pid)
+		if reason != "" {
+			return &perfHandle{unavailableReason: reason}
+		}
+		return &perfHandle{native: native}
+	}
+
+	events, warn, reason := probePerfCLI(ctx, binPath)
 	if reason != "" {
+		// If the discovered system perf binary failed (for example, kernel-version wrapper mismatch),
+		// fall back to native perf_event_open when no explicit binary override was forced.
+		if perfBin == "" {
+			if native, nreason := startNativePerf(pid); nreason == "" {
+				return &perfHandle{native: native}
+			}
+		}
 		return &perfHandle{unavailableReason: reason}
 	}
+
 	pctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	cmd := exec.CommandContext(pctx, binPath, "stat", "-x", ",", "-e", perfEvents, "-p", strconv.Itoa(pid))
+	cmd := exec.CommandContext(pctx, binPath, "stat", "-x", ",", "-e", events, "-p", strconv.Itoa(pid))
 	h := &perfHandle{
 		cmd:    cmd,
 		cancel: cancel,
 		done:   make(chan struct{}),
+	}
+	if warn != "" {
+		h.warnings = append(h.warnings, warn)
 	}
 	cmd.Stderr = &h.stderr
 	if err := cmd.Start(); err != nil {
@@ -136,6 +213,13 @@ func (h *perfHandle) stop(summary *v1.BenchmarkHardwareSummary) {
 		summary.Warnings = append(summary.Warnings, h.warnings...)
 		return
 	}
+	if h.native != nil {
+		h.stopOnce.Do(func() {
+			h.native.stop(summary)
+		})
+		summary.Warnings = append(summary.Warnings, h.warnings...)
+		return
+	}
 	h.stopOnce.Do(func() {
 		if h.cmd != nil && h.cmd.Process != nil {
 			_ = h.cmd.Process.Signal(syscall.SIGINT)
@@ -148,6 +232,7 @@ func (h *perfHandle) stop(summary *v1.BenchmarkHardwareSummary) {
 		}
 		h.cancel()
 	})
+	summary.Warnings = append(summary.Warnings, h.warnings...)
 	counters, ok := parsePerfCSV(h.stderr.String())
 	if !ok {
 		summary.PerfSampled = false

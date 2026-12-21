@@ -24,6 +24,8 @@ import (
 	"github.com/nickheyer/nebu/internal/gateway"
 	"github.com/nickheyer/nebu/internal/instances"
 	"github.com/nickheyer/nebu/internal/tasks"
+	"github.com/nickheyer/nebu/pkg/affinity"
+	"github.com/nickheyer/nebu/pkg/estimate"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 )
 
@@ -53,6 +55,7 @@ type onlinePrepared struct {
 	endpoint     string
 	label        string
 	devices      []*v1.Device
+	affPlan      *affinity.Plan
 }
 
 type sseChatChunk struct {
@@ -224,6 +227,11 @@ func (m *Manager) prepareOnline(ctx context.Context, spec *v1.OnlineBenchmarkSpe
 				devIDs = prep.slot.GetDeviceIds()
 			}
 			prep.devices = selectProfileDevices(prof, devIDs)
+			if affinity.Enabled(run.GetAffinity()) {
+				if plan, rerr := affinity.Resolve(run.GetAffinity(), prof.GetNuma(), prep.devices); rerr == nil {
+					prep.affPlan = plan
+				}
+			}
 		}
 	}
 	return prep, nil
@@ -400,6 +408,11 @@ func (m *Manager) runOnline(ctx context.Context, h *tasks.Handle, run *v1.Benchm
 		}
 	}
 
+	var residency *residencyTracker
+	if prep.affPlan != nil && prep.instance != nil && prep.instance.GetPid() > 0 {
+		residency = startResidencyTracker(prep.affPlan, m.measureAffinity, int(prep.instance.GetPid()), 500*time.Millisecond)
+	}
+
 	hw := newHardwareSession(run.GetHardwareOptions(), m.NvidiaSMIBin, m.PerfBin, prep.devices)
 	if hw != nil {
 		hw.startGPU(ctx)
@@ -427,10 +440,16 @@ func (m *Manager) runOnline(ctx context.Context, h *tasks.Handle, run *v1.Benchm
 
 	for _, c := range prep.cases {
 		if err := ctx.Err(); err != nil {
+			if residency != nil {
+				residency.stopAndEvaluate(affinity.Applied{})
+			}
 			return err
 		}
 		trial, caseExtras, caseRaw, err := m.runOnlineCase(ctx, h, prep, c, &doneSteps, totalSteps)
 		if err != nil {
+			if residency != nil {
+				residency.stopAndEvaluate(affinity.Applied{})
+			}
 			return err
 		}
 		run.Trials = append(run.Trials, trial)
@@ -442,6 +461,41 @@ func (m *Manager) runOnline(ctx context.Context, h *tasks.Handle, run *v1.Benchm
 
 	if hw != nil {
 		run.Hardware = hw.stop()
+	}
+
+	if residency != nil {
+		prev := run.GetAffinityReport()
+		applied := affinity.Applied{
+			CPU:    prev.GetCpuAffinityApplied(),
+			Memory: prev.GetMemoryPolicyApplied(),
+		}
+		if report := residency.stopAndEvaluate(applied); report != nil {
+			for _, w := range prev.GetWarnings() {
+				if !slices.Contains(report.Warnings, w) {
+					report.Warnings = append(report.Warnings, w)
+				}
+			}
+			run.AffinityReport = report
+			if len(report.GetMemoryNodes()) > 0 {
+				kept := make([]*v1.Measurement, 0, len(run.Measurements)+len(report.GetMemoryNodes()))
+				for _, meas := range run.Measurements {
+					if !strings.HasPrefix(meas.GetKey(), "host.numa.node") {
+						kept = append(kept, meas)
+					}
+				}
+				for _, nm := range report.GetMemoryNodes() {
+					if nm.GetBytes() == 0 {
+						continue
+					}
+					kept = append(kept, &v1.Measurement{
+						Key:   fmt.Sprintf("host.numa.node%d", nm.GetNode()),
+						Bytes: nm.GetBytes(),
+						Line:  fmt.Sprintf("anon %s, file %s", estimate.Human(nm.GetAnonBytes()), estimate.Human(nm.GetFileBytes())),
+					})
+				}
+				run.Measurements = kept
+			}
+		}
 	}
 
 	if prep.endpoint != "" {
