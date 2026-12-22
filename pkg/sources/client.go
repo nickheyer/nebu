@@ -84,6 +84,8 @@ type Catalog struct {
 	StreamUsage bool
 	// Whether a provider of models refuses a body naming stream_options, its schema taking no field but its own
 	NoStreamOptions bool
+	// Responses configures OpenAI Responses API routing for requests under this provider, nil when chats use chat completions.
+	Responses *Responses
 
 	API API
 }

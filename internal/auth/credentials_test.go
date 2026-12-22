@@ -326,19 +326,23 @@ func TestSignInByRedirect(t *testing.T) {
 	}
 }
 
-// A sign-in a provider serves over the Responses API alone says so with what its requests are held to, while a key for the
-// same provider, and a credential of a provider serving every path, hold a request to nothing
+// Sign-ins served over the Responses API alone report Only with their rules, OpenAI API keys report Responses chat
+// routing without Only, and providers serving chats over chat completions report nil
 func TestSignInsServedOverResponsesAlone(t *testing.T) {
 	c := openCredentials(t)
 	signIn, key := v1.CredentialKind_CREDENTIAL_KIND_SIGN_IN, v1.CredentialKind_CREDENTIAL_KIND_KEY
 	plan := c.Responses(&v1.ProviderCredential{SourceId: "openai", Kind: signIn})
-	if plan == nil || plan.Namespace == "" {
-		t.Fatalf("a ChatGPT plan sign-in is held to %+v, want the Responses API alone with tools in a namespace", plan)
+	if plan == nil || !plan.Only || plan.Namespace == "" {
+		t.Fatalf("a ChatGPT plan sign-in is held to %+v, want Only with tools in a namespace", plan)
 	}
-	if codex := c.Responses(&v1.ProviderCredential{SourceId: "codex", Kind: signIn}); codex == nil || codex.Instructions == "" || codex.Namespace != "" {
-		t.Fatalf("a Codex sign-in is held to %+v, want the Responses API alone with instructions on every request", codex)
+	if codex := c.Responses(&v1.ProviderCredential{SourceId: "codex", Kind: signIn}); codex == nil || !codex.Only || codex.Instructions == "" || codex.Namespace != "" {
+		t.Fatalf("a Codex sign-in is held to %+v, want Only with instructions on every request", codex)
 	}
-	for _, cred := range []*v1.ProviderCredential{{SourceId: "openai", Kind: key}, {SourceId: "anthropic", Kind: key}, {SourceId: "openrouter", Kind: key}, {SourceId: "gone", Kind: signIn}} {
+	apiKey := c.Responses(&v1.ProviderCredential{SourceId: "openai", Kind: key})
+	if apiKey == nil || apiKey.Only || apiKey.Namespace != "" || apiKey.Instructions != "" {
+		t.Fatalf("an OpenAI API key is held to %+v, want Responses chat routing without Only, namespace, or forced instructions", apiKey)
+	}
+	for _, cred := range []*v1.ProviderCredential{{SourceId: "anthropic", Kind: key}, {SourceId: "openrouter", Kind: key}, {SourceId: "gone", Kind: signIn}} {
 		if got := c.Responses(cred); got != nil {
 			t.Fatalf("a %v for %s is held to %+v", cred.GetKind(), cred.GetSourceId(), got)
 		}

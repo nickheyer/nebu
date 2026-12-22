@@ -234,7 +234,7 @@ func (x *exchange) reset(before *v1.Trace) {
 	}
 	x.plan.close()
 	x.uncount()
-	x.in, x.dec, x.pool, x.credential, x.served, x.resp, x.sent = nil, nil, datalayer.Pool{}, nil, nil, framework.Response{}, nil
+	x.in, x.dec, x.pool, x.credential, x.served, x.resp, x.sent, x.sentPath = nil, nil, datalayer.Pool{}, nil, nil, framework.Response{}, nil, ""
 	x.plan, x.changed, x.emulate, x.prompts, x.runtime, x.upstream, x.rejected = nil, false, false, nil, nil, v1.ApiFlavor_API_FLAVOR_UNSPECIFIED, false
 }
 
@@ -452,7 +452,7 @@ func (x *exchange) finish() {
 		// A chat or a prompt streamed to its end over the API stream_options belongs to, with no usage named
 		generated := x.t.GetKind() == v1.TraceKind_TRACE_KIND_CHAT || x.t.GetKind() == v1.TraceKind_TRACE_KIND_GENERATE
 		if in == 0 && out == 0 && generated && x.t.GetStream() && x.t.GetError() == "" && x.t.GetStatus() == http.StatusOK && x.r.Context().Err() == nil &&
-			x.upstream == v1.ApiFlavor_API_FLAVOR_OPENAI && x.r.URL.Path != chat.OpenAIResponses && x.responsesOnly() == nil {
+			x.upstream == v1.ApiFlavor_API_FLAVOR_OPENAI && x.r.URL.Path != chat.OpenAIResponses && x.sentPath != chat.OpenAIResponses {
 			x.usageMissing()
 		}
 	}
@@ -492,12 +492,12 @@ func (x *exchange) received(ctx context.Context, resp *http.Response, ep datalay
 	return x.dir.ResponseReceived(ctx, x.dec, &x.resp, x.w.Header())
 }
 
-// The upstream protocol's codec: the one for the Responses API alone when the provider serves the decision's credential
-// nothing else, and one without native Responses or a tokenizer endpoint when the pool speaks gRPC
+// The upstream protocol's codec: the Responses API codec when the provider routes the decision's credential there,
+// and one without native Responses or a tokenizer endpoint when the pool speaks gRPC
 func (x *exchange) runtimeCodec() chat.Runtime {
 	rt := chat.RuntimeOf(x.upstream)
-	if rules := x.responsesOnly(); rules != nil {
-		rt = chat.ResponsesOnly(chat.ResponsesRules{Namespace: rules.Namespace, Instructions: rules.Instructions})
+	if rules := x.responses(); rules != nil {
+		rt = chat.Responses(chat.ResponsesRules{Only: rules.Only, Namespace: rules.Namespace, Instructions: rules.Instructions})
 	}
 	if x.pool.AppProtocol == datalayer.AppProtocolGRPC {
 		return grpcCodec{rt}
@@ -505,9 +505,9 @@ func (x *exchange) runtimeCodec() chat.Runtime {
 	return rt
 }
 
-// What the decision's credential holds requests to when its provider serves it over the Responses API alone, nil for a
-// pool no provider serves and a credential served every path
-func (x *exchange) responsesOnly() *sources.Responses {
+// What the decision's credential holds requests to when its provider routes chats or sign-ins over the Responses API,
+// nil for a pool no provider serves and a credential served chats over chat completions
+func (x *exchange) responses() *sources.Responses {
 	if x.credential == nil || x.upstream != v1.ApiFlavor_API_FLAVOR_OPENAI {
 		return nil
 	}
@@ -535,7 +535,7 @@ type grpcCodec struct{ chat.Runtime }
 
 func (c grpcCodec) Traits() chat.Traits {
 	t := c.Runtime.Traits()
-	t.Responses, t.TokenizePath = false, ""
+	t.Responses, t.ResponsesChat, t.TokenizePath = false, false, ""
 	return t
 }
 
@@ -557,8 +557,12 @@ func (x *exchange) chat(ctx context.Context) {
 	creq, err := x.chatRequest()
 	native := same && !relay && !tokens && (x.r.URL.Path != chat.OpenAIResponses || traits.Responses)
 	// A provider serving the Responses API alone takes no other request as it is, and of those only one asking for the
-	// stream it answers with, a whole answer being gathered from that stream
+	// stream it answers with, a whole answer being gathered from that stream. A provider serving chats over Responses
+	// renders chat completions for /v1/responses while passing /v1/responses, embeddings, raw completions, audio chats,
+	// and multi-choice requests through as sent.
 	if traits.ResponsesOnly && (x.r.URL.Path != chat.OpenAIResponses || err == nil && !creq.Stream) {
+		native = false
+	} else if traits.ResponsesChat && x.kind == chat.Chat && x.r.URL.Path != chat.OpenAIResponses && (err != nil || (!chat.HasAudio(creq) && creq.N <= 1)) {
 		native = false
 	}
 	if err != nil {
@@ -699,7 +703,7 @@ func (x *exchange) passthrough(ctx context.Context, creq *chat.Request) {
 	if doc != nil {
 		body = doc.Bytes()
 	}
-	x.sent = body
+	x.sent, x.sentPath = body, x.r.URL.Path
 	stream := doc != nil && doc.Stream()
 	x.t.Stream = stream
 	out := &upstream{method: x.r.Method, path: x.r.URL.Path, query: x.r.URL.RawQuery, body: body, doc: doc, stream: stream, header: x.runtimeHeaders()}
@@ -875,6 +879,61 @@ func (x *exchange) usageMissing() {
 	if _, said := x.g.usageWarned.LoadOrStore(key, true); !said {
 		x.g.log.Warn("provider names no usage for its streams, which count toward no token budget of the credentials they go under", "source", x.credential.GetSourceId(), "stream_options_refused", state == optionsRefused)
 	}
+}
+
+// How long a refusal of reasoning.summary stands in memory for a credential and model before trying again
+const summaryRefuseFor = time.Hour
+
+func (x *exchange) summaryKey() string {
+	if x.credential == nil || x.dec == nil {
+		return ""
+	}
+	return x.credential.GetId() + "\x00" + x.dec.TargetModel
+}
+
+// Reports whether this credential and model recently refused reasoning.summary
+func (x *exchange) reasoningSummaryRefused() bool {
+	key := x.summaryKey()
+	if key == "" {
+		return false
+	}
+	until, ok := x.g.noSummary.Load(key)
+	if !ok {
+		return false
+	}
+	if x.g.clock.Now().Before(until.(time.Time)) {
+		return true
+	}
+	x.g.noSummary.Delete(key)
+	return false
+}
+
+// Remembers that this credential and model refused reasoning.summary, omitting it for a while
+func (x *exchange) reasoningSummaryRefusedBy() {
+	key := x.summaryKey()
+	if key == "" {
+		return
+	}
+	x.g.noSummary.Store(key, x.g.clock.Now().Add(summaryRefuseFor))
+	x.g.log.Warn("provider refused reasoning.summary, omitting summary for this credential and model for now", "source", x.credential.GetSourceId(), "model", x.dec.TargetModel)
+}
+
+// Reports whether a 400 error body specifically refuses reasoning.summary (for example an unverified organization)
+func summaryRefused(raw []byte) bool {
+	var body struct {
+		Error struct {
+			Message string `json:"message"`
+			Param   string `json:"param"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &body) != nil {
+		return false
+	}
+	if body.Error.Param == "reasoning.summary" {
+		return true
+	}
+	msg := strings.ToLower(body.Error.Message)
+	return strings.Contains(msg, "reasoning.summary") || strings.Contains(msg, "reasoning summar")
 }
 
 // Copies an answer to the client chunk by chunk through the director, flushing streams with keepalives
@@ -1098,7 +1157,7 @@ func (x *exchange) countWith(ctx context.Context, creq *chat.Request) (int, int,
 	if err != nil {
 		return 0, 0, err
 	}
-	x.sent = body
+	x.sent, x.sentPath = body, path
 	res, status, err := x.call(ctx, creq, path, body)
 	if err != nil {
 		return 0, status, err
@@ -1112,7 +1171,7 @@ func (x *exchange) countGenerated(ctx context.Context, gen *chat.Request) (int, 
 	if err != nil {
 		return 0, err
 	}
-	x.sent = body
+	x.sent, x.sentPath = body, path
 	res, _, err := x.call(ctx, gen, path, body)
 	if err != nil {
 		return 0, err

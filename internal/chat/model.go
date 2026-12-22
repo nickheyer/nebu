@@ -63,6 +63,8 @@ type Request struct {
 	IncludeUsage bool
 	// Whether the upstream takes no body naming stream_options, a stream rendered for it then asking for no usage chunk
 	NoStreamOptions bool
+	// Whether rendered Responses API requests omit reasoning.summary, as when an API key's organization is not verified for summaries
+	NoReasoningSummary bool
 	// Whether the answer goes out in the OpenAI Responses shape rather than chat completions
 	Responses bool
 	Tools     []Tool

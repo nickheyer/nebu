@@ -151,8 +151,110 @@ func TestResponsesOnlyRefusals(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	if tr := rt.Traits(); !tr.ResponsesOnly || !tr.Responses || tr.Choices || tr.TokenizePath != "" {
+	if tr := rt.Traits(); !tr.ResponsesOnly || !tr.Responses || !tr.ResponsesChat || tr.Choices || tr.TokenizePath != "" {
 		t.Fatalf("traits %+v", tr)
+	}
+}
+
+// An API-key provider serving chats over Responses keeps max_output_tokens, non-streaming, flat top-level tools, and
+// API-key extras, drops temperature/top_p only when reasoning is active, clamps translated small max_tokens to 16, and
+// omits reasoning.summary when asked
+func TestResponsesAPIKeyRendersAChat(t *testing.T) {
+	rt := Responses(ResponsesRules{})
+	if tr := rt.Traits(); tr.ResponsesOnly || !tr.Responses || !tr.ResponsesChat || !tr.Choices || tr.TokenizePath != "" {
+		t.Fatalf("traits %+v", tr)
+	}
+	render := func(path, body string, mutate func(*Request)) (string, map[string]any) {
+		t.Helper()
+		req, err := (openai{}).Parse(path, []byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mutate != nil {
+			mutate(req)
+		}
+		to, out, err := rt.Render(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(out, &doc); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		return to, doc
+	}
+
+	to, doc := render(OpenAIChat, planChat, nil)
+	if to != OpenAIResponses || doc["model"] != "gpt" || doc["store"] != false || doc["stream"] != false || doc["max_output_tokens"] != float64(64) || doc["instructions"] != "be brief\n\nand kind" {
+		t.Fatalf("head %s %v", to, doc)
+	}
+	if _, hasTemp := doc["temperature"]; hasTemp {
+		t.Fatalf("temperature should be omitted when reasoning_effort is active: %v", doc["temperature"])
+	}
+	if _, hasTopP := doc["top_p"]; hasTopP {
+		t.Fatalf("top_p should be omitted when reasoning_effort is active: %v", doc["top_p"])
+	}
+	if meta, _ := json.Marshal(doc["metadata"]); string(meta) != `{"k":"v"}` {
+		t.Fatalf("metadata %s", meta)
+	}
+	if tools, _ := json.Marshal(doc["tools"]); string(tools) != `[`+
+		`{"description":"Reads","name":"read","parameters":{"type":"object"},"strict":true,"type":"function"},`+
+		`{"name":"now","parameters":{"properties":{},"type":"object"},"strict":false,"type":"function"}]` {
+		t.Fatalf("flat tools %s", tools)
+	}
+	if reasoning, _ := json.Marshal(doc["reasoning"]); string(reasoning) != `{"effort":"high","summary":"auto"}` {
+		t.Fatalf("reasoning %s", reasoning)
+	}
+
+	// NoReasoningSummary drops summary while keeping effort
+	_, noSum := render(OpenAIChat, planChat, func(r *Request) { r.NoReasoningSummary = true })
+	if reasoning, _ := json.Marshal(noSum["reasoning"]); string(reasoning) != `{"effort":"high"}` {
+		t.Fatalf("no summary reasoning %s", reasoning)
+	}
+
+	// Without active reasoning, temperature and top_p pass through and translated max_tokens < 16 clamps to 16
+	_, plain := render(OpenAIChat, `{"model":"gpt","messages":[{"role":"user","content":"hi"}],"max_tokens":8,"temperature":0.4,"top_p":0.8,"service_tier":"flex","stream":true}`, nil)
+	if plain["stream"] != true || plain["max_output_tokens"] != float64(16) || plain["temperature"] != 0.4 || plain["top_p"] != 0.8 || plain["service_tier"] != "flex" {
+		t.Fatalf("plain %v", plain)
+	}
+	if _, hasReasoning := plain["reasoning"]; hasReasoning {
+		t.Fatalf("reasoning sent when unasked: %v", plain["reasoning"])
+	}
+
+	// reasoning_effort=none keeps temperature/top_p and sends reasoning without summary
+	_, noneEffort := render(OpenAIChat, `{"model":"gpt","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"none","temperature":0.5}`, nil)
+	if noneEffort["temperature"] != 0.5 {
+		t.Fatalf("temperature dropped for reasoning_effort=none: %v", noneEffort)
+	}
+	if reasoning, _ := json.Marshal(noneEffort["reasoning"]); string(reasoning) != `{"effort":"none"}` {
+		t.Fatalf("none effort reasoning %s", reasoning)
+	}
+
+	// A Responses request keeps its own max_output_tokens without clamping
+	_, own := render(OpenAIResponses, `{"model":"gpt","input":"hi","max_output_tokens":9,"stream":false}`, nil)
+	if own["max_output_tokens"] != float64(9) || own["stream"] != false {
+		t.Fatalf("own responses %v", own)
+	}
+}
+
+// An API-key provider serving chats over Responses still delegates embeddings, raw completions, audio chats, and n>1
+// requests to their native OpenAI paths
+func TestResponsesAPIKeyDelegatesNonResponsesRequests(t *testing.T) {
+	rt := Responses(ResponsesRules{})
+	for name, c := range map[string]struct{ path, body, wantPath string }{
+		"embeddings": {OpenAIEmbeddings, `{"model":"m","input":"a"}`, OpenAIEmbeddings},
+		"raw prompt": {OpenAICompletions, `{"model":"m","prompt":"a"}`, OpenAICompletions},
+		"choices":    {OpenAIChat, `{"model":"m","n":2,"messages":[{"role":"user","content":"a"}]}`, OpenAIChat},
+		"audio":      {OpenAIChat, mixedChat(), OpenAIChat},
+	} {
+		req, err := (openai{}).Parse(c.path, []byte(c.body))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, _, err := rt.Render(req)
+		if err != nil || got != c.wantPath {
+			t.Fatalf("%s: rendered to %q err=%v, want %q", name, got, err, c.wantPath)
+		}
 	}
 }
 

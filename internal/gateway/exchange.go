@@ -104,8 +104,9 @@ type exchange struct {
 	pool     datalayer.Pool
 	// The prompt encoder of a tokens in tokens out request, the last encoded prompt's ids kept for the send
 	prompts *promptMemo
-	// The last body sent upstream, kept for the trace of a recorded request
-	sent []byte
+	// The last body and path sent upstream, kept for the trace of a recorded request and stream_options accounting
+	sent     []byte
+	sentPath string
 	dir  requestcontrol.Director
 	dec  *requestcontrol.Decision
 	t    *v1.Trace

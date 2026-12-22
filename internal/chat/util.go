@@ -172,11 +172,19 @@ func hasTokens(parts []Part) bool {
 	return slices.ContainsFunc(parts, func(p Part) bool { return p.Type == "tokens" })
 }
 
-func noAudio(c *Request, takes string) error {
+// Reports whether any turn carries audio parts
+func HasAudio(c *Request) bool {
 	for _, m := range c.Messages {
 		if slices.ContainsFunc(m.Parts, func(p Part) bool { return p.Type == "audio" }) {
-			return bad("%s takes no audio, so input_audio parts reach only a runtime serving OpenAI chat completions", takes)
+			return true
 		}
+	}
+	return false
+}
+
+func noAudio(c *Request, takes string) error {
+	if HasAudio(c) {
+		return bad("%s takes no audio, so input_audio parts reach only a runtime serving OpenAI chat completions", takes)
 	}
 	return nil
 }

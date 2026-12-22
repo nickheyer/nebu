@@ -32,7 +32,7 @@ var openai = modelCatalog(v1.SourceKind_SOURCE_KIND_OPENAI, "openai", "OpenAI", 
 		JWKS:      "https://auth.openai.com/.well-known/jwks.json",
 		Issuer:    "https://auth.openai.com",
 		Revoke:    "https://auth.openai.com/api/accounts/oauth/revoke",
-		Responses: &Responses{Namespace: "functions"},
+		Responses: &Responses{Only: true, Namespace: "functions"},
 	},
 })
 
@@ -42,6 +42,9 @@ func init() {
 	// A stream names its usage only when asked through stream_options,
 	// https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
 	openai.StreamUsage = true
+	// OpenAI requires /v1/responses to combine reasoning_effort with function tools on newer reasoning models, while API
+	// keys keep full access to embeddings, raw completions, non-streaming responses, and max_output_tokens.
+	openai.Responses = &Responses{}
 	// "Supported values are model-dependent and can include none, minimal, low, medium, high, xhigh, and max", and the
 	// listing names none of them for a model: https://developers.openai.com/api/docs/guides/reasoning
 	openai.Efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}

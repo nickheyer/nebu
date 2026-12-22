@@ -159,17 +159,17 @@ func (c *Credentials) StreamOptions(sourceID string) (asks, refuses bool, server
 	return cat.StreamUsage, cat.NoStreamOptions, src.Spec().GetConfig()["endpoint"]
 }
 
-// What requests under the credential are held to when its provider serves a sign-in over the Responses API alone, nil for
-// a key and for a sign-in its provider serves every path of its API
+// What requests under the credential are held to when its provider routes chats or sign-ins over the Responses API, nil
+// for a provider serving chats over chat completions
 func (c *Credentials) Responses(cred *v1.ProviderCredential) *sources.Responses {
-	if cred.GetKind() != v1.CredentialKind_CREDENTIAL_KIND_SIGN_IN {
-		return nil
-	}
 	_, cat, err := c.provider(cred.GetSourceId())
-	if err != nil || cat == nil || cat.SignIn.OAuth == nil {
+	if err != nil || cat == nil {
 		return nil
 	}
-	return cat.SignIn.OAuth.Responses
+	if cred.GetKind() == v1.CredentialKind_CREDENTIAL_KIND_SIGN_IN && cat.SignIn != nil && cat.SignIn.OAuth != nil && cat.SignIn.OAuth.Responses != nil {
+		return cat.SignIn.OAuth.Responses
+	}
+	return cat.Responses
 }
 
 // The name a credential's source goes by in messages, its id when the source is gone

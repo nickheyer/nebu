@@ -105,8 +105,8 @@ type Credentials interface {
 	// How the source's provider takes stream_options: whether a stream names its usage only when asked through it, and
 	// whether a body naming it at all is refused, with the server the source reaches, which what is learned of it is kept by
 	StreamOptions(sourceID string) (asks, refuses bool, server string)
-	// What requests under the credential are held to when its provider serves it over the Responses API alone, nil for
-	// one served every path of the provider's API
+	// What requests under the credential are held to when its provider routes chats or sign-ins over the Responses API, nil
+	// for one serving chats over chat completions
 	Responses(cred *v1.ProviderCredential) *sources.Responses
 	// The name the credential's source goes by in messages
 	SourceName(cred *v1.ProviderCredential) string
@@ -268,9 +268,10 @@ type Gateway struct {
 
 	transports sync.Map
 	// What each provider source's answers taught of how it takes stream_options, by source and server, the sources whose
-	// streams were said to name no usage, and where a refusal learned is kept across restarts
+	// streams were said to name no usage, credentials/models refusing reasoning.summary, and where a refusal learned is kept across restarts
 	streamOpts  sync.Map
 	usageWarned sync.Map
+	noSummary   sync.Map
 	learned     *cache.Store
 	routes      sync.Map
 	// Adapter loads in flight by name, shared by every request naming one meanwhile

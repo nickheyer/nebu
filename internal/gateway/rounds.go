@@ -183,6 +183,12 @@ func (g *guardWriter) finishWhole(ctx context.Context, failed bool) {
 	}
 }
 
+// Combines a pre-read prefix with the original body closer when an error body is inspected and kept as is
+type readCloser struct {
+	io.Reader
+	io.Closer
+}
+
 // Opens the runtime's answer to one rendered round, the first round relayed or tried down the decision's endpoints
 func (x *exchange) openRound(ctx context.Context, req *chat.Request, path string, body []byte, round int) (*http.Response, error) {
 	out := &upstream{method: http.MethodPost, path: path, body: body, stream: x.streams(req), header: x.runtimeHeaders()}
@@ -197,8 +203,8 @@ func (x *exchange) openRound(ctx context.Context, req *chat.Request, path string
 		resp, ep, err = x.relay(ctx, out, pre)
 	} else {
 		resp, ep, err = x.attempt(ctx, out, x.dec.Endpoints)
-		// A body for the Responses API alone names no stream_options, so nothing it is answered says how the provider takes them
-		if err == nil && req.Stream && !req.NoStreamOptions && x.upstream == v1.ApiFlavor_API_FLAVOR_OPENAI && !x.runtime.Traits().ResponsesOnly && x.streamOptionsDoubted(resp.StatusCode) {
+		// A body for the Responses API names no stream_options, so nothing it is answered says how the provider takes them
+		if err == nil && req.Stream && !req.NoStreamOptions && x.upstream == v1.ApiFlavor_API_FLAVOR_OPENAI && out.path != chat.OpenAIResponses && x.streamOptionsDoubted(resp.StatusCode) {
 			// The round goes once more rendered without the option
 			io.Copy(io.Discard, io.LimitReader(resp.Body, drainMost))
 			resp.Body.Close()
@@ -207,9 +213,28 @@ func (x *exchange) openRound(ctx context.Context, req *chat.Request, path string
 			if out.path, out.body, err = x.runtime.Render(req); err != nil {
 				return nil, err
 			}
-			x.sent = out.body
+			x.sent, x.sentPath = out.body, out.path
 			if resp, ep, err = x.attempt(ctx, out, x.dec.Endpoints); err == nil && resp.StatusCode < http.StatusBadRequest {
 				x.streamOptionsRefusedBy()
+			}
+		}
+		// An unverified OpenAI organization or a model refusing reasoning.summary fails 400 when summary is requested;
+		// retry once without summary while keeping any other 400 error untouched
+		if err == nil && out.path == chat.OpenAIResponses && !req.NoReasoningSummary && resp.StatusCode == http.StatusBadRequest && chat.HasReasoningSummary(req) {
+			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+			if rerr == nil && summaryRefused(raw) {
+				io.Copy(io.Discard, io.LimitReader(resp.Body, drainMost))
+				resp.Body.Close()
+				x.fellBack(ep, resp.Status+" with reasoning.summary", true)
+				x.reasoningSummaryRefusedBy()
+				req.NoReasoningSummary = true
+				if out.path, out.body, err = x.runtime.Render(req); err != nil {
+					return nil, err
+				}
+				x.sent, x.sentPath = out.body, out.path
+				resp, ep, err = x.attempt(ctx, out, x.dec.Endpoints)
+			} else {
+				resp.Body = readCloser{Reader: io.MultiReader(bytes.NewReader(raw), resp.Body), Closer: resp.Body}
 			}
 		}
 	}
@@ -254,6 +279,7 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 	}
 	var allSaid strings.Builder
 	req.NoStreamOptions = x.streamOptionsRefused()
+	req.NoReasoningSummary = x.reasoningSummaryRefused()
 	for round := 0; ; round++ {
 		if round >= maxToolRounds {
 			fail(chat.Failure{Status: http.StatusBadGateway, Code: chat.CodeUpstream, Message: "tool call loop exceeded maximum rounds"})
@@ -264,7 +290,7 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 			fail(chat.FailureOf(err))
 			break
 		}
-		x.sent = body
+		x.sent, x.sentPath = body, path
 		resp, err := x.openRound(ctx, req, path, body, round)
 		if err != nil {
 			x.resp.Err = err

@@ -11,8 +11,7 @@ services:
     # cap_add:
     #   - SYS_NICE
     #   - PERFMON
-    # Default Docker seccomp blocks perf_event_open; allow perf_event_open in a custom seccomp profile
-    # or run with seccomp=unconfined on trusted hosts when collecting CPU PMU counters.
+    # Uncomment to enable collection of CPU PMU counters:
     # security_opt:
     #   - seccomp=unconfined
     ports:

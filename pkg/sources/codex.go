@@ -38,7 +38,7 @@ var codex = func() *Catalog {
 		Header: "Authorization",
 		Scheme: "Bearer",
 		Fixed:  map[string]string{"originator": "codex_cli_rs"},
-		OAuth:  &OAuth{Config: *codexOAuth, JSON: true, Device: codexDevice, Claims: codexClaims, Responses: &Responses{Instructions: "You are a helpful assistant."}},
+		OAuth:  &OAuth{Config: *codexOAuth, JSON: true, Device: codexDevice, Claims: codexClaims, Responses: &Responses{Only: true, Instructions: "You are a helpful assistant."}},
 	})
 	cat.Description = "Models a ChatGPT plan includes through OpenAI's Codex service, signed in to as Codex does, served over the Responses API"
 	return cat

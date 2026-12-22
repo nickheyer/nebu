@@ -50,6 +50,8 @@ type Traits struct {
 	Strict bool
 	// Serves /v1/responses itself, so such a request passes through Native with its stored state
 	Responses bool
+	// Renders chats for /v1/responses rather than /v1/chat/completions
+	ResponsesChat bool
 	// Serves /v1/responses and nothing else, and answers there as a stream alone, so every other request is rendered for
 	// it and a whole answer is gathered from its stream
 	ResponsesOnly bool

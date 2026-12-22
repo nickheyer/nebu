@@ -7,28 +7,45 @@ import (
 	"strings"
 )
 
-// What a provider serving the Responses API alone asks of the requests rendered for it
+// Minimum max_output_tokens accepted by OpenAI's /v1/responses endpoint
+const minResponsesMaxTokens = 16
+
+// What a provider serving chats over the Responses API asks of the requests rendered for it
 type ResponsesRules struct {
+	// Restricts the provider to /v1/responses alone, streamed and stored nowhere, without sampling or limit fields
+	Only bool
 	// The namespace function tools go grouped under, empty for a provider taking them at the top level
 	Namespace string
 	// The instructions a request bringing none goes with, empty for a provider taking a request without any
 	Instructions string
 }
 
-// The OpenAI protocol toward a provider serving chats over the Responses API alone, as ChatGPT plans are served. Every
-// request is rendered for /v1/responses streamed and stored nowhere, whatever the client spoke and whether or not it asked
-// for a stream, its leading system turns as instructions and later ones as developer turns. What such a provider refuses
-// stays out: max_output_tokens, temperature, top_p, and what chat completions alone defines, stop and seed among it.
+// The OpenAI protocol toward a provider serving chats over the Responses API. When rules.Only is true (as for ChatGPT
+// plans and Codex), every request is rendered for /v1/responses streamed and stored nowhere, omitting max_output_tokens,
+// temperature, and top_p. When rules.Only is false (as for OpenAI API keys), chats render for /v1/responses with
+// max_output_tokens, non-streaming support, and sampling fields when reasoning is not active, while embeddings, raw
+// completions, audio chats, and multi-choice requests delegate to their native OpenAI paths.
 type responsesOnly struct {
 	openai
 	rules ResponsesRules
 }
 
-// The runtime side of the OpenAI protocol for a provider serving the Responses API alone
-func ResponsesOnly(rules ResponsesRules) Runtime { return responsesOnly{rules: rules} }
+// The runtime side of the OpenAI protocol for a provider serving chats over the Responses API
+func Responses(rules ResponsesRules) Runtime { return responsesOnly{rules: rules} }
 
-// One choice a call and no tokenizer, the provider serving neither n nor a count
-func (responsesOnly) Traits() Traits { return Traits{Responses: true, ResponsesOnly: true} }
+// The runtime side of the OpenAI protocol for a provider serving the Responses API alone
+func ResponsesOnly(rules ResponsesRules) Runtime {
+	rules.Only = true
+	return responsesOnly{rules: rules}
+}
+
+// One choice a call and no tokenizer when Responses-only; full choices when non-chat and multi-choice delegate to OpenAI
+func (r responsesOnly) Traits() Traits {
+	if r.rules.Only {
+		return Traits{Responses: true, ResponsesChat: true, ResponsesOnly: true}
+	}
+	return Traits{Responses: true, ResponsesChat: true, Choices: true}
+}
 
 // The message of an error object with the parameter it blames, or the detail a refusal ahead of the stream carries instead
 func (responsesOnly) ErrorMessage(body []byte) string {
@@ -63,10 +80,30 @@ func (responsesOnly) ErrorMessage(body []byte) string {
 	return cmp.Or(message, detail)
 }
 
-// Fields beside the mapped ones a provider serving the Responses API alone still takes as the client wrote them
+// Fields beside the mapped ones every provider serving the Responses API takes as the client wrote them
 var responsesKept = []string{"parallel_tool_calls", "prompt_cache_key"}
 
+// Additional Responses API fields an API-key provider accepts that preview plan sign-ins refuse
+var responsesAPIKept = []string{"metadata", "prompt_cache_retention", "safety_identifier", "service_tier"}
+
+// Reports whether rendering c for the Responses API requests a reasoning summary
+func HasReasoningSummary(c *Request) bool {
+	if c == nil || c.NoReasoningSummary {
+		return false
+	}
+	effort := reasoningEffort(c.Extra)
+	return effort != "" && effort != "none"
+}
+
 func (r responsesOnly) Render(c *Request) (string, []byte, error) {
+	if !r.rules.Only {
+		switch {
+		case c.Kind == Embed, c.Kind == Generate && c.Raw, c.Kind == Count:
+			return r.openai.Render(c)
+		case HasAudio(c) || c.N > 1:
+			return r.openai.Render(c)
+		}
+	}
 	if err := translatable(c); err != nil {
 		return "", nil, err
 	}
@@ -109,12 +146,26 @@ func (r responsesOnly) Render(c *Request) (string, []byte, error) {
 		b = appendStr(b, c.ToolChoice)
 		b = append(b, '}')
 	}
+	effort := reasoningEffort(c.Extra)
+	if !r.rules.Only {
+		if maxOut := c.MaxTokens; maxOut > 0 {
+			if !c.Responses && maxOut < minResponsesMaxTokens {
+				maxOut = minResponsesMaxTokens
+			}
+			o.num("max_output_tokens", maxOut)
+		}
+		// OpenAI reasoning models reject temperature and top_p when reasoning effort is active
+		if effort == "" || effort == "none" {
+			o.float("temperature", c.Temperature)
+			o.float("top_p", c.TopP)
+		}
+	}
 	// The summary is what a client is shown of the reasoning, which the provider keeps to itself unless asked
-	if effort := extraString(c.Extra, "reasoning_effort"); effort != "" {
+	if effort != "" {
 		o.key("reasoning")
 		w := begin(&b)
 		w.str("effort", effort)
-		if effort != "none" {
+		if effort != "none" && !c.NoReasoningSummary {
 			w.str("summary", "auto")
 		}
 		w.close(nil)
@@ -135,10 +186,42 @@ func (r responsesOnly) Render(c *Request) (string, []byte, error) {
 			o.raw(k, v)
 		}
 	}
+	if !r.rules.Only {
+		for _, k := range responsesAPIKept {
+			if v := c.Extra[k]; present(v) {
+				o.raw(k, v)
+			}
+		}
+	}
 	o.boolean("store", false)
-	o.boolean("stream", true)
+	o.boolean("stream", r.rules.Only || c.Stream)
 	o.close(nil)
 	return OpenAIResponses, b, nil
+}
+
+// The reasoning effort a request asks for, from reasoning_effort or a reasoning object's effort/enabled fields
+func reasoningEffort(extra map[string]json.RawMessage) string {
+	if effort := extraString(extra, "reasoning_effort"); effort != "" {
+		return effort
+	}
+	raw := extra["reasoning"]
+	if len(raw) == 0 || raw[0] != '{' {
+		return ""
+	}
+	var ro struct {
+		Effort  string `json:"effort"`
+		Enabled *bool  `json:"enabled"`
+	}
+	if json.Unmarshal(raw, &ro) != nil {
+		return ""
+	}
+	if ro.Effort != "" {
+		return ro.Effort
+	}
+	if ro.Enabled != nil && !*ro.Enabled {
+		return "none"
+	}
+	return ""
 }
 
 // The system turns a chat leads with as instructions, the provider's own when it leads with none, and the turns after them
