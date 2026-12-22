@@ -313,25 +313,7 @@ func preserveSecrets(next, prev, base *v1.Settings) {
 		} else {
 			existing = tsByName[strings.TrimSpace(ts.GetName())]
 		}
-		if existing != nil {
-			if strings.TrimSpace(ts.GetBraveKey()) == "" && ts.GetBraveKeySet() {
-				ts.BraveKey = existing.GetBraveKey()
-			}
-			ts.Env = mergeSecretMap(existing.GetEnv(), ts.GetEnv(), ts.GetEnvKeysSet())
-			ts.Headers = mergeSecretMap(existing.GetHeaders(), ts.GetHeaders(), ts.GetHeaderKeysSet())
-			if u := strings.TrimSpace(ts.GetUrl()); u != "" && existing.GetUrl() != "" && u == redact.URL(existing.GetUrl()) {
-				ts.Url = existing.GetUrl()
-			}
-			if su := strings.TrimRight(strings.TrimSpace(ts.GetSearxngUrl()), "/"); su != "" && existing.GetSearxngUrl() != "" && su == strings.TrimRight(redact.URL(existing.GetSearxngUrl()), "/") {
-				ts.SearxngUrl = existing.GetSearxngUrl()
-			}
-			if len(ts.GetArgs()) > 0 && len(existing.GetArgs()) > 0 {
-				ts.Args = preserveArgs(ts.GetArgs(), existing.GetArgs())
-			}
-		}
-		ts.BraveKeySet = false
-		ts.EnvKeysSet = nil
-		ts.HeaderKeysSet = nil
+		tools.PreserveSecrets(ts, existing)
 	}
 
 	hookByID := map[string]*v1.Webhook{}
@@ -371,76 +353,6 @@ func preserveSecrets(next, prev, base *v1.Settings) {
 			}
 		}
 	}
-}
-
-func mergeSecretMap(existing, incoming map[string]string, keptKeys []string) map[string]string {
-	merged := map[string]string{}
-	for _, k := range keptKeys {
-		if v, ok := existing[k]; ok {
-			merged[k] = v
-		}
-	}
-	for k, v := range incoming {
-		if v == redact.Placeholder {
-			if old, ok := existing[k]; ok {
-				merged[k] = old
-			}
-			continue
-		}
-		if v != "" {
-			merged[k] = v
-		}
-	}
-	if len(merged) == 0 {
-		return nil
-	}
-	return merged
-}
-
-// preserveArgs restores secret CLI flag values and inline redacted tokens from
-// existing when incoming retains their redacted placeholders alongside edited args.
-func preserveArgs(incoming, existing []string) []string {
-	redactedExisting := redact.Args(existing)
-	if slices.Equal(incoming, redactedExisting) {
-		return slices.Clone(existing)
-	}
-	flagVals := map[string][]string{}
-	tokenVals := map[string][]string{}
-	for i := 0; i < len(existing); i++ {
-		if i+1 < len(existing) &&
-			strings.HasPrefix(existing[i], "-") &&
-			!strings.Contains(existing[i], "=") &&
-			redactedExisting[i] == existing[i] &&
-			redactedExisting[i+1] == redact.Placeholder &&
-			existing[i+1] != redact.Placeholder {
-			flagVals[existing[i]] = append(flagVals[existing[i]], existing[i+1])
-			i++
-			continue
-		}
-		if redactedExisting[i] != existing[i] {
-			tokenVals[redactedExisting[i]] = append(tokenVals[redactedExisting[i]], existing[i])
-		}
-	}
-	out := make([]string, 0, len(incoming))
-	for i := 0; i < len(incoming); i++ {
-		if i+1 < len(incoming) && incoming[i+1] == redact.Placeholder {
-			if vals := flagVals[incoming[i]]; len(vals) > 0 {
-				out = append(out, incoming[i], vals[0])
-				flagVals[incoming[i]] = vals[1:]
-				i++
-				continue
-			}
-		}
-		if strings.Contains(incoming[i], redact.Placeholder) {
-			if vals := tokenVals[incoming[i]]; len(vals) > 0 {
-				out = append(out, vals[0])
-				tokenVals[incoming[i]] = vals[1:]
-				continue
-			}
-		}
-		out = append(out, incoming[i])
-	}
-	return out
 }
 
 // Trims a webhook and refuses one without a name, an http or https URL with a host, or an event, the format defaulting to the event document

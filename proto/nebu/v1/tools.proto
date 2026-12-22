@@ -27,6 +27,8 @@ message ToolInfo {
   string schema = 3;
   // Whether the tool is read-only.
   bool read_only = 4;
+  // The server's own unprefixed name for the tool.
+  string inner_name = 5;
 }
 
 // A tool server with its connection state and the tools it offers
@@ -40,6 +42,8 @@ message ToolServerStatus {
   string node_id = 5;
   // Server name used by routes and personas. Includes the node qualifier for another mesh member's server.
   string ref = 6;
+  // Every tool discovered on the server before allowed_tools filtering.
+  repeated ToolInfo catalog = 7;
 }
 
 // Lists local tool servers matching every query word in their name, kind, or summary. Includes all mesh members
@@ -81,10 +85,39 @@ message CallToolResponse {
   uint32 took_ms = 3;
 }
 
+// Probes a tool server configuration, saved or unsaved, without modifying stored settings.
+message TestToolServerRequest {
+  ToolServer server = 1 [(buf.validate.field).required = true];
+}
+
+// Discovery result from probing a tool server.
+message TestToolServerResponse {
+  repeated ToolInfo tools = 1;
+  uint32 took_ms = 2;
+  // Server implementation name reported by MCP initialize, when available.
+  string server_name = 3;
+  // Server implementation version reported by MCP initialize, when available.
+  string server_version = 4;
+}
+
+// Forces a local tool server to reconnect and refresh its tools immediately.
+message ReconnectToolServerRequest {
+  string name = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+// Updated status after triggering reconnection.
+message ReconnectToolServerResponse {
+  ToolServerStatus status = 1;
+}
+
 // Tool servers and the tools they offer
 service ToolService {
   // Lists tool servers with their states and tools
   rpc ListToolServers(ListToolServersRequest) returns (ListToolServersResponse);
   // Runs one tool
   rpc CallTool(CallToolRequest) returns (CallToolResponse);
+  // Probes a tool server configuration and returns its discovered tools.
+  rpc TestToolServer(TestToolServerRequest) returns (TestToolServerResponse);
+  // Forces a local tool server to reconnect and refresh its tools immediately.
+  rpc ReconnectToolServer(ReconnectToolServerRequest) returns (ReconnectToolServerResponse);
 }

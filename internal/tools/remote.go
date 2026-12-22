@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -50,7 +51,7 @@ func (r *Registry) remote(ctx context.Context, peers Peers, node, name string) (
 		}
 		s := &remoteServer{status: st, client: client}
 		for _, t := range st.GetTools() {
-			s.tools = append(s.tools, Tool{Name: t.GetName(), Inner: t.GetName(), Description: t.GetDescription(), Schema: json.RawMessage(t.GetSchema()), ReadOnly: t.GetReadOnly()})
+			s.tools = append(s.tools, Tool{Name: t.GetName(), Inner: cmp.Or(t.GetInnerName(), t.GetName()), Description: t.GetDescription(), Schema: json.RawMessage(t.GetSchema()), ReadOnly: t.GetReadOnly()})
 		}
 		return s, nil
 	}

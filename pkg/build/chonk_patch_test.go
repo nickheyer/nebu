@@ -40,6 +40,7 @@ func TestLlamaCppPatchesAllParseUnified(t *testing.T) {
 		"server-empty-slot-first",
 		"server-resident-idle-slots",
 		"llama-mmap-prefetch",
+		"llama-cuda-int64-offsets",
 		"chonk-argmax-parity",
 		"chonk-lightning-indexer-f32",
 		"chonk-cache-fill",
@@ -172,6 +173,174 @@ func TestChonkArgmaxParityPatchApplies(t *testing.T) {
 		"const float val = col == 0 && isnan(xcol) ? INFINITY : xcol;":                       1,
 		"if (val > maxval || (val == maxval && col >= 0 && (argmax < 0 || col < argmax))) {": 2,
 		"const float val = rowx[col * s00];":                                                 0,
+	})
+}
+
+func TestLlamaCudaInt64OffsetsPatchApplies(t *testing.T) {
+	patch := recipePatch(t, recipes.LlamaCpp{}, "llama-cuda-int64-offsets")
+	root := t.TempDir()
+
+	files := map[string]string{
+		"ggml/src/ggml-cuda/mmq.cuh": `// dst is a tensor of type type_dst, offset_dst is the offset of the tile in its values.
+template <ggml_type type, int J, bool fallback, bool fixup, ggml_prec prec_src1, bool has_fusion>
+static __device__ __forceinline__ void mul_mat_q_process_tile(
+        const char * __restrict__ x, const char * __restrict__ x_gate, const int offset_x, const int * __restrict__ y,
+        const int * __restrict__ ids_dst, void * __restrict__ dst, const int64_t offset_dst, float * __restrict__ tmp_fixup,
+        const float * __restrict__ y_scale, const ggml_glu_op glu_op, const float glu_limit,
+        const float * __restrict__ x_scale, const float * __restrict__ gate_scale,
+        const int stride_row_x, const int ncols_y, const int stride_col_dst,
+        const int tile_x_i_max, const int tile_y_j_sup, const int kb0_start, const int kb0_stop, const ggml_type type_dst) {
+
+    constexpr int sz = sizeof(block_q8_1_mmq) / sizeof(int);
+
+    for (int kb0 = kb0_start; kb0 < kb0_stop; kb0 += blocks_per_iter) {
+        load_tiles(x, x_gate, tile_x, offset_x + kb0, tile_x_i_max, stride_row_x);
+        {
+            const int * by0 = y + ncols_y * (kb0 * qk / ne_block) * sz;
+#pragma unroll
+        }
+    }
+}
+
+static __global__ void mul_mat_q() {
+    {
+
+        const int tile_x_i_max = nrows_x - it*I_dst - 1;
+
+        const int offset_x = fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x + it*I_dst*stride_row_x;
+
+        // With ids the NVFP4 weight scales are per expert.
+        const float * x_scale_tile    = x_scale    && ids_dst ? x_scale    + zt : x_scale;
+        const float * gate_scale_tile = gate_scale && ids_dst ? gate_scale + zt : gate_scale;
+    }
+    while (true) {
+
+        const int tile_x_i_max = nrows_x - it*I - 1;
+
+        const int offset_x = fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x + it*I*stride_row_x;
+
+        const float * x_scale_tile = x_scale && ids_dst ? x_scale + zt : x_scale;
+
+    }
+
+    const int tile_x_i_max = nrows_x - it*I - 1;
+
+    const int offset_x = fastdiv(wt, sample_ratio)*stride_sample_x + fastdiv(zt, channel_ratio)*stride_channel_x + it*I*stride_row_x;
+
+    const float * x_scale_tile = x_scale && ids_dst ? x_scale + zt : x_scale;
+
+}
+`,
+		"ggml/src/ggml-cuda/mmvq.cu": `static __global__ void mul_mat_vec_q() {
+    float tmp_gate[ncols_dst][rows_per_cuda_block] = {{0.0f}};
+
+    const block_q8_1 * y = ((const block_q8_1 *) vy) + sample_y*stride_sample_y + channel_y*stride_channel_y;
+    const int kbx_offset = sample_x*stride_sample_x + channel_x*stride_channel_x + row0*stride_row_x;
+
+    for (int kbx = tid / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+        const int kby = kbx * (qk/QK8_1); // y block index that aligns with kbx
+
+#if __CUDA_ARCH__ == GGML_CUDA_CC_GB10
+        if constexpr (mmvq_should_prefetch(type)) {
+            if (kbx_pf < blocks_per_row_x) {
+#pragma unroll
+                for (int i = 0; i < rows_per_cuda_block; ++i) {
+                    const size_t off = (size_t)(kbx_offset + i*stride_row_x + kbx_pf) * ggml_cuda_type_traits<type>::bs;
+                    ggml_cuda_prefetch_l2((const char *) vx + off);
+                    if constexpr (has_fusion) {
+                        if (use_gate) {
+                            ggml_cuda_prefetch_l2((const char *) vgate + off);
+                        }
+                    }
+                }
+            }
+        }
+#endif
+
+#pragma unroll
+        for (int j = 0; j < ncols_dst; ++j) {
+#pragma unroll
+            for (int i = 0; i < rows_per_cuda_block; ++i) {
+                tmp[j][i] += vec_dot_q_cuda(
+                    vx, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                if constexpr (has_fusion) {
+                    if (use_gate) {
+                        tmp_gate[j][i] += vec_dot_q_cuda(
+                            vgate, &y[j*stride_col_y + kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static __global__ void mul_mat_vec_q_moe() {
+    const uint32_t channel_y = fastmodulo(channel_dst, nchannels_y);
+
+    const block_q8_1 * y = ((const block_q8_1 *) vy) + channel_y*stride_channel_y + token_idx*stride_col_y;
+    const int kbx_offset  = channel_x*stride_channel_x + row0*stride_row_x;
+
+    // partial sum for each thread
+    float tmp[c_rows_per_block] = {0.0f};
+    float tmp_gate[c_rows_per_block] = {0.0f};
+
+    for (int kbx = threadIdx.x / (qi/vdr); kbx < blocks_per_row_x; kbx += blocks_per_iter) {
+        const int kby = kbx * (qk/QK8_1);
+        const int kqs = vdr * (threadIdx.x % (qi/vdr));
+
+#pragma unroll
+        for (int i = 0; i < c_rows_per_block; ++i) {
+            tmp[i] += vec_dot_q_cuda(vx, &y[kby], kbx_offset + i*stride_row_x + kbx, kqs);
+            if constexpr (has_fusion) {
+                if (use_gate) {
+                    tmp_gate[i] += vec_dot_q_cuda(vgate, &y[kby], kbx_offset + i*stride_row_x + kbx, kqs);
+                }
+            }
+        }
+    }
+}
+`,
+	}
+
+	for rel, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wantTouched := []string{"ggml/src/ggml-cuda/mmq.cuh", "ggml/src/ggml-cuda/mmvq.cu"}
+	for round := range 2 {
+		touched, form, err := applyForms(root, forms(patch), 1)
+		if err != nil || form != 0 || !slices.Equal(touched, wantTouched) {
+			t.Fatalf("%s round %d: touched=%v form=%d err=%v", patch.ID, round, touched, form, err)
+		}
+	}
+
+	mmqOut, err := os.ReadFile(filepath.Join(root, "ggml/src/ggml-cuda/mmq.cuh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCounts(t, patch.ID+" mmq.cuh", string(mmqOut), map[string]int{
+		"const int64_t offset_x":                        4,
+		"const int64_t x_byte_offset = offset_x *":      1,
+		"load_tiles(x, x_gate, tile_x, kb0,":            1,
+		"load_tiles(x, x_gate, tile_x, offset_x + kb0,": 0,
+		"const int offset_x":                            0,
+	})
+
+	mmvqOut, err := os.ReadFile(filepath.Join(root, "ggml/src/ggml-cuda/mmvq.cu"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCounts(t, patch.ID+" mmvq.cu", string(mmvqOut), map[string]int{
+		"const int64_t kbx_offset":    2,
+		"const int64_t x_byte_offset": 2,
+		"kbx_offset + i*stride_row_x": 0,
+		"const int kbx_offset":        0,
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -130,12 +131,13 @@ type entry struct {
 
 // Keeps the tool servers Settings names connected and hands them out by name
 type Registry struct {
-	log    *slog.Logger
-	events *events.Bus
-	peers  Peers
-	mu     sync.Mutex
-	byName map[string]*entry
-	order  []string
+	log     *slog.Logger
+	events  *events.Bus
+	peers   Peers
+	mu      sync.Mutex
+	baseCtx context.Context
+	byName  map[string]*entry
+	order   []string
 }
 
 func New(log *slog.Logger, bus *events.Bus) *Registry {
@@ -156,6 +158,7 @@ func (r *Registry) SetPeers(p Peers) {
 func (r *Registry) Apply(ctx context.Context, list []*v1.ToolServer) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.baseCtx = ctx
 	keep := map[string]bool{}
 	var order []string
 	for _, spec := range list {
@@ -296,11 +299,172 @@ func (r *Registry) Status() []*v1.ToolServerStatus {
 	return out
 }
 
+// Reconnect stops and immediately restarts a local tool server, waiting briefly for its first attempt.
+func (r *Registry) Reconnect(ctx context.Context, name string) (*v1.ToolServerStatus, error) {
+	name = strings.TrimSpace(name)
+	r.mu.Lock()
+	e, ok := r.byName[name]
+	if !ok {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("%w %q", ErrUnknownServer, name)
+	}
+	spec := proto.Clone(e.spec).(*v1.ToolServer)
+	r.stopLocked(e)
+	base := r.baseCtx
+	if base == nil {
+		base = context.Background()
+	}
+	r.startLocked(base, spec)
+	next := r.byName[name]
+	readyCh := next.ready
+	r.mu.Unlock()
+
+	select {
+	case <-readyCh:
+	case <-ctx.Done():
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cur, ok := r.byName[name]
+	if !ok {
+		return nil, fmt.Errorf("%w %q", ErrUnknownServer, name)
+	}
+	return r.statusLocked(cur), nil
+}
+
+// ResolveSecrets returns a copy of in with preserved write-only secrets merged from any matching stored server.
+func (r *Registry) ResolveSecrets(in *v1.ToolServer) *v1.ToolServer {
+	if in == nil {
+		return nil
+	}
+	out := proto.Clone(in).(*v1.ToolServer)
+	r.mu.Lock()
+	var existing *v1.ToolServer
+	if id := out.GetId(); id != "" {
+		for _, e := range r.byName {
+			if e.spec.GetId() == id {
+				existing = proto.Clone(e.spec).(*v1.ToolServer)
+				break
+			}
+		}
+	}
+	if existing == nil {
+		if e, ok := r.byName[strings.TrimSpace(out.GetName())]; ok {
+			existing = proto.Clone(e.spec).(*v1.ToolServer)
+		}
+	}
+	r.mu.Unlock()
+	PreserveSecrets(out, existing)
+	return out
+}
+
+// PreserveSecrets merges untouched stored secrets from existing into next and clears write-only marker fields.
+func PreserveSecrets(next, existing *v1.ToolServer) {
+	if next == nil {
+		return
+	}
+	if existing != nil {
+		if strings.TrimSpace(next.GetBraveKey()) == "" && next.GetBraveKeySet() {
+			next.BraveKey = existing.GetBraveKey()
+		}
+		next.Env = mergeSecretMap(existing.GetEnv(), next.GetEnv(), next.GetEnvKeysSet())
+		next.Headers = mergeSecretMap(existing.GetHeaders(), next.GetHeaders(), next.GetHeaderKeysSet())
+		if u := strings.TrimSpace(next.GetUrl()); u != "" && existing.GetUrl() != "" && u == redact.URL(existing.GetUrl()) {
+			next.Url = existing.GetUrl()
+		}
+		if su := strings.TrimRight(strings.TrimSpace(next.GetSearxngUrl()), "/"); su != "" && existing.GetSearxngUrl() != "" && su == strings.TrimRight(redact.URL(existing.GetSearxngUrl()), "/") {
+			next.SearxngUrl = existing.GetSearxngUrl()
+		}
+		if len(next.GetArgs()) > 0 && len(existing.GetArgs()) > 0 {
+			next.Args = PreserveArgs(next.GetArgs(), existing.GetArgs())
+		}
+	}
+	next.BraveKeySet = false
+	next.EnvKeysSet = nil
+	next.HeaderKeysSet = nil
+}
+
+func mergeSecretMap(existing, incoming map[string]string, keptKeys []string) map[string]string {
+	merged := map[string]string{}
+	for _, k := range keptKeys {
+		if v, ok := existing[k]; ok {
+			merged[k] = v
+		}
+	}
+	for k, v := range incoming {
+		if v == redact.Placeholder {
+			if old, ok := existing[k]; ok {
+				merged[k] = old
+			}
+			continue
+		}
+		if v != "" {
+			merged[k] = v
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+// PreserveArgs restores secret CLI flag values and inline redacted tokens from
+// existing when incoming retains their redacted placeholders alongside edited args.
+func PreserveArgs(incoming, existing []string) []string {
+	redactedExisting := redact.Args(existing)
+	if slices.Equal(incoming, redactedExisting) {
+		return slices.Clone(existing)
+	}
+	flagVals := map[string][]string{}
+	tokenVals := map[string][]string{}
+	for i := 0; i < len(existing); i++ {
+		if i+1 < len(existing) &&
+			strings.HasPrefix(existing[i], "-") &&
+			!strings.Contains(existing[i], "=") &&
+			redactedExisting[i] == existing[i] &&
+			redactedExisting[i+1] == redact.Placeholder &&
+			existing[i+1] != redact.Placeholder {
+			flagVals[existing[i]] = append(flagVals[existing[i]], existing[i+1])
+			i++
+			continue
+		}
+		if redactedExisting[i] != existing[i] {
+			tokenVals[redactedExisting[i]] = append(tokenVals[redactedExisting[i]], existing[i])
+		}
+	}
+	out := make([]string, 0, len(incoming))
+	for i := 0; i < len(incoming); i++ {
+		if i+1 < len(incoming) && incoming[i+1] == redact.Placeholder {
+			if vals := flagVals[incoming[i]]; len(vals) > 0 {
+				out = append(out, incoming[i], vals[0])
+				flagVals[incoming[i]] = vals[1:]
+				i++
+				continue
+			}
+		}
+		if strings.Contains(incoming[i], redact.Placeholder) {
+			if vals := tokenVals[incoming[i]]; len(vals) > 0 {
+				out = append(out, vals[0])
+				tokenVals[incoming[i]] = vals[1:]
+				continue
+			}
+		}
+		out = append(out, incoming[i])
+	}
+	return out
+}
+
 // The server's state as statuses and events carry it
 func (r *Registry) statusLocked(e *entry) *v1.ToolServerStatus {
 	st := &v1.ToolServerStatus{Server: SanitizeToolServer(e.spec), State: e.state, Error: redact.String(e.err), Ref: e.spec.GetName()}
 	if e.server != nil && e.state == v1.ToolServerState_TOOL_SERVER_STATE_READY {
 		st.Tools = Infos(e.server.Tools())
+		if cat, ok := e.server.(interface{ Catalog() []Tool }); ok {
+			st.Catalog = Infos(cat.Catalog())
+		} else {
+			st.Catalog = Infos(e.server.Tools())
+		}
 	}
 	return st
 }
@@ -360,7 +524,7 @@ func mergedKeys(values map[string]string, existing []string) []string {
 func Infos(tools []Tool) []*v1.ToolInfo {
 	out := make([]*v1.ToolInfo, 0, len(tools))
 	for _, t := range tools {
-		out = append(out, &v1.ToolInfo{Name: t.Name, Description: t.Description, Schema: string(t.Schema), ReadOnly: t.ReadOnly})
+		out = append(out, &v1.ToolInfo{Name: t.Name, InnerName: t.Inner, Description: t.Description, Schema: string(t.Schema), ReadOnly: t.ReadOnly})
 	}
 	return out
 }

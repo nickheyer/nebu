@@ -407,3 +407,86 @@ func TestBrave(t *testing.T) {
 		t.Fatalf("long query: %+v", res)
 	}
 }
+
+// Catalog keeps every discovered tool even when allowed_tools filters what is offered,
+// allowed_tools accepts both unprefixed inner names and exposed prefixed names,
+// Probe discovers tools with preserved secrets, and Reconnect refreshes immediately.
+func TestCatalogAllowedProbeAndReconnect(t *testing.T) {
+	srv := fakeMCP(t)
+	r := New(slog.Default(), nil)
+	t.Cleanup(r.Close)
+	ctx := context.Background()
+
+	// Filter using the exposed prefixed name; catalog should still report all 3 tools with inner names.
+	r.Apply(ctx, []*v1.ToolServer{{
+		Id:           "mcp-1",
+		Name:         "fake",
+		Enabled:      true,
+		Kind:         v1.ToolServerKind_TOOL_SERVER_KIND_HTTP,
+		Url:          srv.URL,
+		Headers:      map[string]string{"Authorization": "Bearer secret-tok"},
+		AllowedTools: []string{"fake__echo"},
+	}})
+	ready(t, r, "fake")
+
+	st := r.Status()
+	if len(st) != 1 || len(st[0].GetTools()) != 1 || st[0].GetTools()[0].GetInnerName() != "echo" {
+		t.Fatalf("offered tools = %v", st[0].GetTools())
+	}
+	if len(st[0].GetCatalog()) != 3 {
+		t.Fatalf("catalog len = %d, want 3: %v", len(st[0].GetCatalog()), st[0].GetCatalog())
+	}
+
+	// Probe resolves preserved secrets by id and returns all 3 tools even when allowed_tools is set.
+	resolved := r.ResolveSecrets(&v1.ToolServer{
+		Id:            "mcp-1",
+		Name:          "fake",
+		Kind:          v1.ToolServerKind_TOOL_SERVER_KIND_HTTP,
+		Url:           srv.URL,
+		HeaderKeysSet: []string{"Authorization"},
+	})
+	if resolved.GetHeaders()["Authorization"] != "Bearer secret-tok" {
+		t.Fatalf("ResolveSecrets failed: %v", resolved.GetHeaders())
+	}
+	pr, err := Probe(ctx, resolved, slog.Default())
+	if err != nil {
+		t.Fatalf("Probe: %v", err)
+	}
+	if len(pr.Tools) != 3 || pr.ServerName != "fake" {
+		t.Fatalf("Probe result = %+v", pr)
+	}
+
+	// Reconnect restarts the server and settles cleanly.
+	rec, err := r.Reconnect(ctx, "fake")
+	if err != nil || rec.GetState() != v1.ToolServerState_TOOL_SERVER_STATE_READY || len(rec.GetCatalog()) != 3 {
+		t.Fatalf("Reconnect: st=%+v err=%v", rec, err)
+	}
+	if _, err := r.Reconnect(ctx, "nonexistent"); !errors.Is(err, ErrUnknownServer) {
+		t.Fatalf("Reconnect unknown: %v", err)
+	}
+}
+
+func TestNormalizeSchemaAndHeaderCheck(t *testing.T) {
+	if got := string(normalizeSchema(json.RawMessage(`{"type":"object"}`))); !strings.Contains(got, `"properties":{}`) {
+		t.Fatalf("normalizeSchema missing properties: %s", got)
+	}
+	if got := string(normalizeSchema(nil)); got != `{"type":"object","properties":{}}` {
+		t.Fatalf("normalizeSchema nil = %s", got)
+	}
+	if err := CheckServer(&v1.ToolServer{
+		Name:    "gh",
+		Kind:    v1.ToolServerKind_TOOL_SERVER_KIND_HTTP,
+		Url:     "https://api.githubcopilot.com/mcp/",
+		Headers: map[string]string{"Bad Header": "val"},
+	}, true); !errors.Is(err, ErrServer) {
+		t.Fatalf("bad header name accepted: %v", err)
+	}
+	if err := CheckServer(&v1.ToolServer{
+		Name:    "gh",
+		Kind:    v1.ToolServerKind_TOOL_SERVER_KIND_HTTP,
+		Url:     "https://api.githubcopilot.com/mcp/",
+		Headers: map[string]string{"Authorization": "Bearer\r\nEvil: 1"},
+	}, true); !errors.Is(err, ErrServer) {
+		t.Fatalf("header value with CRLF accepted: %v", err)
+	}
+}

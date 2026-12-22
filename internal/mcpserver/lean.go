@@ -240,6 +240,8 @@ func (n *nebu) trim(m protoreflect.Message) {
 	case *v1.FitRow:
 		n.trimPlan(v.GetPlan(), v.GetRuntimeId())
 		n.trimPlan(v.GetFree(), v.GetRuntimeId())
+	case *v1.ToolServerStatus:
+		v.Catalog = nil
 	case *v1.Slot:
 		v.Conditions, v.Meta, v.ObservedGeneration = nil, nil, 0
 	case *v1.StoredModel:

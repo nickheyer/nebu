@@ -247,8 +247,10 @@ var procedures = map[string]rule{
 	nebuv1connect.TaskServiceWatchTaskProcedure:  needRead,
 	nebuv1connect.TaskServiceCancelTaskProcedure: needOperate,
 
-	nebuv1connect.ToolServiceListToolServersProcedure: peerOrInference,
-	nebuv1connect.ToolServiceCallToolProcedure:        peerOrInference,
+	nebuv1connect.ToolServiceListToolServersProcedure:     peerOrInference,
+	nebuv1connect.ToolServiceCallToolProcedure:            peerOrInference,
+	nebuv1connect.ToolServiceTestToolServerProcedure:      needAdmin,
+	nebuv1connect.ToolServiceReconnectToolServerProcedure: needAdmin,
 
 	nebuv1connect.PoolImportServiceListPoolImportsProcedure:  needRead,
 	nebuv1connect.PoolImportServiceGetPoolImportProcedure:    needRead,

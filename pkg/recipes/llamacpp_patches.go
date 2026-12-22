@@ -392,6 +392,9 @@ const llamaResidentIdleSlotsBefore32154 = `--- a/tools/server/server-context.cpp
 //go:embed patches/llama-mmap-prefetch.patch
 var llamaMmapPrefetchPatch []byte
 
+//go:embed patches/llama-cuda-int64-offsets.patch
+var llamaCudaInt64OffsetsPatch []byte
+
 //go:embed patches/chonk-argmax-parity.patch
 var chonkArgmaxParityPatch []byte
 
@@ -426,6 +429,10 @@ func (LlamaCpp) Patches() []Patch {
 		{
 			ID: "llama-mmap-prefetch", Description: "Prefetch mmap weight ranges with llama_prefetch before tensor upload (targets base 80ca635e)", OptIn: true,
 			Content: llamaMmapPrefetchPatch,
+		},
+		{
+			ID: "llama-cuda-int64-offsets", Description: "Use 64-bit weight block offsets in CUDA MMVQ and MMQ kernels to prevent int32 overflow on large MoE caches (targets base 80ca635e)", OptIn: true,
+			Content: llamaCudaInt64OffsetsPatch,
 		},
 		{
 			ID: "chonk-argmax-parity", Description: "Match CPU greedy argmax tie-breaking and leading-NaN handling on CUDA (targets base 80ca635e)", OptIn: true,

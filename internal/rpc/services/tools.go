@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -18,7 +19,11 @@ import (
 	"github.com/nickheyer/nebu/pkg/text"
 )
 
-const toolPeerTimeout = 5 * time.Second
+const (
+	toolPeerTimeout      = 5 * time.Second
+	toolProbeTimeout     = 25 * time.Second
+	toolReconnectTimeout = 10 * time.Second
+)
 
 var _ nebuv1connect.ToolServiceHandler = (*ToolService)(nil)
 
@@ -107,6 +112,38 @@ func (s *ToolService) CallTool(ctx context.Context, req *connect.Request[v1.Call
 		res.Failed = true
 	}
 	return reply(&v1.CallToolResponse{Parts: tools.ToParts(res), Failed: res.Failed, TookMs: uint32(nowMillis() - start)}, nil)
+}
+
+// Probes a tool server configuration (saved or unsaved), merging untouched stored secrets by id/name, and returns its discovered tools.
+func (s *ToolService) TestToolServer(ctx context.Context, req *connect.Request[v1.TestToolServerRequest]) (*connect.Response[v1.TestToolServerResponse], error) {
+	spec := s.tools.ResolveSecrets(req.Msg.GetServer())
+	pctx, cancel := context.WithTimeout(ctx, toolProbeTimeout)
+	defer cancel()
+	start := nowMillis()
+	res, err := tools.Probe(pctx, spec, s.log)
+	if err != nil {
+		if errors.Is(err, tools.ErrServer) {
+			return nil, connect.NewError(connect.CodeInvalidArgument, errors.New(redact.String(err.Error())))
+		}
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New(redact.String(err.Error())))
+	}
+	return reply(&v1.TestToolServerResponse{
+		Tools:         tools.Infos(res.Tools),
+		TookMs:        uint32(nowMillis() - start),
+		ServerName:    res.ServerName,
+		ServerVersion: res.ServerVersion,
+	}, nil)
+}
+
+// Forces a local tool server to reconnect and refresh its tools immediately.
+func (s *ToolService) ReconnectToolServer(ctx context.Context, req *connect.Request[v1.ReconnectToolServerRequest]) (*connect.Response[v1.ReconnectToolServerResponse], error) {
+	rctx, cancel := context.WithTimeout(ctx, toolReconnectTimeout)
+	defer cancel()
+	st, err := s.tools.Reconnect(rctx, req.Msg.GetName())
+	if err != nil {
+		return reply(&v1.ReconnectToolServerResponse{}, err)
+	}
+	return reply(&v1.ReconnectToolServerResponse{Status: st}, nil)
 }
 
 func nowMillis() int64 { return time.Now().UnixMilli() }

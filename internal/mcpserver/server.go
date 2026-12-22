@@ -346,9 +346,9 @@ type listToolServersIn struct {
 }
 
 type callToolIn struct {
-	Name      string          `json:"name" jsonschema:"tool name, such as web_search"`
-	Arguments json.RawMessage `json:"arguments,omitempty"`
-	NodeID    string          `json:"node_id,omitempty"`
+	Name      string         `json:"name" jsonschema:"tool name as listed by list_tool_servers, such as web_search or github__get_file_contents"`
+	Arguments map[string]any `json:"arguments,omitempty" jsonschema:"JSON object of arguments matching the tool's input schema"`
+	NodeID    string         `json:"node_id,omitempty"`
 }
 
 // Adds every tool, each one a call of the service behind the API
@@ -648,8 +648,16 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.tools.ListToolServers(ctx, connect.NewRequest(&v1.ListToolServersRequest{Mesh: in.Mesh}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "call_tool", Description: "Runs one tool of nebu's tool servers, such as web_search or web_fetch"}, func(ctx context.Context, _ *mcp.CallToolRequest, in callToolIn) (*mcp.CallToolResult, any, error) {
-		req, err := checked(&v1.CallToolRequest{Name: in.Name, Arguments: string(in.Arguments), NodeId: in.NodeID})
+	mcp.AddTool(s, &mcp.Tool{Name: "call_tool", Description: "Runs one tool from nebu's configured tool servers (MCP servers, web_search, or web_fetch). Pass arguments as a JSON object matching the tool's schema from list_tool_servers."}, func(ctx context.Context, _ *mcp.CallToolRequest, in callToolIn) (*mcp.CallToolResult, any, error) {
+		argsJSON := "{}"
+		if len(in.Arguments) > 0 {
+			raw, err := json.Marshal(in.Arguments)
+			if err != nil {
+				return nil, nil, fmt.Errorf("encode arguments: %w", err)
+			}
+			argsJSON = string(raw)
+		}
+		req, err := checked(&v1.CallToolRequest{Name: in.Name, Arguments: argsJSON, NodeId: in.NodeID})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -659,12 +667,16 @@ func (n *nebu) addTools(s *mcp.Server) {
 		}
 		out := &mcp.CallToolResult{IsError: r.Msg.GetFailed()}
 		for _, p := range r.Msg.GetParts() {
-			if p.GetType() == "image" {
+			switch p.GetType() {
+			case "image":
 				data, _ := base64.StdEncoding.DecodeString(p.GetData())
 				out.Content = append(out.Content, &mcp.ImageContent{MIMEType: p.GetMediaType(), Data: data})
-				continue
+			case "audio":
+				data, _ := base64.StdEncoding.DecodeString(p.GetData())
+				out.Content = append(out.Content, &mcp.AudioContent{MIMEType: p.GetMediaType(), Data: data})
+			default:
+				out.Content = append(out.Content, &mcp.TextContent{Text: p.GetText()})
 			}
-			out.Content = append(out.Content, &mcp.TextContent{Text: p.GetText()})
 		}
 		return out, nil, nil
 	})

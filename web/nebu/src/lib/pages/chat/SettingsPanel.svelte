@@ -136,7 +136,9 @@
 			const value = s.ref || s.server?.name || '';
 			const node = s.nodeId ? live.nodes.get(s.nodeId)?.name || shortId(s.nodeId) : undefined;
 			const failed = s.state === ToolServerState.FAILED;
-			return { value, label: s.server?.name || value, description: node, disabled: failed && !settings.toolServers.includes(value), tip: failed ? s.error : undefined };
+			const retrying = s.state === ToolServerState.CONNECTING && !!s.error;
+			const desc = [node, retrying ? 'retrying' : undefined].filter(Boolean).join(' · ') || undefined;
+			return { value, label: s.server?.name || value, description: desc, disabled: failed && !settings.toolServers.includes(value), tip: s.error || undefined };
 		});
 		for (const ref of settings.toolServers) if (!options.some((o) => o.value === ref)) options.push({ value: ref, label: ref, description: 'missing' });
 		return options;

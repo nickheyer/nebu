@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1009,4 +1012,95 @@ func TestInspectInstallAndListParamsMCPTools(t *testing.T) {
 		"target":     "server",
 		"query":      "exec-arbitrary",
 	}, "unsupported diagnostic query")
+}
+
+// call_tool must accept a JSON object for arguments (not a byte buffer array inferred from json.RawMessage),
+// and no registered MCP tool may accidentally expose a uint8 byte-array property schema.
+func TestCallToolAcceptsJSONObjectSchema(t *testing.T) {
+	// Spin up an upstream MCP server that takes a JSON object with string & integer fields.
+	upstream := mcp.NewServer(&mcp.Implementation{Name: "github-fake", Version: "1"}, nil)
+	type issueIn struct {
+		Owner string `json:"owner"`
+		Repo  string `json:"repo"`
+		Limit int    `json:"limit,omitempty"`
+	}
+	mcp.AddTool(upstream, &mcp.Tool{
+		Name:        "list_issues",
+		Description: "Lists issues in a repository",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in issueIn) (*mcp.CallToolResult, any, error) {
+		raw, _ := json.Marshal(in)
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}, nil, nil
+	})
+	srv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return upstream }, &mcp.StreamableHTTPOptions{DisableLocalhostProtection: true}))
+	t.Cleanup(srv.Close)
+
+	cs := poolSession(t, func(ctx context.Context, d *Deps) {
+		reg := tools.New(d.Log, d.Events)
+		t.Cleanup(reg.Close)
+		reg.Apply(ctx, []*v1.ToolServer{{
+			Name:    "github",
+			Enabled: true,
+			Kind:    v1.ToolServerKind_TOOL_SERVER_KIND_HTTP,
+			Url:     srv.URL,
+		}})
+		waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		reg.Wait(waitCtx)
+		d.Tools = reg
+	})
+
+	listed, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCallTool := false
+	for _, tool := range listed.Tools {
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("marshal schema for %s: %v", tool.Name, err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("unmarshal schema for %s: %v", tool.Name, err)
+		}
+		props, _ := doc["properties"].(map[string]any)
+		for pname, pval := range props {
+			pm, _ := pval.(map[string]any)
+			if items, ok := pm["items"].(map[string]any); ok {
+				if items["type"] == "integer" && items["maximum"] == float64(255) {
+					t.Fatalf("tool %s property %s has accidental byte-array schema: %s", tool.Name, pname, string(raw))
+				}
+			}
+		}
+		if tool.Name == "call_tool" {
+			foundCallTool = true
+			argProp, _ := props["arguments"].(map[string]any)
+			if argProp["type"] != "object" {
+				t.Fatalf("call_tool.arguments schema = %v, want type=object (full: %s)", argProp, string(raw))
+			}
+		}
+	}
+	if !foundCallTool {
+		t.Fatal("call_tool not listed")
+	}
+
+	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "call_tool",
+		Arguments: map[string]any{
+			"name": "github__list_issues",
+			"arguments": map[string]any{
+				"owner": "nickheyer",
+				"repo":  "nebu",
+				"limit": 5,
+			},
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("call_tool with JSON object failed: res=%+v err=%v", res, err)
+	}
+	got := res.Content[0].(*mcp.TextContent).Text
+	if got != `{"owner":"nickheyer","repo":"nebu","limit":5}` {
+		t.Fatalf("call_tool returned %q, want JSON object echo", got)
+	}
 }

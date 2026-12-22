@@ -95,9 +95,10 @@ Nebu stores model weights, installs inference runtimes, and serves models behind
 - A recording reaches these tools as base64 or as a link. They read no file of the host.
 - A spoken conversation, over a WebSocket at `/v1/realtime?model=NAME`, needs three ready routes: one that transcribes, the model that answers, and one that speaks.
 
-## The web
+## Tool servers
 
-- `call_tool` runs the web search and fetch tools when the host has them. `list_tool_servers` says whether it does.
+- `list_tool_servers` lists configured tool servers (web search, web fetch, and MCP servers) with their states, tool names, and JSON input schemas.
+- `call_tool` runs one tool from a ready tool server. Pass `arguments` as a JSON object matching the tool's schema.
 
 ## More than one node
 

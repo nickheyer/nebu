@@ -417,7 +417,7 @@ func TestPreserveToolArgsAndRuntimeDefaultsOnPartialEdit(t *testing.T) {
 	existingPair := []string{"--url=https://user:" + urlSecret + "@mcp.local", bareBrave, "--verbose"}
 	incomingPair := []string{"--url=https://user:[REDACTED]@mcp.local", "[REDACTED]", "--debug"}
 	wantPair := []string{"--url=https://user:" + urlSecret + "@mcp.local", bareBrave, "--debug"}
-	if got := preserveArgs(incomingPair, existingPair); !slices.Equal(got, wantPair) {
-		t.Fatalf("preserveArgs(%q, %q) = %q, want %q", incomingPair, existingPair, got, wantPair)
+	if got := tools.PreserveArgs(incomingPair, existingPair); !slices.Equal(got, wantPair) {
+		t.Fatalf("PreserveArgs(%q, %q) = %q, want %q", incomingPair, existingPair, got, wantPair)
 	}
 }

@@ -229,6 +229,8 @@ var wantClass = map[string]string{
 	nebuv1connect.TaskServiceCancelTaskProcedure:               "operate",
 	nebuv1connect.ToolServiceListToolServersProcedure:          "peerInference",
 	nebuv1connect.ToolServiceCallToolProcedure:                 "peerInference",
+	nebuv1connect.ToolServiceTestToolServerProcedure:           "admin",
+	nebuv1connect.ToolServiceReconnectToolServerProcedure:      "admin",
 	nebuv1connect.PoolImportServiceListPoolImportsProcedure:    "read",
 	nebuv1connect.PoolImportServiceGetPoolImportProcedure:      "read",
 	nebuv1connect.PoolImportServiceWatchPoolImportsProcedure:   "read",

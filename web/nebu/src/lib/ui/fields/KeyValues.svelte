@@ -2,6 +2,7 @@
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { NeoInput, NeoPassword } from '#lib/neo/inputs/index.js';
 	import FieldLabel from '#lib/ui/fields/FieldLabel.svelte';
+	import LockSimpleIcon from 'phosphor-svelte/lib/LockSimpleIcon';
 	import PlusIcon from 'phosphor-svelte/lib/PlusIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
 
@@ -13,12 +14,29 @@
 		info,
 		keyLabel = 'Key',
 		valueLabel = 'Value',
+		keyPlaceholder = '',
+		valuePlaceholder = '',
 		// The word on the button that adds a row
 		addLabel = 'Entry',
 		secret = false,
+		mono = false,
 		fixedKeys = false,
 		disabled = false
-	}: { value?: Record<string, string>; setKeys?: string[]; label?: string; info?: string; keyLabel?: string; valueLabel?: string; addLabel?: string; secret?: boolean; fixedKeys?: boolean; disabled?: boolean } = $props();
+	}: {
+		value?: Record<string, string>;
+		setKeys?: string[];
+		label?: string;
+		info?: string;
+		keyLabel?: string;
+		valueLabel?: string;
+		keyPlaceholder?: string;
+		valuePlaceholder?: string;
+		addLabel?: string;
+		secret?: boolean;
+		mono?: boolean;
+		fixedKeys?: boolean;
+		disabled?: boolean;
+	} = $props();
 
 	let nextId = 1;
 
@@ -67,7 +85,7 @@
 	}
 </script>
 
-<div class="field">
+<div class="field" class:mono-fields={mono}>
 	<FieldLabel {label} {info} />
 	{#if rows.length}
 		<div class="heads" aria-hidden="true">
@@ -80,13 +98,29 @@
 		<div class="pair">
 			{#if fixedKeys}
 				<span class="key">{row.k}</span>
+			{:else if row.stored}
+				<div class="stored-key" title="Saved key on server">
+					<LockSimpleIcon size={13} />
+					<span class="stored-name ellipsis">{row.k}</span>
+				</div>
 			{:else}
-				<NeoInput bind:value={row.k} {disabled} readonly={row.stored} elevation={-1} floating={false} aria-label={keyLabel} />
+				<NeoInput bind:value={row.k} placeholder={keyPlaceholder} {disabled} elevation={-1} floating={false} width="100%" aria-label={keyLabel} />
 			{/if}
 			{#if secret}
-				<NeoPassword bind:value={row.v} placeholder={row.stored && !row.v ? '••••••••' : ''} {disabled} elevation={-1} floating={false} aria-label={valueLabel} />
+				<NeoPassword
+					bind:value={row.v}
+					placeholder={row.stored && !row.v ? 'Saved — type to replace' : valuePlaceholder}
+					{disabled}
+					elevation={-1}
+					buttonProps={{ text: true }}
+					placement="inside"
+					floating={false}
+					width="100%"
+					autocomplete="off"
+					aria-label={valueLabel}
+				/>
 			{:else}
-				<NeoInput bind:value={row.v} placeholder={row.stored && !row.v ? '••••••••' : ''} {disabled} elevation={-1} floating={false} aria-label={valueLabel} />
+				<NeoInput bind:value={row.v} placeholder={row.stored && !row.v ? 'Saved — type to replace' : valuePlaceholder} {disabled} elevation={-1} floating={false} width="100%" aria-label={valueLabel} />
 			{/if}
 			{#if !fixedKeys}
 				<NeoButton text aria-label="Remove" title="Remove" onclick={() => remove(row.id)} {disabled}>
@@ -109,7 +143,7 @@
 	.field {
 		display: flex;
 		flex-direction: column;
-		gap: 4px;
+		gap: 6px;
 		min-width: 0;
 	}
 	.heads {
@@ -129,10 +163,38 @@
 		display: flex;
 		gap: 8px;
 		align-items: center;
+		min-width: 0;
 	}
 	.pair :global(.neo-input-group) {
 		flex: 1 1 0;
 		min-width: 0;
+	}
+	.mono-fields :global(.neo-input),
+	.mono-fields .stored-name {
+		font-family: var(--nebu-font-mono);
+		font-size: var(--nebu-text-secondary);
+	}
+	.stored-key {
+		flex: 1 1 0;
+		min-width: 0;
+		min-height: var(--nebu-input-height);
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		padding: 0 12px;
+		color: var(--neo-text-color);
+		background: var(--nebu-surface-sunken);
+		border: 1px solid var(--nebu-border);
+		border-radius: var(--neo-border-radius);
+		box-sizing: border-box;
+	}
+	.stored-key :global(svg) {
+		flex: 0 0 auto;
+		color: var(--nebu-text-muted);
+	}
+	.stored-name {
+		min-width: 0;
+		font-size: var(--nebu-text-secondary);
 	}
 	/* The button that adds a row sits where the row will appear */
 	.add {
