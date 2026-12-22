@@ -1,7 +1,8 @@
+import { flushSync, untrack } from 'svelte';
 import { audioFormat, type ModelEntry } from '#lib/api/gateway.js';
 import { SpeechStream } from '#lib/api/speech.js';
 import { reason, rpc } from '#lib/api/transport.js';
-import { decode, PcmPlayer, setVolume, volume, wavOf } from '#lib/audio/pcm.js';
+import { decode, PcmPlayer, setVolume, setVolumeGhost, volume, wavOf } from '#lib/audio/pcm.js';
 import { live } from '#lib/live/events.svelte.js';
 import { speaksIn } from '#lib/pages/voices/voices.js';
 import type { ChatTurn } from '#lib/proto/nebu/v1/chat_pb.js';
@@ -170,6 +171,10 @@ export class Recorder {
 export const writing = 'writing';
 
 class Voice {
+	// While true, voice settings do not write to localStorage and revert when turned off
+	ghost = $state(false);
+	#reverting = false;
+
 	source = $state(read('source', ''));
 	// The voice picked for each speech route, by route name
 	picks = $state<Record<string, string>>(read('voices', {}));
@@ -177,13 +182,13 @@ class Voice {
 	auto = $state(read('auto', false));
 	// How loud speech is played, from nothing to one
 	volume = $state(volume());
-	// The route that transcribes a call, the gateway default when empty
+	// The route that transcribes dictation and calls, the gateway default when empty
 	listen = $state(read('listen', ''));
 	// The routes that speak, the ones that transcribe, the voices kept, and what a request naming none is served by
 	speech = $state.raw<SpeechRoute[]>([]);
 	transcribers = $state.raw<TranscriptionRoute[]>([]);
 	kept = $state.raw<KeptVoice[]>([]);
-	defaults = $state.raw({ speech: '', transcription: '', voice: '' });
+	defaults = $state.raw({ speech: '', transcription: '' });
 	// Whether the routes and voices were ever listed
 	loaded = $state(false);
 	voices = $state.raw<SpeechSynthesisVoice[]>([]);
@@ -208,12 +213,30 @@ class Voice {
 
 	constructor() {
 		$effect.root(() => {
-			$effect(() => write('source', this.source));
-			$effect(() => write('voices', this.picks));
-			$effect(() => write('browser', this.browser));
-			$effect(() => write('auto', this.auto));
-			$effect(() => setVolume(this.volume));
-			$effect(() => write('listen', this.listen));
+			$effect(() => {
+				const v = this.source;
+				if (!untrack(() => this.ghost || this.#reverting)) write('source', v);
+			});
+			$effect(() => {
+				const v = this.picks;
+				if (!untrack(() => this.ghost || this.#reverting)) write('voices', v);
+			});
+			$effect(() => {
+				const v = this.browser;
+				if (!untrack(() => this.ghost || this.#reverting)) write('browser', v);
+			});
+			$effect(() => {
+				const v = this.auto;
+				if (!untrack(() => this.ghost || this.#reverting)) write('auto', v);
+			});
+			$effect(() => {
+				const v = this.volume;
+				if (!untrack(() => this.#reverting)) setVolume(v);
+			});
+			$effect(() => {
+				const v = this.listen;
+				if (!untrack(() => this.ghost || this.#reverting)) write('listen', v);
+			});
 			$effect(() => {
 				if (live.snapshotVersion > 0 && this.#activated) void this.load(true);
 			});
@@ -221,16 +244,42 @@ class Voice {
 				if (live.voicesVersion > 0 && this.#activated) void this.load(true);
 			});
 		});
-		let routeTimer: ReturnType<typeof setTimeout> | undefined;
-		live.on(EventKind.ROUTE, () => {
+		let reloadTimer: ReturnType<typeof setTimeout> | undefined;
+		const scheduleReload = () => {
 			if (!this.#activated) return;
-			clearTimeout(routeTimer);
-			routeTimer = setTimeout(() => void this.load(true), 300);
-		});
+			clearTimeout(reloadTimer);
+			reloadTimer = setTimeout(() => void this.load(true), 300);
+		};
+		live.on(EventKind.ROUTE, scheduleReload);
+		live.on(EventKind.SETTINGS, scheduleReload);
 		if (typeof speechSynthesis !== 'undefined') {
 			const load = () => (this.voices = speechSynthesis.getVoices());
 			load();
 			speechSynthesis.addEventListener('voiceschanged', load);
+		}
+	}
+
+	// Enters or leaves ghost-mode cache isolation. Leaving reverts voice settings and volume back to localStorage.
+	setGhost(on: boolean): void {
+		if (this.ghost === on) return;
+		this.stop();
+		if (on) {
+			setVolumeGhost(true);
+			this.ghost = true;
+			return;
+		}
+		this.#reverting = true;
+		try {
+			this.source = read('source', '');
+			this.picks = read('voices', {});
+			this.browser = read('browser', '');
+			this.auto = read('auto', false);
+			this.listen = read('listen', '');
+			this.volume = setVolumeGhost(false);
+			this.ghost = false;
+			flushSync();
+		} finally {
+			this.#reverting = false;
 		}
 	}
 
@@ -239,17 +288,57 @@ class Voice {
 		return this.speech.map((r) => r.name);
 	}
 
+	// Ready default server speech route when no explicit source is pinned
+	get speechDefault(): string {
+		if (this.defaults.speech && this.routes.includes(this.defaults.speech)) return this.defaults.speech;
+		return this.routes[0] ?? '';
+	}
+
+	// Effective ready server speech route for live calls and server-side read aloud (ignores browserVoice and stopped picks)
+	get effectiveSpeech(): string {
+		if (this.source && this.source !== browserVoice && this.routes.includes(this.source)) return this.source;
+		return this.speechDefault;
+	}
+
+	// Effective target for read aloud: pinned running route or browser voice, falling back gracefully if a pinned route stopped
+	get effectiveRead(): string {
+		if (this.source === browserVoice) return browserVoice;
+		if (this.source && this.routes.includes(this.source)) return this.source;
+		return this.speechDefault || browserVoice;
+	}
+
+	get sourceStopped(): boolean {
+		return Boolean(this.source && this.source !== browserVoice && !this.routes.includes(this.source));
+	}
+
+	// Ready default transcription route when no explicit listen route is pinned
+	get listenDefault(): string {
+		if (this.defaults.transcription && this.transcribers.some((t) => t.name === this.defaults.transcription)) return this.defaults.transcription;
+		return this.transcribers[0]?.name ?? '';
+	}
+
+	// Effective ready transcription route for dictation and calls (falls back if a pinned route stopped)
+	get effectiveListen(): string {
+		if (this.listen && this.transcribers.some((t) => t.name === this.listen)) return this.listen;
+		return this.listenDefault;
+	}
+
+	get listenStopped(): boolean {
+		return Boolean(this.listen && !this.transcribers.some((t) => t.name === this.listen));
+	}
+
 	get chosen(): string {
-		return this.source || this.defaults.speech || this.routes[0] || browserVoice;
+		return this.source || this.speechDefault || browserVoice;
 	}
 
 	get can(): boolean {
-		return typeof speechSynthesis !== 'undefined' || this.chosen !== browserVoice;
+		return typeof speechSynthesis !== 'undefined' || this.effectiveSpeech !== '';
 	}
 
 	// The route chosen as the gateway lists it, nothing for the browser's voice or a route that is gone
 	get route(): SpeechRoute | undefined {
-		return this.speech.find((r) => r.name === this.chosen);
+		const target = this.source === browserVoice ? '' : this.source || this.speechDefault;
+		return target ? this.speech.find((r) => r.name === target) : undefined;
 	}
 
 	// The voice picked for the chosen route
@@ -265,15 +354,19 @@ class Voice {
 		this.picks = next;
 	}
 
-	// The voice a request to the chosen route names: the one picked while the route can speak it, else none, which
-	// the gateway answers in its default voice, the route's own first, or the one it holds for this account
-	get spoken(): string {
-		const picked = this.voice.trim();
-		const route = this.route;
+	// The voice a request to a given speech route names: the one picked while the route can speak it, else none
+	spokenFor(routeName: string): string {
+		const route = this.speech.find((r) => r.name === routeName);
+		const picked = (this.picks[routeName] ?? '').trim();
 		if (!picked || !route) return '';
 		if (route.voices.some((v) => v.name === picked)) return picked;
 		const held = this.kept.find((v) => v.name === picked);
 		return held && !held.error && speaksIn(route, held) ? picked : '';
+	}
+
+	// The voice a request to the effective server speech route names
+	get spoken(): string {
+		return this.spokenFor(this.effectiveSpeech);
 	}
 
 	// Lists what speaks, what transcribes and the voices kept, quietly: the page works without them
@@ -285,7 +378,7 @@ class Voice {
 				const [routes, voices] = await Promise.all([rpc.voices.listSpeechRoutes({}), rpc.voices.listVoices({})]);
 				this.speech = routes.speech;
 				this.transcribers = routes.transcribers;
-				this.defaults = { speech: routes.defaultSpeech, transcription: routes.defaultTranscription, voice: routes.defaultVoice };
+				this.defaults = { speech: routes.defaultSpeech, transcription: routes.defaultTranscription };
 				this.kept = voices.voices;
 				this.loaded = true;
 				this.#retryAt = 0;
@@ -313,7 +406,7 @@ class Voice {
 		if (!this.loaded) await this.load();
 		if (run !== this.#run || !speakable(turn.text)) return;
 		this.playing = turn.id;
-		if (this.chosen === browserVoice) return this.#say(sentences(speakable(turn.text)), run, true);
+		if (this.effectiveRead === browserVoice) return this.#say(sentences(speakable(turn.text)), run, true);
 		this.#speaker().write(turn.text);
 		this.#flush();
 	}
@@ -346,7 +439,7 @@ class Voice {
 		if (!this.#following) return;
 		this.#following = false;
 		this.#sent = 0;
-		if (this.chosen === browserVoice) return this.#say([], this.#run, true);
+		if (this.effectiveRead === browserVoice) return this.#say([], this.#run, true);
 		this.#draining = true;
 		this.#flush();
 	}
@@ -366,7 +459,7 @@ class Voice {
 			});
 			return;
 		}
-		const browser = this.chosen === browserVoice;
+		const browser = this.effectiveRead === browserVoice;
 		if (!this.#following) {
 			if (!speakable(text)) return;
 			// The answer before this one, when its last words are still sounding, is let finish
@@ -397,8 +490,9 @@ class Voice {
 		if (this.#stream) return this.#stream;
 		const run = this.#run;
 		const player = (this.#player ??= new PcmPlayer());
+		const model = this.effectiveSpeech;
 		this.#stream = new SpeechStream(
-			{ model: this.chosen, voice: this.spoken, markdown: true },
+			{ model, voice: this.spokenFor(model), markdown: true, ghost: this.ghost || undefined },
 			{
 				audio: (samples, rate) => {
 					if (run === this.#run) player.push(samples, rate);

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { tick, untrack, type Snippet } from 'svelte';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
-	import { NeoTextarea } from '#lib/neo/inputs/index.js';
+	import { NeoCheckbox, NeoTextarea } from '#lib/neo/inputs/index.js';
 	import { NeoSkeletonText } from '#lib/neo/skeletons/index.js';
 	import { date, ms, num, plural, shortId, tokensPerSecond } from '#lib/format.js';
 	import type { ChatTurn } from '#lib/proto/nebu/v1/chat_pb.js';
@@ -55,7 +55,7 @@
 		later?: number;
 		onedit?: (text: string) => void;
 		onretry?: () => void;
-		ondelete?: () => void;
+		ondelete?: (deleteTraces: boolean) => void;
 		onrun?: (c: PendingCall) => void;
 		onskip?: (c: PendingCall) => void;
 		children?: Snippet;
@@ -96,6 +96,7 @@
 	let editing = $state(false);
 	let draft = $state('');
 	let box = $state<HTMLDivElement>();
+	let deleteTurnTrace = $state(false);
 
 	async function startEdit() {
 		draft = editBase;
@@ -260,7 +261,21 @@
 					onact={onretry}
 				/>
 			{/if}
-			{#if ondelete}<TurnAction label="Delete this message" icon={TrashIcon} question="Delete this message and keep the rest?" confirm="Delete" danger onact={ondelete} />{/if}
+			{#if ondelete}
+				{#snippet deleteBody()}
+					<NeoCheckbox bind:checked={deleteTurnTrace} elevation={-1} label="Also delete gateway trace" />
+				{/snippet}
+				<TurnAction
+					label="Delete this message"
+					icon={TrashIcon}
+					question="Delete this message and keep the rest?"
+					confirm="Delete"
+					danger
+					confirmBody={!session.ghost && turn.traceId ? deleteBody : undefined}
+					onopen={() => (deleteTurnTrace = false)}
+					onact={() => ondelete(deleteTurnTrace)}
+				/>
+			{/if}
 			{#if turn.role === 'assistant' && turn.finishedAt && reading}
 				<Pop placement="top-start" width="20rem">
 					{#snippet content()}{@render statsView()}{/snippet}

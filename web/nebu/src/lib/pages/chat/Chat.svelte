@@ -1,20 +1,21 @@
 <script lang="ts">
-	import { create } from '@bufbuild/protobuf';
+	import { clone, create } from '@bufbuild/protobuf';
 	import { onMount, untrack } from 'svelte';
 	import { fade } from 'svelte/transition';
 	import { goto } from '$app/navigation';
 	import { NeoButton, NeoCloseButton } from '#lib/neo/buttons/index.js';
+	import { NeoCheckbox } from '#lib/neo/inputs/index.js';
 	import { NeoPill } from '#lib/neo/pill/index.js';
 	import { NeoProgressBar } from '#lib/neo/progress/index.js';
 	import { NeoSkeletonText } from '#lib/neo/skeletons/index.js';
-	import { listModels, transcribe, type ModelEntry } from '#lib/api/gateway.js';
+	import { listModels, transcribeAudio, type ModelEntry } from '#lib/api/gateway.js';
 	import { ListQuery } from '#lib/api/list.svelte.js';
 	import { reason, rpc } from '#lib/api/transport.js';
 	import { session as account } from '#lib/auth/session.svelte.js';
 	import { num, pct } from '#lib/format.js';
 	import { live } from '#lib/live/events.svelte.js';
 	import { launchEntry } from '#lib/pages/serve/serve.js';
-	import { ChatTurnSchema, type ChatTurn, type Conversation } from '#lib/proto/nebu/v1/chat_pb.js';
+	import { ChatTurnSchema, ConversationSchema, type ChatTurn, type Conversation } from '#lib/proto/nebu/v1/chat_pb.js';
 	import { EventKind } from '#lib/proto/nebu/v1/event_pb.js';
 	import type { ToolServerStatus } from '#lib/proto/nebu/v1/tools_pb.js';
 	import { immersion } from '#lib/shell/chrome.svelte.js';
@@ -36,9 +37,9 @@
 	import PanelHeader from '#lib/ui/layout/PanelHeader.svelte';
 	import Sheet from '#lib/ui/layout/Sheet.svelte';
 	import Toolbar from '#lib/ui/layout/Toolbar.svelte';
-	import { byDay, ChatSession, chooseFiles, modelMode, modelOptions, takesAudio, takesImages, takesReferences, voiceOnly, type PendingCall } from '#lib/pages/chat/chat.svelte.js';
+	import { byDay, ChatSession, chooseFiles, hasGhostMemory, modelMode, modelOptions, serializeChatSettings, takesAudio, takesImages, takesReferences, voiceOnly, type PendingCall } from '#lib/pages/chat/chat.svelte.js';
 	import { Call, phaseLabel } from '#lib/pages/chat/talk.svelte.js';
-	import { browserVoice, canRecord, clock, kindOf, Recorder, sendable, toWav, transcribes, typeOf, voice, type FileKind } from '#lib/pages/chat/voice.svelte.js';
+	import { canRecord, clock, kindOf, Recorder, sendable, toWav, transcribes, typeOf, voice, type FileKind } from '#lib/pages/chat/voice.svelte.js';
 	import { canListen } from '#lib/audio/pcm.js';
 	import SettingsPanel from '#lib/pages/chat/SettingsPanel.svelte';
 	import Effort from '#lib/pages/chat/Effort.svelte';
@@ -51,6 +52,7 @@
 	import ChatsIcon from 'phosphor-svelte/lib/ChatsIcon';
 	import EyeIcon from 'phosphor-svelte/lib/EyeIcon';
 	import EyeSlashIcon from 'phosphor-svelte/lib/EyeSlashIcon';
+	import GhostIcon from 'phosphor-svelte/lib/GhostIcon';
 	import MicrophoneIcon from 'phosphor-svelte/lib/MicrophoneIcon';
 	import MicrophoneSlashIcon from 'phosphor-svelte/lib/MicrophoneSlashIcon';
 	import PhoneCallIcon from 'phosphor-svelte/lib/PhoneCallIcon';
@@ -67,7 +69,8 @@
 	let { id = '' }: { id?: string } = $props();
 
 	const session = new ChatSession({
-		reasoning: () => reasoningRequest(entry),
+		cacheSettings: true,
+		reasoning: () => reasoningRequest(current),
 		// An answer read aloud as it was written is whole now
 		answered: (turn) => {
 			if (voice.auto && !call.on) voice.follow(turn.text, turn);
@@ -79,8 +82,8 @@
 	let callModel = $state('');
 	let hearing = $state(false);
 	let models = $state<ModelEntry[]>([]);
-	// The chosen model as the gateway lists it, with the reasoning effort levels it takes
-	const entry: ModelEntry | undefined = $derived(models.find((m) => m.id === session.model));
+	// The chosen model as the gateway lists it, with its modalities, defaults, and reasoning effort levels
+	const current: ModelEntry | undefined = $derived(models.find((m) => m.id === session.model));
 	let modelsLoaded = $state(false);
 	let modelsError = $state('');
 	let servers = $state<ToolServerStatus[]>([]);
@@ -99,6 +102,45 @@
 	let renameOpen = $state(false);
 	let renameTitle = $state('');
 	let renameBusy = $state(false);
+	let deleting = $state<Conversation>();
+	let deleteOpen = $state(false);
+	let deleteTraces = $state(false);
+	let deleteBusy = $state(false);
+	let ghostBusy = $state(false);
+	let settingsSaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+	function cancelSettingsSave() {
+		clearTimeout(settingsSaveTimer);
+		settingsSaveTimer = undefined;
+	}
+
+	function flushSettingsSave() {
+		if (settingsSaveTimer === undefined) return;
+		cancelSettingsSave();
+		if (!session.ghost && !session.isNew && session.turns.length > 0) {
+			const snapshot = clone(ConversationSchema, session.conversation);
+			snapshot.model = session.model;
+			void rpc.chat.putConversation({ conversation: snapshot }).catch(() => undefined);
+		}
+	}
+
+	function onSettingsChange() {
+		if (session.ghost) {
+			session.syncGhost();
+			return;
+		}
+		prefs.writeChatSettings(serializeChatSettings(session.settings));
+		if (!session.isNew) {
+			const convId = session.conversation.id;
+			clearTimeout(settingsSaveTimer);
+			settingsSaveTimer = setTimeout(() => {
+				settingsSaveTimer = undefined;
+				if (!session.ghost && !session.isNew && session.conversation.id === convId) {
+					void session.save().catch((err) => toast.error('Could not save settings', reason(err)));
+				}
+			}, 500);
+		}
+	}
 
 	const conversations = new ListQuery<Conversation, { query: string }>(async (p, cursor, limit, signal) => {
 		const res = await rpc.chat.listConversations({ query: p.query, cursor, limit }, { signal });
@@ -131,6 +173,7 @@
 		return () => {
 			clearTimeout(routeTimer);
 			clearTimeout(toolTimer);
+			flushSettingsSave();
 			stops.forEach((stop) => stop());
 			recorder.cancel();
 			call.end();
@@ -175,14 +218,31 @@
 			openError = '';
 			pinned = true;
 			if (!want) {
+				if (prefs.ghost) {
+					if (!session.ghost) {
+						if (hasGhostMemory()) session.restoreGhost();
+						else {
+							session.ghost = true;
+							session.syncGhost();
+						}
+					}
+					voice.setGhost(true);
+					return;
+				}
 				if (!session.isNew) {
+					flushSettingsSave();
 					call.end();
 					voice.stop();
 					session.newConversation();
 				}
 				return;
 			}
+			if (session.ghost || prefs.ghost) {
+				prefs.setGhost(false);
+				voice.setGhost(false);
+			}
 			if (session.conversation.id === want) return;
+			flushSettingsSave();
 			call.end();
 			voice.stop();
 			session.open(want).catch((err) => {
@@ -194,10 +254,9 @@
 
 	// A new conversation takes its address on its first save, the router leaving focus and scroll where they are
 	$effect(() => {
-		if (!id && session.saved) void goto(`/chat/${session.saved}`, { replace: true, reset: false });
+		if (!id && session.saved && !session.ghost) void goto(`/chat/${session.saved}`, { replace: true, reset: false });
 	});
 
-	const current = $derived(models.find((m) => m.id === session.model));
 	const mode = $derived(modelMode(current));
 	const media = $derived(mode === 'image' || mode === 'video');
 	// What the model takes with a message: what a text model reads, and what one that makes images or videos works from
@@ -207,24 +266,31 @@
 	const attach = $derived(taken.length > 0);
 	const attachLabel = $derived(`${media ? 'Attach reference' : 'Attach'} ${taken.length > 1 ? `${taken.slice(0, -1).join(', ')} or ${taken[taken.length - 1]}` : (taken[0] ?? '')}`);
 	const transcriber = $derived.by(() => {
+		if (voice.effectiveListen) return voice.effectiveListen;
 		const able = models.filter(transcribes);
-		return able.find((m) => m.id === voice.listen) ?? able.find((m) => m.id === voice.defaults.transcription) ?? able[0];
+		return (able.find((m) => m.id === voice.listen) ?? able.find((m) => m.id === voice.defaults.transcription) ?? able[0])?.id ?? '';
 	});
 	const mic = $derived(session.model === '' ? '' : !media && reads.audio ? 'attach' : transcriber ? 'transcribe' : '');
-	const micLabel = $derived(!canRecord ? 'Microphone access requires HTTPS or localhost' : recorder.on ? 'Stop recording' : mic === 'attach' ? 'Record a voice message' : `Dictate, transcribed by ${transcriber?.id ?? ''}`);
+	const micLabel = $derived(!canRecord ? 'Microphone access requires HTTPS or localhost' : recorder.on ? 'Stop recording' : mic === 'attach' ? 'Record a voice message' : `Dictate, transcribed by ${transcriber}`);
 	const unread = $derived(attachments.filter((f) => !reads[kindOf(f) ?? 'image']));
 	const note = $derived.by(() => {
 		if (unread.length) return `${session.model} does not support ${[...new Set(unread.map((f) => kindWords[kindOf(f) ?? 'image']))].join(' or ')} input. Remove ${unread.length === 1 ? 'the attachment' : 'the attachments'} or choose a model that supports it.`;
+		return '';
+	});
+	const infoNote = $derived.by(() => {
 		const audio = session.carriesAudio || (!media && attachments.some((f) => kindOf(f) === 'audio'));
-		if (audio && (session.settings.dialect === 'anthropic' || session.settings.dialect === 'ollama')) return 'Audio requires the OpenAI API. The Anthropic and Ollama APIs do not support it.';
+		if (audio && (session.settings.dialect === 'anthropic' || session.settings.dialect === 'ollama')) return 'Audio messages automatically use the OpenAI API.';
 		return '';
 	});
 	const anyReady = $derived(models.some((m) => m.ready && !voiceOnly(m)));
 	const canSend = $derived((text.trim() !== '' || (!media && attachments.length > 0)) && unread.length === 0 && !recorder.on && !hearing && session.model !== '' && !session.busy && !session.opening);
-	// What a call still lacks, empty once the model can be talked with: something to hear by, and something to speak by
+	const isRealtime = $derived(current?.capabilities.includes('realtime') ?? false);
+	// What a call still lacks, empty once the model can be talked with: realtime models speak and hear on their own,
+	// while standard chat models need a speech route and either a transcriber or native audio input
 	const callNeeds = $derived.by(() => {
 		if (!canListen) return 'Microphone access requires HTTPS or localhost';
-		if (voice.speech.length === 0) return 'Start a speech model to make a call';
+		if (isRealtime) return '';
+		if (!voice.effectiveSpeech) return 'Start a speech model to make a call';
 		if (!transcriber && !reads.audio) return 'Start a transcription model to make a call';
 		return '';
 	});
@@ -266,7 +332,22 @@
 	// Tokens the last answer left in the context and the most the route holds, both known only after an answer
 	const contextUsed = $derived(lastAssistant ? lastAssistant.promptTokens + lastAssistant.completionTokens : 0);
 	const contextMax = $derived(current?.inventory.context_length ?? 0);
-	const facts = $derived(current ? [contextMax ? `${num(contextMax)} tokens of context` : '', current.inventory.quantization, ...(current.inventory.modalities ?? []).filter((m) => m !== 'text').map((m) => (m === 'audio' ? 'reads audio' : `reads ${m}s`))].filter(Boolean) : []);
+	const modalityLabels: Record<string, string> = {
+		image: 'reads images',
+		audio: 'reads audio',
+		video: 'reads video',
+		speech: 'speaks',
+		transcription: 'transcribes'
+	};
+	const facts = $derived(
+		current
+			? [
+					contextMax ? `${num(contextMax)} tokens of context` : '',
+					current.inventory.quantization,
+					...(current.inventory.modalities ?? []).map((m) => modalityLabels[m] ?? '')
+				].filter(Boolean)
+			: []
+	);
 
 	$effect(() => {
 		if (!theater) return;
@@ -325,15 +406,17 @@
 		calling = true;
 		callModel = session.model;
 		const system = session.settings.system.trim();
+		const speakRoute = voice.effectiveSpeech;
 		try {
 			await call.start(
 				{
 					model: session.model,
-					voice: voice.spoken,
-					speak: voice.source && voice.source !== browserVoice ? voice.source : '',
-					listen: voice.listen,
+					voice: speakRoute ? voice.spokenFor(speakRoute) : '',
+					speak: speakRoute,
+					listen: transcriber,
 					instructions: system ? `${system}\n\n${spokenHint}` : '',
-					history: session.turns.filter((t) => (t.role === 'user' || t.role === 'assistant') && t.text !== '').map((t) => ({ role: t.role as 'user' | 'assistant', text: t.text }))
+					history: session.turns.filter((t) => (t.role === 'user' || t.role === 'assistant') && t.text !== '').map((t) => ({ role: t.role as 'user' | 'assistant', text: t.text })),
+					ghost: session.ghost || undefined
 				},
 				{
 					heard: (said) => {
@@ -343,7 +426,9 @@
 					words: (_item, words) => session.voicing(words),
 					settled: (item, words) => {
 						session.voicing();
-						void session.said('assistant', words, item).then(() => conversations.refresh());
+						void session.said('assistant', words, item).then(() => {
+							if (!session.ghost) conversations.refresh();
+						});
 					},
 					failed: (message) => toast.error('Call', message),
 					ended: () => {
@@ -387,7 +472,7 @@
 			attachments = files;
 			toast.error('Send failed', reason(err));
 		}
-		conversations.refresh();
+		if (!session.ghost) conversations.refresh();
 	}
 
 	async function attempt(title: string, step: () => Promise<void>) {
@@ -397,7 +482,7 @@
 		} catch (err) {
 			toast.error(title, reason(err));
 		}
-		conversations.refresh();
+		if (!session.ghost) conversations.refresh();
 	}
 
 	// Enter sends, shift and enter starts a new line
@@ -450,7 +535,8 @@
 		try {
 			const wav = await toWav(clip);
 			if (into === 'transcribe' && transcriber) {
-				const heard = await transcribe(transcriber.id, wav, 'recording.wav');
+				const { text: heard, trace } = await transcribeAudio(transcriber, wav, 'recording.wav', undefined, '', session.ghost);
+				if (trace) session.addExtraTrace(trace);
 				if (heard) text = text.trim() ? `${text.trimEnd()} ${heard}` : heard;
 				else toast.info('No speech was detected in the recording');
 			} else {
@@ -486,17 +572,67 @@
 	}
 
 	// Removes one message and leaves the rest, a conversation emptied by it giving way to a new one
-	async function deleteTurn(turn: ChatTurn) {
+	async function deleteTurn(turn: ChatTurn, removeTraces = false) {
 		try {
-			if (!(await session.deleteTurn(turn))) void goto('/chat', { replace: true });
+			const remaining = await session.deleteTurn(turn, removeTraces);
+			if (!remaining && !session.ghost) void goto('/chat', { replace: true });
 		} catch (err) {
 			toast.error('Delete failed', reason(err));
 		}
-		conversations.refresh();
+		if (!session.ghost) conversations.refresh();
+	}
+
+	async function toggleGhost() {
+		if (session.busy || ghostBusy || session.opening) return;
+		cancelSettingsSave();
+		call.end();
+		voice.stop();
+		recorder.cancel();
+		if (session.ghost) {
+			prefs.setGhost(false);
+			voice.setGhost(false);
+			session.exitGhost();
+			text = '';
+			attachments = [];
+			return;
+		}
+		ghostBusy = true;
+		try {
+			const { evicted } = await session.enterGhost();
+			prefs.setGhost(true);
+			voice.setGhost(true);
+			if (id) void goto('/chat', { replace: true, reset: false });
+			if (evicted) {
+				conversations.refresh();
+				toast.info('Ghost mode enabled — removed session and traces from database');
+			}
+		} catch (err) {
+			toast.error('Could not enable ghost mode', reason(err));
+		} finally {
+			ghostBusy = false;
+		}
 	}
 
 	function newConversation() {
 		listOpen = false;
+		if (session.ghost) {
+			call.end();
+			voice.stop();
+			recorder.cancel();
+			session.resetGhost();
+			text = '';
+			attachments = [];
+			return;
+		}
+		if (!id && session.turns.length > 0) {
+			call.end();
+			voice.stop();
+			recorder.cancel();
+			session.newConversation();
+			text = '';
+			attachments = [];
+			return;
+		}
 		void goto('/chat');
 	}
 
@@ -528,13 +664,33 @@
 		}
 	}
 
-	async function remove(c: Conversation) {
+	function startDelete(c: Conversation) {
+		deleting = c;
+		deleteTraces = false;
+		deleteOpen = true;
+	}
+
+	async function confirmDelete() {
+		const target = deleting;
+		if (!target) return;
+		deleteBusy = true;
 		try {
-			await rpc.chat.deleteConversation({ id: c.id });
-			if (session.conversation.id === c.id) void goto('/chat');
+			await rpc.chat.deleteConversation({
+				id: target.id,
+				deleteTraces,
+				extraTraceIds: deleteTraces && target.id === session.conversation.id ? session.extraTraceIds : []
+			});
+			deleteOpen = false;
+			deleting = undefined;
+			if (session.conversation.id === target.id) {
+				cancelSettingsSave();
+				void goto('/chat');
+			}
 			conversations.refresh();
 		} catch (err) {
 			toast.error('Delete failed', reason(err));
+		} finally {
+			deleteBusy = false;
 		}
 	}
 </script>
@@ -572,7 +728,7 @@
 						onclick={() => openConversation(c)}
 						menu={[
 							{ label: 'Rename', onclick: () => startRename(c) },
-							{ label: 'Delete', danger: true, confirm: `Delete ${c.title || 'Untitled'}?`, onclick: () => remove(c) }
+							{ label: 'Delete', danger: true, onclick: () => startDelete(c) }
 						]}
 					/>
 				{/each}
@@ -584,7 +740,18 @@
 
 {#snippet settingsForm()}
 	{#key session.conversation.id}
-		<SettingsPanel bind:settings={() => session.settings, (v) => (session.conversation.settings = v)} {mode} defaults={current?.defaults} {servers} contextLength={current?.inventory.context_length ?? 0} userFallback={userFallback} assistantFallback={assistantFallback} />
+		<SettingsPanel
+			bind:settings={() => session.settings, (v) => (session.conversation.settings = v)}
+			{mode}
+			defaults={current?.defaults}
+			{servers}
+			contextLength={current?.inventory.context_length ?? 0}
+			{userFallback}
+			{assistantFallback}
+			readsAudio={reads.audio}
+			ghost={session.ghost}
+			onchange={onSettingsChange}
+		/>
 	{/key}
 {/snippet}
 
@@ -600,8 +767,20 @@
 		<span class="model">
 			<Picker bind:value={() => session.model || undefined, (v) => (session.model = v ?? '')} fetch={fetchModels} label="Model" placeholder={noRoute ? 'No models running' : 'Choose a model'} compact disabled={noRoute} current={session.model} />
 		</span>
-		<Effort model={entry} />
+		<Effort model={current} />
 		<span class="tools">
+			<NeoButton
+				text
+				aria-label={session.ghost ? 'Leave ghost mode' : 'Ghost mode'}
+				title={session.busy ? 'Wait for response to finish' : session.ghost ? 'Leave ghost mode (wipes in-memory chat and restores saved settings)' : 'Ghost mode: nothing saved to database, traces, logs, or browser cache'}
+				aria-pressed={session.ghost}
+				color={session.ghost ? 'primary' : undefined}
+				disabled={session.busy || ghostBusy || session.opening}
+				loading={ghostBusy}
+				onclick={toggleGhost}
+			>
+				{#snippet icon()}<GhostIcon size={20} weight={session.ghost ? 'fill' : 'regular'} />{/snippet}
+			</NeoButton>
 			{#if !media}
 				<NeoButton text aria-label={hideThinking ? 'Show thinking' : 'Hide thinking'} title={hideThinking ? 'Show thinking' : 'Hide thinking'} aria-pressed={hideThinking} color={hideThinking ? 'primary' : undefined} onclick={() => (prefs.chatHideThinking = !hideThinking)}>
 					{#snippet icon()}{#if hideThinking}<EyeSlashIcon size={20} />{:else}<EyeIcon size={20} />{/if}{/snippet}
@@ -617,7 +796,9 @@
 
 {#snippet hero()}
 	<div class="hero">
-		<span class="orb" aria-hidden="true"><SparkleIcon size={36} weight="fill" /></span>
+		<span class="orb" aria-hidden="true">
+			{#if session.ghost}<GhostIcon size={36} weight="fill" />{:else}<SparkleIcon size={36} weight="fill" />{/if}
+		</span>
 		<h2 class="greeting">{assistantName}</h2>
 		{#if facts.length}<p class="secondary">{facts.join(' \u00b7 ')}</p>{/if}
 	</div>
@@ -653,7 +834,7 @@
 			later={laterThan(turn)}
 			onedit={idle && (turn.role !== 'user' || session.model !== '') ? (text: string) => attempt('Edit failed', () => session.editTurn(turn, text, servers, mode)) : undefined}
 			onretry={idle && session.model !== '' ? () => attempt('Could not regenerate the response', () => session.retryTurn(turn, servers, mode)) : undefined}
-			ondelete={idle ? () => deleteTurn(turn) : undefined}
+			ondelete={idle ? (removeTraces: boolean) => deleteTurn(turn, removeTraces) : undefined}
 			onrun={(c: PendingCall) => attempt('Tool call failed', () => session.runCall(c, servers))}
 			onskip={(c: PendingCall) => attempt('Tool call failed', () => session.skipCall(c, servers))}
 		/>
@@ -755,6 +936,8 @@
 		<div class="under">
 			{#if note}
 				<span class="note">{note}</span>
+			{:else if infoNote}
+				<span class="info-note">{infoNote}</span>
 			{:else}
 				<span class="hint">{recorder.on ? 'Escape cancels the recording' : call.on ? 'Press Enter to speak your message in the call' : 'Enter to send, Shift+Enter for a new line'}</span>
 			{/if}
@@ -781,8 +964,15 @@
 		</div>
 	{/if}
 	<div class="col main">
-		<section class="stage" aria-label="Conversation">
+		<section class="stage" class:ghost={session.ghost} aria-label="Conversation">
 			{@render head()}
+			{#if session.ghost}
+				<div class="ghost-bar" role="status">
+					<span class="ghost-icon" aria-hidden="true"><GhostIcon size={16} weight="fill" /></span>
+					<span class="ghost-copy">Ghost mode — nothing saved to database, traces, logs, or browser cache.</span>
+					<NeoButton text class="ghost-exit" disabled={session.busy || ghostBusy} onclick={toggleGhost}>Exit</NeoButton>
+				</div>
+			{/if}
 			<div class="well">
 				<div class="scroll thread" class:centred={quiet && !session.opening} bind:this={scroller} {onscroll}>
 					<div class="flow" bind:this={flow}>{@render messages()}</div>
@@ -810,6 +1000,13 @@
 		{/if}
 		<Dialog bind:open={renameOpen} title="Rename conversation" confirm="Rename" busy={renameBusy} needs={renameTitle.trim() ? '' : 'Give it a title'} onconfirm={rename}>
 			<Text bind:value={renameTitle} label="Title" max={64} />
+		</Dialog>
+		<Dialog bind:open={deleteOpen} title="Delete conversation" confirm="Delete" danger busy={deleteBusy} onconfirm={confirmDelete}>
+			<p class="confirm-text">Delete <strong>{deleting?.title || 'Untitled'}</strong>? This removes the conversation and any stored files.</p>
+			<div class="delete-option">
+				<NeoCheckbox bind:checked={deleteTraces} elevation={-1} label="Also delete traces and all database records" />
+				<p class="secondary delete-hint">Permanently removes gateway traces, prompts, and responses for this session from the database and live view (retroactively like ghost mode).</p>
+			</div>
 		</Dialog>
 	</div>
 	{#if settingsColumn}
@@ -1054,6 +1251,54 @@
 	.note {
 		color: var(--neo-color-warning);
 	}
+	.info-note {
+		color: var(--nebu-text-muted);
+	}
+	.ghost-bar {
+		display: flex;
+		flex: 0 0 auto;
+		gap: var(--nebu-space-2);
+		align-items: center;
+		min-width: 0;
+		padding: 4px var(--nebu-space-3);
+		font-size: var(--nebu-text-caption);
+		color: var(--neo-color-primary);
+		background: color-mix(in srgb, var(--neo-color-primary) 9%, transparent);
+		border: 1px solid color-mix(in srgb, var(--neo-color-primary) 28%, transparent);
+		border-radius: var(--neo-border-radius);
+	}
+	.ghost-icon {
+		display: inline-flex;
+		flex: 0 0 auto;
+	}
+	.ghost-copy {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	.ghost-bar :global(.ghost-exit) {
+		--neo-btn-padding: 0 8px;
+		--neo-btn-margin: 0;
+		flex: 0 0 auto;
+		min-height: 24px;
+		font-size: var(--nebu-text-caption);
+	}
+	.confirm-text {
+		margin: 0;
+		font-size: var(--nebu-text-secondary);
+		line-height: 1.5;
+	}
+	.delete-option {
+		display: flex;
+		flex-direction: column;
+		gap: var(--nebu-space-1);
+		padding-top: var(--nebu-space-1);
+	}
+	.delete-hint {
+		margin: 0;
+		padding-left: 28px;
+		font-size: var(--nebu-text-caption);
+		line-height: 1.4;
+	}
 	.line {
 		display: flex;
 		gap: var(--nebu-space-2);
@@ -1126,7 +1371,7 @@
 		.hint {
 			display: none;
 		}
-		.under:not(:has(.gauge, .note)) {
+		.under:not(:has(.gauge, .note, .info-note)) {
 			display: none;
 		}
 	}

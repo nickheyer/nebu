@@ -41,6 +41,8 @@ const (
 	cancelWait = 2 * time.Minute
 	// How long a finished video stays retrievable
 	videoKeep = 24 * time.Hour
+	// How long an unclaimed ghost video stays retrievable before automatic eviction
+	ghostVideoKeep = 5 * time.Minute
 	// The frame rate sd-server runs at when neither its launch, its model's recipe nor a request names one
 	sdcppFPS = 16
 	// The images sd-server makes for a request when neither its launch nor the request names a count
@@ -682,7 +684,7 @@ func (e *abandoned) Unwrap() error { return e.cause }
 // Cancels the job after the caller's context ends and reports whether the runtime stopped it
 func (g *Gateway) abandon(ctx context.Context, ep datalayer.Endpoint, id string) error {
 	left := &abandoned{cause: ctx.Err(), stop: g.cancelJob(ep, id)}
-	if left.stop != nil {
+	if left.stop != nil && !ghostly(ctx) {
 		g.log.Warn("gateway cancel job", "job", id, "err", left.stop)
 	}
 	return left
@@ -905,6 +907,10 @@ type videoFailure struct{ code, message string }
 func (v *video) object() map[string]any {
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	keep := videoKeep
+	if v.ghost {
+		keep = ghostVideoKeep
+	}
 	out := map[string]any{
 		"id":            v.id,
 		"object":        "video",
@@ -912,13 +918,15 @@ func (v *video) object() map[string]any {
 		"status":        v.status,
 		"progress":      v.progress,
 		"created_at":    v.created.Unix(),
-		"expires_at":    v.created.Add(videoKeep).Unix(),
-		"prompt":        v.prompt,
+		"expires_at":    v.created.Add(keep).Unix(),
 		"output_format": v.format,
 		"mime_type":     v.mime,
-		"trace":         v.trace,
 		"error":         nil,
 		"completed_at":  nil,
+	}
+	if !v.ghost {
+		out["prompt"] = v.prompt
+		out["trace"] = v.trace
 	}
 	if v.width > 0 && v.height > 0 {
 		out["size"] = fmt.Sprintf("%dx%d", v.width, v.height)
@@ -999,11 +1007,15 @@ func (s *videoStore) list(viewer Viewer) []*video {
 	return out
 }
 
-// Evicts the finished videos kept past their day
+// Evicts finished videos kept past their retention window
 func (s *videoStore) pruneLocked() {
 	for id, v := range s.byID {
 		v.mu.Lock()
-		old := (v.status == "completed" || v.status == "failed") && time.Since(v.created) > videoKeep
+		keep := videoKeep
+		if v.ghost {
+			keep = ghostVideoKeep
+		}
+		old := (v.status == "completed" || v.status == "failed") && time.Since(v.created) > keep
 		v.mu.Unlock()
 		if old {
 			delete(s.byID, id)
@@ -1045,10 +1057,12 @@ func (x *exchange) startVideo(ctx context.Context, req *mediaRequest) {
 	frames, fps := req.frames(rate)
 	format := firstOf(req.OutputFormat, "webm")
 	trace := x.t.GetId()
+	prompt := req.Prompt
 	if x.modes.ghost {
 		trace = ""
+		prompt = ""
 	}
-	v := &video{id: "video_" + db.NewID(), owner: x.who.owner, model: x.model, trace: trace, prompt: req.Prompt, status: "queued", created: time.Now(), width: width, height: height, frames: frames, fps: fps, format: format, mime: videoMime(format), cancel: cancel, ghost: x.modes.ghost}
+	v := &video{id: "video_" + db.NewID(), owner: x.who.owner, model: x.model, trace: trace, prompt: prompt, status: "queued", created: time.Now(), width: width, height: height, frames: frames, fps: fps, format: format, mime: videoMime(format), cancel: cancel, ghost: x.modes.ghost}
 	x.g.videos.add(v)
 	x.detached = true
 	chat.WriteJSON(x.w, http.StatusAccepted, v.object())
@@ -1167,14 +1181,23 @@ func (g *Gateway) video(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodDelete && sub == "":
 		v.cancel()
+		v.mu.Lock()
+		v.prompt, v.data = "", nil
+		v.mu.Unlock()
 		g.videos.remove(id)
 		chat.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "object": "video", "deleted": true})
 	case r.Method == http.MethodGet && sub == "":
 		chat.WriteJSON(w, http.StatusOK, v.object())
 	case r.Method == http.MethodGet && sub == "content":
 		v.mu.Lock()
-		status, data, mimeType, format, failed := v.status, v.data, v.mime, v.format, v.failure
+		status, data, mimeType, format, failed, ghost := v.status, v.data, v.mime, v.format, v.failure, v.ghost
+		if ghost && (status == "completed" || status == "failed") {
+			v.prompt, v.data = "", nil
+		}
 		v.mu.Unlock()
+		if ghost && (status == "completed" || status == "failed") {
+			g.videos.remove(id)
+		}
 		switch status {
 		case "completed":
 			w.Header().Set("Content-Type", mimeType)

@@ -182,6 +182,9 @@ func (x *exchange) reformat(ctx context.Context, rt *v1.Route) bool {
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set(requestcontrol.HeaderRequestID, x.id+".hear.1")
+	if x.modes.ghost {
+		req.Header.Set(GhostHeader, "1")
+	}
 	resp, err := x.g.ClientAs("transcribe:"+x.id, x.who).Do(req)
 	if err != nil {
 		x.hearFailed(nil, err, 0, 1)
@@ -439,6 +442,9 @@ func (x *exchange) hearSpan(ctx context.Context, client *http.Client, h *hearing
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set(requestcontrol.HeaderRequestID, fmt.Sprintf("%s.hear.%d", x.id, index+1))
+	if x.modes.ghost {
+		hreq.Header.Set(GhostHeader, "1")
+	}
 	resp, err := client.Do(hreq)
 	if err != nil {
 		return "", err

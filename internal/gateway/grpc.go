@@ -69,7 +69,9 @@ func (x *exchange) sendGRPC(ctx context.Context, ep datalayer.Endpoint, out *ups
 		return nil, err
 	}
 	carrier := http.Header{}
-	telemetry.Inject(ctx, carrier)
+	if !x.modes.ghost && !telemetry.IsGhost(ctx) {
+		telemetry.Inject(ctx, carrier)
+	}
 	if id := out.header.Get(requestcontrol.HeaderRequestID); id != "" {
 		carrier.Set(requestcontrol.HeaderRequestID, id)
 	}

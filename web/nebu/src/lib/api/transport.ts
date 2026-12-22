@@ -10,6 +10,7 @@ import { GatewayService } from '#lib/proto/nebu/v1/gateway_pb.js';
 import { HostService } from '#lib/proto/nebu/v1/host_pb.js';
 import { InstanceService } from '#lib/proto/nebu/v1/instance_pb.js';
 import { MeshService } from '#lib/proto/nebu/v1/mesh_pb.js';
+import { MorpheusService } from '#lib/proto/nebu/v1/morpheus_pb.js';
 import { PoolImportService } from '#lib/proto/nebu/v1/poolimport_pb.js';
 import { BuildService } from '#lib/proto/nebu/v1/recipe_pb.js';
 import { RuntimeService } from '#lib/proto/nebu/v1/runtime_pb.js';
@@ -53,6 +54,7 @@ export const rpc = {
 	imports: createClient(PoolImportService, transport),
 	instances: createClient(InstanceService, transport),
 	mesh: createClient(MeshService, transport),
+	morpheus: createClient(MorpheusService, transport),
 	runtimes: createClient(RuntimeService, transport),
 	settings: createClient(SettingsService, transport),
 	slots: createClient(SlotService, transport),

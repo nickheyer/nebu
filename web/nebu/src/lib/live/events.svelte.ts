@@ -6,6 +6,7 @@ import type { Objective, Route, SchedulerConfig, Trace } from '#lib/proto/nebu/v
 import type { HostProfile } from '#lib/proto/nebu/v1/host_pb.js';
 import type { Instance } from '#lib/proto/nebu/v1/instance_pb.js';
 import type { Formation, MeshStatus, Node } from '#lib/proto/nebu/v1/mesh_pb.js';
+import { MorpheusSessionState, type MorpheusSession } from '#lib/proto/nebu/v1/morpheus_pb.js';
 import type { Pool } from '#lib/proto/nebu/v1/pool_pb.js';
 import type { Build } from '#lib/proto/nebu/v1/recipe_pb.js';
 import type { Install } from '#lib/proto/nebu/v1/runtime_pb.js';
@@ -55,6 +56,7 @@ type SnapshotBuffer = {
 	objectives: Map<string, Objective>;
 	schedulerConfigs: Map<string, SchedulerConfig>;
 	botActivity: Map<string, BotActivity[]>;
+	morpheusSessions: Map<string, MorpheusSession>;
 	traces: Trace[];
 	host: HostProfile | undefined;
 	store: StoreStatus | undefined;
@@ -80,6 +82,7 @@ function newSnapshot(): SnapshotBuffer {
 		objectives: new Map(),
 		schedulerConfigs: new Map(),
 		botActivity: new Map(),
+		morpheusSessions: new Map(),
 		traces: [],
 		host: undefined,
 		store: undefined,
@@ -130,6 +133,7 @@ export class Live {
 	objectives = new SvelteMap<string, Objective>();
 	schedulerConfigs = new SvelteMap<string, SchedulerConfig>();
 	botActivity = new SvelteMap<string, BotActivity[]>();
+	morpheusSessions = new SvelteMap<string, MorpheusSession>();
 	traces = $state<Trace[]>([]);
 	host = $state<HostProfile | undefined>(undefined);
 	store = $state<StoreStatus | undefined>(undefined);
@@ -223,6 +227,7 @@ export class Live {
 		reconcile(this.objectives, snap.objectives);
 		reconcile(this.schedulerConfigs, snap.schedulerConfigs);
 		reconcile(this.botActivity, snap.botActivity);
+		reconcile(this.morpheusSessions, snap.morpheusSessions);
 		this.traces = snap.traces;
 		this.host = snap.host;
 		this.store = snap.store;
@@ -285,9 +290,18 @@ export class Live {
 				break;
 			}
 			case 'trace': {
-				const i = snap.traces.findIndex((t) => t.id === p.value.id);
-				if (i >= 0) snap.traces[i] = p.value;
-				else snap.traces = [p.value, ...snap.traces].slice(0, traceRing);
+				if (gone) {
+					snap.traces = snap.traces.filter((t) => t.id !== p.value.id);
+				} else {
+					const i = snap.traces.findIndex((t) => t.id === p.value.id);
+					if (i >= 0) snap.traces[i] = p.value;
+					else snap.traces = [p.value, ...snap.traces].slice(0, traceRing);
+				}
+				break;
+			}
+			case 'morpheusSession': {
+				const closed = gone || p.value.state === MorpheusSessionState.CLOSED;
+				put(snap.morpheusSessions, ev.id, p.value, closed);
 				break;
 			}
 			case 'host':
@@ -368,9 +382,18 @@ export class Live {
 				break;
 			}
 			case 'trace': {
-				const i = this.traces.findIndex((t) => t.id === p.value.id);
-				if (i >= 0) this.traces[i] = p.value;
-				else this.traces = [p.value, ...this.traces].slice(0, traceRing);
+				if (gone) {
+					this.traces = this.traces.filter((t) => t.id !== p.value.id);
+				} else {
+					const i = this.traces.findIndex((t) => t.id === p.value.id);
+					if (i >= 0) this.traces[i] = p.value;
+					else this.traces = [p.value, ...this.traces].slice(0, traceRing);
+				}
+				break;
+			}
+			case 'morpheusSession': {
+				const closed = gone || p.value.state === MorpheusSessionState.CLOSED;
+				put(this.morpheusSessions, ev.id, p.value, closed);
 				break;
 			}
 			case 'host':

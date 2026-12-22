@@ -2,8 +2,10 @@ package telemetry
 
 import (
 	"bufio"
+	"context"
 	"net"
 	"net/http"
+	"strings"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -12,12 +14,25 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Set instead of a status code when the handler took over the connection without writing one
-const AttrHijacked = attribute.Key("http.connection.hijacked")
+const (
+	// AttrHijacked is recorded in place of a status code when a handler hijacks
+	// the connection without writing one.
+	AttrHijacked = attribute.Key("http.connection.hijacked")
+	// GhostHeader names the HTTP header and gRPC metadata key that suppresses
+	// span recording and trace propagation for a request.
+	GhostHeader = "X-Nebu-Ghost"
+)
 
-// Wraps next in a server span per request, continuing any incoming trace and naming the model from modelHeader
+// Middleware wraps next in a server span per request, continuing any incoming
+// trace and recording the model from modelHeader. Requests marked as ghost via
+// [GhostHeader], the "ghost" query parameter, or [WithGhost] skip span
+// creation and trace extraction.
 func Middleware(next http.Handler, modelHeader string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if IsGhost(r.Context()) || isGhostHTTP(r) {
+			next.ServeHTTP(w, r.WithContext(ghostContext(r.Context())))
+			return
+		}
 		ctx := Extract(r.Context(), r.Header)
 		attrs := []attribute.KeyValue{
 			semconv.HTTPRequestMethodKey.String(r.Method),
@@ -45,6 +60,42 @@ func Middleware(next http.Handler, modelHeader string) http.Handler {
 			span.SetStatus(codes.Error, http.StatusText(sw.status))
 		}
 	})
+}
+
+// WithGhost returns a copy of ctx marked as a ghost request so downstream
+// components suppress span creation, trace propagation, and request logging.
+func WithGhost(ctx context.Context) context.Context {
+	return context.WithValue(ctx, ghostKey{}, true)
+}
+
+// IsGhost reports whether ctx carries the ghost marker set by [WithGhost],
+// [Middleware], [UnaryServerInterceptor], or [StreamServerInterceptor].
+func IsGhost(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(ghostKey{}).(bool)
+	return v
+}
+
+type ghostKey struct{}
+
+// ghostContext marks ctx as ghost and clears any ambient span so downstream
+// observers and exemplars see no active trace context.
+func ghostContext(ctx context.Context) context.Context {
+	return trace.ContextWithSpan(WithGhost(ctx), trace.SpanFromContext(context.Background()))
+}
+
+func isGhostValue(v string) bool {
+	v = strings.TrimSpace(v)
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func isGhostHTTP(r *http.Request) bool {
+	if isGhostValue(r.Header.Get(GhostHeader)) {
+		return true
+	}
+	return r.URL != nil && isGhostValue(r.URL.Query().Get("ghost"))
 }
 
 // Records the final status a handler answers while passing flushes and hijacks through

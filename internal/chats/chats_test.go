@@ -317,3 +317,58 @@ func TestRetryingRewindsToTheUserTurnTheModelAnswers(t *testing.T) {
 		t.Fatalf("a refused retry changes nothing: %q", ids(got))
 	}
 }
+
+func TestTraceIDsAndDeleteWithTraces(t *testing.T) {
+	m := manager(t)
+	ctx := context.Background()
+	owner := db.ChatOwner{Provider: "local", Subject: "ann"}
+	if _, err := m.PutFile(ctx, owner, &v1.ChatFile{Id: "img1", MediaType: "image/png"}, []byte("pic")); err != nil {
+		t.Fatal(err)
+	}
+	c := &v1.Conversation{
+		Id: "c-traces",
+		Turns: []*v1.ChatTurn{
+			{Id: "u1", Role: "user", Text: "hi", Images: []*v1.ChatFile{{Id: "img1"}}},
+			{Id: "a1", Role: "assistant", TraceId: "tr-1", ToolCalls: []*v1.TraceToolCall{{Id: "call1", Name: "search"}}},
+			{Id: "t1", Role: "tool", Text: "res", ToolCallId: "call1", TraceId: "tr-tool"},
+			{Id: "a2", Role: "assistant", Text: "shared", TraceId: "tr-shared"},
+			{Id: "a3", Role: "assistant", Text: "shared-again", TraceId: "tr-shared"},
+			{Id: "a4", Role: "assistant", Text: "last", TraceId: "tr-last"},
+		},
+	}
+	if _, err := m.Put(ctx, owner, c); err != nil {
+		t.Fatal(err)
+	}
+	gotTraces := TraceIDs(c)
+	wantAll := []string{"tr-1", "tr-tool", "tr-shared", "tr-last"}
+	if strings.Join(gotTraces, ",") != strings.Join(wantAll, ",") {
+		t.Fatalf("TraceIDs = %v, want %v", gotTraces, wantAll)
+	}
+
+	// Deleting a1 removes a1 and its tool turn t1 and reports both trace IDs.
+	updated, dropped, err := m.DeleteTurnWithTraces(ctx, owner, "c-traces", "a1")
+	if err != nil || ids(updated) != "u1 a2 a3 a4" {
+		t.Fatalf("DeleteTurnWithTraces(a1) = %q %v", ids(updated), err)
+	}
+	if strings.Join(dropped, ",") != "tr-1,tr-tool" {
+		t.Fatalf("dropped traces for a1 = %v, want [tr-1 tr-tool]", dropped)
+	}
+
+	// Deleting a2 does NOT drop tr-shared because a3 still references it.
+	updated, dropped, err = m.DeleteTurnWithTraces(ctx, owner, "c-traces", "a2")
+	if err != nil || ids(updated) != "u1 a3 a4" || len(dropped) != 0 {
+		t.Fatalf("DeleteTurnWithTraces(a2) = %q dropped=%v err=%v", ids(updated), dropped, err)
+	}
+
+	// Deleting the entire conversation returns remaining unique trace IDs and releases images.
+	removed, err := m.DeleteWithTraces(ctx, owner, "c-traces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(removed, ",") != "tr-shared,tr-last" {
+		t.Fatalf("DeleteWithTraces = %v, want [tr-shared tr-last]", removed)
+	}
+	if digests, _ := m.DB.ChatFileDigests(ctx); len(digests) != 0 {
+		t.Fatalf("chat files remained after DeleteWithTraces: %v", digests)
+	}
+}

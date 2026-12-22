@@ -23,9 +23,13 @@ export function routeOptions(routes: SpeechRoute[], held = ''): Option<string>[]
 	return options;
 }
 
-// Whether a kept voice is offered on a route: one made for no model, or for this one
+// Whether a kept voice is offered on a route, matching the gateway's compatibility check
 export function speaksIn(route: SpeechRoute, v: Voice): boolean {
-	return !v.model || v.model === route.name;
+	if (v.model && v.model !== route.name) return false;
+	if (v.kind === VoiceKind.PRESET) {
+		return route.voices.some((o) => o.name === v.preset) || (route.anyVoice && route.voices.length === 0);
+	}
+	return route.reference;
 }
 
 // A model's own voices as choices, under their languages where the model says what each speaks

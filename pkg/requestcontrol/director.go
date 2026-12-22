@@ -241,7 +241,7 @@ func (d *director) Decide(ctx context.Context, in *Inbound) (dec *Decision, err 
 		return nil, err
 	}
 	for _, h := range d.preHooks {
-		d.hook(h, func() { h.PreRequest(ctx, req, result) })
+		d.hook(ctx, h, func() { h.PreRequest(ctx, req, result) })
 	}
 	dec = &Decision{
 		Pool:        pool,
@@ -500,7 +500,9 @@ func (d *director) schedule(ctx context.Context, pool datalayer.Pool, scope Scop
 	if len(eps) == 0 {
 		return nil, false, fmt.Errorf("%w: pool %s failed open with no ready endpoint after %w", ErrNoReadyEndpoints, pool.ID, err)
 	}
-	d.log.Warn("scheduler failed, routing by failure mode", "pool", pool.ID, "request", req.ID, "endpoint", eps[0].ID(), "error", err)
+	if !telemetry.IsGhost(ctx) {
+		d.log.Warn("scheduler failed, routing by failure mode", "pool", pool.ID, "request", req.ID, "endpoint", eps[0].ID(), "error", err)
+	}
 	return &framework.Result{
 		PrimaryProfile: FailOpenProfile,
 		ProfileResults: map[string]*framework.ProfileRunResult{FailOpenProfile: {Endpoints: eps}},
@@ -515,6 +517,14 @@ func (d *director) runScheduler(ctx context.Context, pool datalayer.Pool, req *f
 	}
 	if s == nil {
 		return nil, fmt.Errorf("%w: %w: pool %s names scheduler config %q which the director lacks", ErrSchedulerUnavailable, ErrUnknownSchedulerConfig, pool.ID, pool.SchedulerConfig)
+	}
+	if telemetry.IsGhost(ctx) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("scheduler panicked: %v", r)
+			}
+		}()
+		return s.Schedule(ctx, req, candidates)
 	}
 	ctx, span := telemetry.StartRequestSpan(ctx, "schedule",
 		attribute.String("nebu.pool", string(pool.ID)),
@@ -713,7 +723,7 @@ func (d *director) ResponseReceived(ctx context.Context, dec *Decision, resp *fr
 		resp.Headers = flatten(headers)
 	}
 	for _, h := range d.receivedHooks {
-		d.hook(h, func() { h.ResponseReceived(ctx, dec.Request, resp) })
+		d.hook(ctx, h, func() { h.ResponseReceived(ctx, dec.Request, resp) })
 	}
 	for _, batch := range d.topology.Batches(StageResponseHeaders) {
 		run := func(ctx context.Context, p framework.Plugin, hd http.Header) error {
@@ -758,7 +768,7 @@ func (d *director) recount(dec *Decision, served datalayer.EndpointID) {
 
 func (d *director) ResponseChunk(ctx context.Context, dec *Decision, resp *framework.Response, chunk []byte, end bool) ([]byte, error) {
 	for _, h := range d.streamingHooks {
-		d.hook(h, func() { h.ResponseStreaming(ctx, dec.Request, resp, chunk) })
+		d.hook(ctx, h, func() { h.ResponseStreaming(ctx, dec.Request, resp, chunk) })
 	}
 	out := chunk
 	for _, batch := range d.topology.Batches(StageResponseBody) {
@@ -793,12 +803,12 @@ func (d *director) finish(ctx context.Context, dec *Decision, resp *framework.Re
 		ran = true
 		defer d.release(dec, resp)
 		for _, h := range d.completeHooks {
-			d.hook(h, func() { h.ResponseComplete(ctx, dec.Request, resp) })
+			d.hook(ctx, h, func() { h.ResponseComplete(ctx, dec.Request, resp) })
 		}
 		for _, batch := range d.topology.Batches(StageResponseComplete) {
 			together(len(batch), func(i int) {
 				cp := batch[i].(ResponseCompletePlugin)
-				d.hook(cp, func() { cp.ResponseComplete(ctx, dec, resp) })
+				d.hook(ctx, cp, func() { cp.ResponseComplete(ctx, dec, resp) })
 			})
 		}
 	})
@@ -819,9 +829,9 @@ func (d *director) release(dec *Decision, resp *framework.Response) {
 	}
 }
 
-// Runs a hook that returns nothing, logging a panic as an error naming the plugin
-func (d *director) hook(p framework.Plugin, fn func()) {
-	if err := guard(p, func() error { fn(); return nil }); err != nil {
+// Runs a hook that returns nothing, logging a panic as an error naming the plugin unless ctx is ghost
+func (d *director) hook(ctx context.Context, p framework.Plugin, fn func()) {
+	if err := guard(p, func() error { fn(); return nil }); err != nil && !telemetry.IsGhost(ctx) {
 		d.log.Error("lifecycle hook failed", "error", err)
 	}
 }

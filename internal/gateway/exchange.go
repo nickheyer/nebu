@@ -242,7 +242,10 @@ func (r *resolver) Scope(clientModel string, pool datalayer.PoolID, model string
 // Feeds pick latency and fail open fallbacks into metrics and every outcome into its target's counters
 type observer struct{ g *Gateway }
 
-func (o observer) Decided(_ *requestcontrol.Inbound, dec *requestcontrol.Decision, took time.Duration) {
+func (o observer) Decided(in *requestcontrol.Inbound, dec *requestcontrol.Decision, took time.Duration) {
+	if (in != nil && ghostHeader(in.Headers)) || (dec != nil && dec.Request != nil && ghostMap(dec.Request.Headers)) {
+		return
+	}
 	if dec.Permit != nil {
 		took -= dec.Permit.Waited()
 	}
@@ -256,10 +259,16 @@ func (o observer) Decided(_ *requestcontrol.Inbound, dec *requestcontrol.Decisio
 }
 
 func (o observer) Refused(in *requestcontrol.Inbound, err error, took time.Duration) {
+	if in != nil && ghostHeader(in.Headers) {
+		return
+	}
 	o.g.log.Debug("request refused before dispatch", "request", in.ID, "path", in.Path, "took", took, "err", err)
 }
 
 func (o observer) Completed(dec *requestcontrol.Decision, resp *framework.Response) {
+	if dec != nil && dec.Request != nil && ghostMap(dec.Request.Headers) {
+		return
+	}
 	o.g.tally(dec, resp)
 }
 

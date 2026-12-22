@@ -127,7 +127,9 @@ func (r *relayed) Relayed(outcome string, sent []byte) {
 func (r *relayed) PrefillFailed(why error) error {
 	x := r.x
 	x.t.Relay = relayNoPrefill
-	x.g.log.Warn("relay prefill failed, refusing the request", "model", x.model, "err", why)
+	if !x.modes.ghost {
+		x.g.log.Warn("relay prefill failed, refusing the request", "model", x.model, "err", why)
+	}
 	return &chat.Failure{Status: http.StatusBadGateway, Code: chat.CodeUpstream, Message: fmt.Sprintf("the prefill seat of %s did not hand the request off: %v", x.model, why), RetryAfter: x.g.cfg.Retry.Unavailable}
 }
 
@@ -144,7 +146,11 @@ func (r *relayed) SlotFiles() requestcontrol.SlotFiles {
 	return r.x.g.peers
 }
 
-func (r *relayed) Warn(msg string, args ...any) { r.x.g.log.Warn(msg, args...) }
+func (r *relayed) Warn(msg string, args ...any) {
+	if !r.x.modes.ghost {
+		r.x.g.log.Warn(msg, args...)
+	}
+}
 
 // Reads a whole JSON answer, refusing any status past 2xx in the name of who answered
 func wholeAnswer(resp *http.Response, who string) ([]byte, error) {

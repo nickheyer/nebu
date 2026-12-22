@@ -76,6 +76,43 @@ func switched(name, value string) (bool, error) {
 	return false, bad("%s is 1, true, 0, false, or unset, not %q", name, value)
 }
 
+// Whether an HTTP header enables ghost mode
+func ghostHeader(h http.Header) bool {
+	if h == nil {
+		return false
+	}
+	on, err := switched(GhostHeader, strings.TrimSpace(h.Get(GhostHeader)))
+	return err == nil && on
+}
+
+// Whether a flattened header map enables ghost mode
+func ghostMap(h map[string]string) bool {
+	for k, v := range h {
+		if strings.EqualFold(k, GhostHeader) {
+			on, err := switched(GhostHeader, strings.TrimSpace(v))
+			return err == nil && on
+		}
+	}
+	return false
+}
+
+// Whether the request's URL carries ?ghost=1 or ?ghost=true (for WebSockets where browsers cannot set headers)
+func isGhostQuery(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	v := strings.TrimSpace(r.URL.Query().Get("ghost"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// Whether a request asks for ghost mode by header or query parameter
+func isGhostRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	return ghostHeader(r.Header) || isGhostQuery(r)
+}
+
 // Runs the pre request stage in topology order without a director, for requests forwarded to another node
 func (g *Gateway) preRequest(ctx context.Context, in *requestcontrol.Inbound, req *framework.Request) error {
 	for _, batch := range g.topology.Batches(requestcontrol.StagePreRequest) {
@@ -239,7 +276,7 @@ func (p *routePolicy) PreRequest(ctx context.Context, _ *requestcontrol.Inbound,
 	x := exchangeOf(ctx)
 	st := p.g.routeState(x.routeName())
 	again := x.last != nil
-	if !again {
+	if !again && !x.modes.ghost {
 		st.requests.Add(1)
 	}
 	if x.forwarding() {
@@ -254,7 +291,9 @@ func (p *routePolicy) PreRequest(ctx context.Context, _ *requestcontrol.Inbound,
 		}
 		if ok, wait := st.take(p.g.clock.Now(), rate, max(burst, 1)); !ok {
 			st.inflight.Add(-1)
-			p.g.metrics.Shed(x.pool.ID, req.Objective.Priority, "rate")
+			if !x.modes.ghost {
+				p.g.metrics.Shed(x.pool.ID, req.Objective.Priority, "rate")
+			}
 			return &policyError{wait: wait, msg: fmt.Sprintf("model %s is over its %g requests per second, retry shortly", x.model, rate)}
 		}
 	}
@@ -313,7 +352,7 @@ func (t *toolsPlanner) PreRequestBody(ctx context.Context, in *requestcontrol.In
 			return nil, err
 		}
 		x.plan = plan
-		if !x.modes.bare {
+		if !x.modes.bare && !x.modes.ghost {
 			if msgs, spliced := t.g.rounds.splice(x.routeName(), out.Messages); spliced {
 				out.Messages, changed = msgs, true
 			}

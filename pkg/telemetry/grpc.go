@@ -55,9 +55,14 @@ func endCall(span trace.Span, err error) {
 	span.End()
 }
 
-// Wraps every unary call in a server span whose context the handler receives
+// UnaryServerInterceptor wraps every unary gRPC call in a server span whose
+// context the handler receives. Calls carrying a truthy [GhostHeader] in
+// incoming metadata or [WithGhost] on ctx skip span creation.
 func UnaryServerInterceptor() grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if IsGhost(ctx) || isGhostIncoming(ctx) {
+			return handler(ghostContext(ctx), req)
+		}
 		ctx, span := startCall(ctx, info.FullMethod)
 		resp, err := handler(ctx, req)
 		endCall(span, err)
@@ -73,12 +78,31 @@ type spanStream struct {
 
 func (s *spanStream) Context() context.Context { return s.ctx }
 
-// Wraps every streaming call in a server span whose context the stream carries
+// StreamServerInterceptor wraps every streaming gRPC call in a server span
+// whose context the stream carries. Calls carrying a truthy [GhostHeader] in
+// incoming metadata or [WithGhost] on the stream context skip span creation.
 func StreamServerInterceptor() grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		ctx, span := startCall(ss.Context(), info.FullMethod)
+		ctx := ss.Context()
+		if IsGhost(ctx) || isGhostIncoming(ctx) {
+			return handler(srv, &spanStream{ServerStream: ss, ctx: ghostContext(ctx)})
+		}
+		ctx, span := startCall(ctx, info.FullMethod)
 		err := handler(srv, &spanStream{ServerStream: ss, ctx: ctx})
 		endCall(span, err)
 		return err
 	}
+}
+
+func isGhostIncoming(ctx context.Context) bool {
+	md, ok := metadata.FromIncomingContext(ctx)
+	if !ok {
+		return false
+	}
+	for _, v := range md.Get(GhostHeader) {
+		if isGhostValue(v) {
+			return true
+		}
+	}
+	return false
 }

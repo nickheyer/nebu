@@ -337,3 +337,167 @@ func TestSetupRejectsBadConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestGhostHTTPMiddlewareSkipsSpans(t *testing.T) {
+	exp := setup(t, Config{ServiceName: "nebu-test", SampleRatio: 1})
+	var sawGhost bool
+	var sawValidSpan bool
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawGhost = IsGhost(r.Context())
+		sawValidSpan = trace.SpanContextFromContext(r.Context()).IsValid()
+		w.WriteHeader(http.StatusOK)
+	}), "X-Gateway-Model-Name")
+
+	upstreamCtx, upstream := StartRequestSpan(context.Background(), "client")
+	upstream.End()
+	exp.Reset()
+
+	ghostCases := []struct {
+		name   string
+		target string
+		header string
+	}{
+		{"header 1", "/v1/chat/completions", "1"},
+		{"header true", "/v1/chat/completions", "true"},
+		{"header TRUE", "/v1/chat/completions", "TRUE"},
+		{"query 1", "/v1/realtime?model=m&ghost=1", ""},
+		{"query true", "/v1/audio/speech/stream?ghost=true", ""},
+	}
+	for _, tc := range ghostCases {
+		t.Run(tc.name, func(t *testing.T) {
+			exp.Reset()
+			req := httptest.NewRequest(http.MethodPost, tc.target, nil)
+			if tc.header != "" {
+				req.Header.Set(GhostHeader, tc.header)
+			}
+			Inject(upstreamCtx, req.Header)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if !sawGhost {
+				t.Fatal("handler context missing ghost marker")
+			}
+			if sawValidSpan {
+				t.Fatal("ghost request carried a valid span context")
+			}
+			if spans := exp.GetSpans(); len(spans) != 0 {
+				t.Fatalf("ghost request recorded %d spans: %+v", len(spans), spans)
+			}
+		})
+	}
+
+	// Non-ghost requests still record spans and do not carry the ghost flag.
+	for _, tc := range []struct {
+		name   string
+		target string
+		header string
+	}{
+		{"plain", "/v1/chat/completions", ""},
+		{"header 0", "/v1/chat/completions", "0"},
+		{"header false", "/v1/chat/completions", "false"},
+		{"query false", "/v1/realtime?ghost=false", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			exp.Reset()
+			req := httptest.NewRequest(http.MethodPost, tc.target, nil)
+			if tc.header != "" {
+				req.Header.Set(GhostHeader, tc.header)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if sawGhost {
+				t.Fatal("non-ghost request carried ghost marker")
+			}
+			if !sawValidSpan || len(exp.GetSpans()) != 1 {
+				t.Fatalf("non-ghost valid=%v spans=%d", sawValidSpan, len(exp.GetSpans()))
+			}
+		})
+	}
+}
+
+type ghostHealth struct {
+	healthpb.UnimplementedHealthServer
+	seen chan struct {
+		ghost bool
+		valid bool
+	}
+}
+
+func (h *ghostHealth) Check(ctx context.Context, _ *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
+	h.seen <- struct {
+		ghost bool
+		valid bool
+	}{ghost: IsGhost(ctx), valid: trace.SpanContextFromContext(ctx).IsValid()}
+	return &healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}, nil
+}
+
+func (h *ghostHealth) Watch(_ *healthpb.HealthCheckRequest, s healthpb.Health_WatchServer) error {
+	ctx := s.Context()
+	h.seen <- struct {
+		ghost bool
+		valid bool
+	}{ghost: IsGhost(ctx), valid: trace.SpanContextFromContext(ctx).IsValid()}
+	return s.Send(&healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING})
+}
+
+func TestGhostGRPCInterceptorsSkipSpans(t *testing.T) {
+	exp := setup(t, Config{ServiceName: "nebu-test", SampleRatio: 1})
+	lis := bufconn.Listen(1 << 20)
+	hs := &ghostHealth{seen: make(chan struct {
+		ghost bool
+		valid bool
+	}, 2)}
+	srv := grpc.NewServer(grpc.ChainUnaryInterceptor(UnaryServerInterceptor()), grpc.ChainStreamInterceptor(StreamServerInterceptor()))
+	healthpb.RegisterHealthServer(srv, hs)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	client := healthpb.NewHealthClient(conn)
+
+	callerCtx, caller := StartRequestSpan(context.Background(), "caller")
+	h := http.Header{}
+	Inject(callerCtx, h)
+	caller.End()
+	exp.Reset()
+
+	md := metadata.New(map[string]string{
+		"traceparent":  h.Get("traceparent"),
+		"x-nebu-ghost": "1",
+	})
+	if _, err := client.Check(metadata.NewOutgoingContext(context.Background(), md), &healthpb.HealthCheckRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	gotUnary := <-hs.seen
+	if !gotUnary.ghost || gotUnary.valid {
+		t.Fatalf("ghost unary saw %+v, want ghost=true valid=false", gotUnary)
+	}
+
+	mdTrue := metadata.New(map[string]string{
+		"traceparent":  h.Get("traceparent"),
+		"x-nebu-ghost": "true",
+	})
+	stream, err := client.Watch(metadata.NewOutgoingContext(context.Background(), mdTrue), &healthpb.HealthCheckRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		if _, err := stream.Recv(); err != nil {
+			break
+		}
+	}
+	gotStream := <-hs.seen
+	if !gotStream.ghost || gotStream.valid {
+		t.Fatalf("ghost stream saw %+v, want ghost=true valid=false", gotStream)
+	}
+	if spans := exp.GetSpans(); len(spans) != 0 {
+		t.Fatalf("ghost gRPC recorded %d spans: %+v", len(spans), spans)
+	}
+}

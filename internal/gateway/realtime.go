@@ -21,6 +21,7 @@ import (
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/runtimes"
 	"github.com/nickheyer/nebu/pkg/speech"
+	"github.com/nickheyer/nebu/pkg/telemetry"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -535,6 +536,7 @@ type rtSession struct {
 	out    chan []byte
 	limits RealtimeLimits
 	opened time.Time
+	ghost  bool
 	// Why the session ended, written once
 	ended atomic.Pointer[string]
 	// Whether the gateway is stopping, which the client is told by the close code a server restart has
@@ -617,7 +619,11 @@ func (g *Gateway) realtime(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	who := identityOf(r)
-	s := &rtSession{g: g, id: "sess_" + db.NewID() + db.NewID(), who: who, conn: conn, ctx: ctx, cancel: cancel, out: make(chan []byte, realtimeBacklog), limits: limits, opened: g.clock.Now(), cfg: newRTConfig(kind, model)}
+	ghost := isGhostRequest(r) || telemetry.IsGhost(r.Context())
+	if ghost {
+		ctx = telemetry.WithGhost(ctx)
+	}
+	s := &rtSession{g: g, id: "sess_" + db.NewID() + db.NewID(), who: who, conn: conn, ctx: ctx, cancel: cancel, out: make(chan []byte, realtimeBacklog), limits: limits, opened: g.clock.Now(), ghost: ghost, cfg: newRTConfig(kind, model)}
 	s.client = g.ClientAs("realtime:"+s.id, who)
 	s.lastActivity = s.opened
 	g.conversations.Store(s.id, s)
@@ -823,6 +829,9 @@ func (s *rtSession) touch() {
 
 // Starts the session's trace
 func (s *rtSession) open(r *http.Request) {
+	if s.ghost {
+		return
+	}
 	s.trace = &v1.Trace{Id: db.NewID(), ClientApi: v1.ApiFlavor_API_FLAVOR_OPENAI, Path: realtimePath, Kind: v1.TraceKind_TRACE_KIND_REALTIME, Stream: true, Route: s.cfg.model,
 		StartedAt: timestamppb.New(s.opened), Remote: r.RemoteAddr, RequestId: s.id}
 	s.slot = s.g.traces.start(s.trace, s.who.owner)
@@ -838,6 +847,10 @@ func (s *rtSession) close() {
 	}
 	if a := s.answer; a != nil {
 		a.cancel()
+	}
+	if s.ghost || s.trace == nil {
+		s.mu.Unlock()
+		return
 	}
 	why := "client disconnected"
 	if p := s.ended.Load(); p != nil {

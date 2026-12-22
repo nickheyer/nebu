@@ -83,6 +83,18 @@ var procedures = map[string]rule{
 	nebuv1connect.ChatServicePutChatFileProcedure:        needInference,
 	nebuv1connect.ChatServiceGetChatFileProcedure:        needInference,
 	nebuv1connect.ChatServiceDeleteChatFilesProcedure:    needInference,
+	nebuv1connect.ChatServiceDeleteChatTracesProcedure:   needInference,
+
+	nebuv1connect.MorpheusServiceListMorpheusSessionsProcedure:    needOperate,
+	nebuv1connect.MorpheusServiceGetMorpheusSessionProcedure:      needOperate,
+	nebuv1connect.MorpheusServiceSendMorpheusMessageProcedure:     needOperate,
+	nebuv1connect.MorpheusServiceWatchMorpheusSessionProcedure:    needOperate,
+	nebuv1connect.MorpheusServiceApproveMorpheusToolCallProcedure: needOperate,
+	nebuv1connect.MorpheusServiceStopMorpheusSessionProcedure:     needOperate,
+	nebuv1connect.MorpheusServiceCloseMorpheusSessionProcedure:    needOperate,
+	nebuv1connect.MorpheusServiceRetryMorpheusTurnProcedure:       needOperate,
+	nebuv1connect.MorpheusServiceRenameMorpheusSessionProcedure:   needOperate,
+	nebuv1connect.MorpheusServiceDeleteMorpheusSessionProcedure:   needOperate,
 
 	nebuv1connect.VoiceServiceListVoicesProcedure:       needInference,
 	nebuv1connect.VoiceServiceGetVoiceProcedure:         needInference,

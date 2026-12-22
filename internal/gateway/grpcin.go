@@ -77,6 +77,9 @@ func (g *Gateway) callIn(ctx context.Context, method string) (*exchange, error) 
 	x.sink = &traceSink{t: x.t, clock: g.clock}
 	x.t.Stream = strings.HasSuffix(method, "Stream")
 	m, err := parseModes(h)
+	if !m.ghost && telemetry.IsGhost(ctx) {
+		m.ghost = true
+	}
 	x.modes = m
 	x.record()
 	if err != nil {
@@ -109,6 +112,9 @@ func (g *Gateway) unaryIn(ctx context.Context, req any, info *grpc.UnaryServerIn
 	if err != nil {
 		return nil, err
 	}
+	if x.modes.ghost {
+		ctx = telemetry.WithGhost(ctx)
+	}
 	resp, err := handler(withExchange(ctx, x), req)
 	x.endCall(err)
 	return resp, err
@@ -130,7 +136,11 @@ func (g *Gateway) streamIn(srv any, ss grpc.ServerStream, info *grpc.StreamServe
 	if err != nil {
 		return err
 	}
-	err = handler(srv, &exchangeStream{ServerStream: ss, ctx: withExchange(ss.Context(), x)})
+	ctx := ss.Context()
+	if x.modes.ghost {
+		ctx = telemetry.WithGhost(ctx)
+	}
+	err = handler(srv, &exchangeStream{ServerStream: ss, ctx: withExchange(ctx, x)})
 	x.endCall(err)
 	return err
 }

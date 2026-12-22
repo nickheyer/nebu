@@ -56,7 +56,7 @@ func (x *exchange) forward(ctx context.Context, in *requestcontrol.Inbound) {
 		x.w.Header().Set(TraceHeader, x.t.GetId())
 	}
 	if x.kind == chat.Video && x.r.Method == http.MethodPost && resp.StatusCode < http.StatusMultipleChoices {
-		if err := g.jobs.remember(resp, node, x.who.owner); err != nil {
+		if err := g.jobs.remember(resp, node, x.who.owner, x.modes.ghost); err != nil {
 			x.refuse(chat.Failure{Status: http.StatusBadGateway, Code: chat.CodeUpstream, Message: err.Error()})
 			return
 		}
@@ -95,7 +95,11 @@ func (x *exchange) toNode(ctx context.Context, node, fairness string, body []byt
 	req.Header.Set(requestcontrol.HeaderFairnessID, fairness)
 	req.Header.Set(mesh.HopHeader, strconv.Itoa(x.hops))
 	req.Header.Set(requestcontrol.HeaderRequestID, x.id)
-	telemetry.Inject(ctx, req.Header)
+	if x.modes.ghost || telemetry.IsGhost(ctx) {
+		req.Header.Set(GhostHeader, "1")
+	} else {
+		telemetry.Inject(ctx, req.Header)
+	}
 	return hc.Transport.RoundTrip(req)
 }
 
@@ -109,12 +113,20 @@ type forwardedJob struct {
 	node  string
 	owner string
 	at    time.Time
+	ghost bool
 }
 
 func newForwardedJobs() *forwardedJobs { return &forwardedJobs{byID: map[string]forwardedJob{}} }
 
+func (f forwardedJob) expired() bool {
+	if f.ghost {
+		return time.Since(f.at) > ghostVideoKeep
+	}
+	return time.Since(f.at) > videoKeep
+}
+
 // Reads the job id out of the conductor's answer and keeps the conductor for it, the answer handed back whole
-func (j *forwardedJobs) remember(resp *http.Response, node, owner string) error {
+func (j *forwardedJobs) remember(resp *http.Response, node, owner string, ghost bool) error {
 	raw, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if err != nil {
@@ -131,11 +143,11 @@ func (j *forwardedJobs) remember(resp *http.Response, node, owner string) error 
 	}
 	j.mu.Lock()
 	for k, v := range j.byID {
-		if time.Since(v.at) > videoKeep {
+		if v.expired() {
 			delete(j.byID, k)
 		}
 	}
-	j.byID[job.ID] = forwardedJob{node: node, owner: owner, at: time.Now()}
+	j.byID[job.ID] = forwardedJob{node: node, owner: owner, at: time.Now(), ghost: ghost}
 	j.mu.Unlock()
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	resp.ContentLength = int64(len(raw))
@@ -148,7 +160,7 @@ func (j *forwardedJobs) node(id string, v Viewer) (string, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	f, ok := j.byID[id]
-	if !ok || time.Since(f.at) > videoKeep {
+	if !ok || f.expired() {
 		delete(j.byID, id)
 		return "", false
 	}
@@ -156,6 +168,12 @@ func (j *forwardedJobs) node(id string, v Viewer) (string, bool) {
 		return "", false
 	}
 	return f.node, true
+}
+
+func (j *forwardedJobs) isGhost(id string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.byID[id].ghost
 }
 
 func (j *forwardedJobs) forget(id string) {
@@ -189,6 +207,10 @@ func (g *Gateway) forwardVideo(w http.ResponseWriter, r *http.Request, client ch
 	req.Header.Set(EntryHeader, g.peers.Self())
 	req.Header.Set(OwnerHeader, identityOf(r).owner)
 	req.Header.Set(CredentialOwnerHeader, identityOf(r).credentialOwner())
+	ghost := isGhostRequest(r) || telemetry.IsGhost(r.Context()) || g.jobs.isGhost(id)
+	if ghost {
+		req.Header.Set(GhostHeader, "1")
+	}
 	resp, err := hc.Transport.RoundTrip(req)
 	if err != nil {
 		client.Error(w, chat.Failure{Status: http.StatusBadGateway, Code: chat.CodeServer, Message: "the node running video " + id + " did not answer: " + err.Error()})
@@ -196,6 +218,9 @@ func (g *Gateway) forwardVideo(w http.ResponseWriter, r *http.Request, client ch
 	}
 	defer resp.Body.Close()
 	if r.Method == http.MethodDelete && resp.StatusCode < http.StatusMultipleChoices {
+		g.jobs.forget(id)
+	}
+	if ghost && r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/content") && resp.StatusCode == http.StatusOK {
 		g.jobs.forget(id)
 	}
 	copyAnswerHeaders(w.Header(), resp.Header)

@@ -89,6 +89,7 @@ function keptVolume(): number {
 }
 
 let loud = keptVolume();
+let ghostVolume = false;
 
 export function volume(): number {
 	return loud;
@@ -98,11 +99,22 @@ export function volume(): number {
 export function setVolume(to: number): void {
 	loud = Math.min(1, Math.max(0, to));
 	for (const out of outputs) out.gain.value = loud;
+	if (ghostVolume) return;
 	try {
 		localStorage.setItem(volumeKey, JSON.stringify(loud));
 	} catch {
 		return;
 	}
+}
+
+// Freezes volume writes to localStorage while ghost mode is active, reverting to the cached volume when leaving it
+export function setVolumeGhost(on: boolean): number {
+	ghostVolume = on;
+	if (!on) {
+		loud = keptVolume();
+		for (const out of outputs) out.gain.value = loud;
+	}
+	return loud;
 }
 
 export class PcmPlayer {

@@ -28,6 +28,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/requestcontrol"
 	"github.com/nickheyer/nebu/pkg/scheduling/framework"
 	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/nickheyer/nebu/pkg/telemetry"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -111,6 +112,12 @@ func (x *exchange) run(ctx context.Context) {
 	g := x.g
 	var err error
 	x.modes, err = parseModes(x.r.Header)
+	if !x.modes.ghost && (telemetry.IsGhost(ctx) || isGhostQuery(x.r)) {
+		x.modes.ghost = true
+	}
+	if x.modes.ghost {
+		ctx = telemetry.WithGhost(ctx)
+	}
 	x.record()
 	if err != nil {
 		x.fail(err)
@@ -203,6 +210,9 @@ func (x *exchange) run(ctx context.Context) {
 
 // Records on the trace a decision the request was decided again after
 func (x *exchange) passed(f *v1.TraceFallback) {
+	if x.modes.ghost {
+		return
+	}
 	x.t.Fallbacks = append(x.t.Fallbacks, f)
 	x.g.log.Warn("decision did not take the request, deciding again", "model", x.model, "pool", f.GetPoolId(), "credential", f.GetCredential(), "endpoint", f.GetAddress(), "why", f.GetReason())
 }
@@ -353,6 +363,9 @@ func (x *exchange) inbound() *requestcontrol.Inbound {
 	if x.model != "" && h.Get(requestcontrol.HeaderModelName) == "" && (x.doc == nil || !x.docNames(x.model)) {
 		h.Set(requestcontrol.HeaderModelName, x.model)
 	}
+	if x.modes.ghost {
+		h.Set(GhostHeader, "1")
+	}
 	var body bodyparse.Document
 	if x.doc != nil {
 		body = x.doc
@@ -415,6 +428,9 @@ func (x *exchange) finish() {
 	g := x.g
 	x.uncount()
 	x.plan.close()
+	if x.modes.ghost {
+		return
+	}
 	g.total.Add(1)
 	if x.w.status == 0 && x.w.wrote {
 		x.w.status = http.StatusOK
@@ -792,6 +808,9 @@ func (x *exchange) streamOptions() (state streamOptions, key string, asks, refus
 			}
 		}
 	}
+	if x.modes.ghost {
+		return state, key, asks, refuses
+	}
 	known, _ := x.g.streamOpts.LoadOrStore(key, state)
 	return known.(streamOptions), key, asks, refuses
 }
@@ -800,6 +819,9 @@ func optionsCacheKey(key string) string { return "gateway/stream-options/" + key
 
 // Sets what a source's answers taught of stream_options, kept across restarts where that spares the source a request
 func (x *exchange) learn(key string, state streamOptions) {
+	if x.modes.ghost {
+		return
+	}
 	x.g.streamOpts.Store(key, state)
 	if name, kept := optionsKept[state]; kept {
 		if err := x.g.learned.Put(optionsCacheKey(key), []byte(name)); err != nil {
@@ -848,7 +870,7 @@ func (x *exchange) streamOptionsDoubted(status int) bool {
 	open := state == optionsUnknown || state == optionsAsked
 	if status < http.StatusBadRequest {
 		// For the run alone: what is kept of a provider asked since a stream of its named no usage stays that it is asked
-		if open {
+		if open && !x.modes.ghost {
 			x.g.streamOpts.Store(key, optionsTaken)
 		}
 		return false
@@ -859,6 +881,9 @@ func (x *exchange) streamOptionsDoubted(status int) bool {
 // Remembers that the decision's provider answered once stream_options was left out, so no body for it names the option
 // again, across restarts as well
 func (x *exchange) streamOptionsRefusedBy() {
+	if x.modes.ghost {
+		return
+	}
 	if state, key, _, _ := x.streamOptions(); state != optionsRefused {
 		x.learn(key, optionsRefused)
 		x.g.log.Warn("provider refuses stream_options, left out of what it is sent from now on", "source", x.credential.GetSourceId())
@@ -870,6 +895,9 @@ func (x *exchange) streamOptionsRefusedBy() {
 // unasked, is asked through stream_options from then on, and one that was asked or refuses to be is said once, nothing
 // more being there to ask.
 func (x *exchange) usageMissing() {
+	if x.modes.ghost {
+		return
+	}
 	state, key, asks, _ := x.streamOptions()
 	if state == optionsUnknown && (!asks || x.streamOptionsRefused()) {
 		x.learn(key, optionsAsked)
@@ -910,6 +938,9 @@ func (x *exchange) reasoningSummaryRefused() bool {
 
 // Remembers that this credential and model refused reasoning.summary, omitting it for a while
 func (x *exchange) reasoningSummaryRefusedBy() {
+	if x.modes.ghost {
+		return
+	}
 	key := x.summaryKey()
 	if key == "" {
 		return

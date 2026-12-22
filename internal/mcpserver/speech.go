@@ -202,11 +202,7 @@ func (n *nebu) sendAs(ctx context.Context, extra *mcp.RequestExtra, path, conten
 		return nil, nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	var header http.Header
-	if extra != nil {
-		header = extra.Header
-	}
-	resp, err := n.d.Gateway.ClientFor("mcp", header).Do(req)
+	resp, err := n.gatewayClient(ctx, extra).Do(req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -279,11 +275,22 @@ func (n *nebu) transcribe(ctx context.Context, req *mcp.CallToolRequest, in tran
 		if in.Audio != "" || in.URL != "" {
 			return nil, nil, fmt.Errorf("give a recording or a voice, not both")
 		}
-		r, gerr := n.voices.GetVoiceSample(ctx, carry(req.Extra, &v1.GetVoiceSampleRequest{Id: in.Voice}))
-		if gerr != nil {
-			return nil, nil, unwrap(gerr)
+		if owner, _, direct := n.inProcessVoiceCaller(ctx, req.Extra); direct {
+			if n.d.Voices == nil {
+				return nil, nil, fmt.Errorf("this server keeps no voices")
+			}
+			_, clip, gerr := n.d.Voices.Sample(ctx, owner, in.Voice)
+			if gerr != nil {
+				return nil, nil, gerr
+			}
+			data = clip
+		} else {
+			r, gerr := n.voices.GetVoiceSample(ctx, carry(req.Extra, &v1.GetVoiceSampleRequest{Id: in.Voice}))
+			if gerr != nil {
+				return nil, nil, unwrap(gerr)
+			}
+			data = r.Msg.GetData()
 		}
-		data = r.Msg.GetData()
 	} else if data, err = n.recording(ctx, in.Audio, in.URL); err != nil {
 		return nil, nil, err
 	}
@@ -344,10 +351,30 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		return n.as(true)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "list_voices", Description: "Lists the caller's voices and the ones shared with everyone", Annotations: ro}, func(ctx context.Context, req *mcp.CallToolRequest, in listVoicesIn) (*mcp.CallToolResult, any, error) {
+		if owner, _, direct := n.inProcessVoiceCaller(ctx, req.Extra); direct {
+			if n.d.Voices == nil {
+				return n.as(true)(&v1.ListVoicesResponse{}, nil)
+			}
+			list, err := n.d.Voices.List(ctx, owner)
+			if err != nil {
+				return n.as(true)(nil, err)
+			}
+			return n.as(true)(&v1.ListVoicesResponse{Voices: filterVoicesByQuery(list, in.Query)}, nil)
+		}
 		r, err := n.voices.ListVoices(ctx, carry(req.Extra, &v1.ListVoicesRequest{Query: in.Query}))
 		return n.as(true)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_voice", Description: "Fetches one voice by id or name", Annotations: ro}, func(ctx context.Context, req *mcp.CallToolRequest, in voiceRefIn) (*mcp.CallToolResult, any, error) {
+		if owner, _, direct := n.inProcessVoiceCaller(ctx, req.Extra); direct {
+			if n.d.Voices == nil {
+				return nil, nil, fmt.Errorf("this server keeps no voices")
+			}
+			v, err := n.d.Voices.Get(ctx, owner, in.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			return n.as(true)(&v1.GetVoiceResponse{Voice: v}, nil)
+		}
 		r, err := n.voices.GetVoice(ctx, carry(req.Extra, &v1.GetVoiceRequest{Id: in.ID}))
 		return n.as(true)(msgOf(r, err))
 	})
@@ -366,9 +393,16 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		if v.Kind = kindFrom(v, len(sample) > 0); v.GetKind() == v1.VoiceKind_VOICE_KIND_UNSPECIFIED {
 			return nil, nil, fmt.Errorf("give a recording to clone, instructions to design a voice from, or a preset the model speaks in")
 		}
+		owner, share, direct := n.inProcessVoiceCaller(ctx, req.Extra)
 		// A recording with no transcript is written out here where a route transcribes, and kept without where none does
 		if v.GetKind() == v1.VoiceKind_VOICE_KIND_CLONED && v.GetTranscript() == "" && len(sample) > 0 {
-			if r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()})); terr == nil {
+			if direct && n.d.Voices != nil {
+				if txt, _, _, terr := n.d.Voices.Transcribe(ctx, sample, v.GetLanguage()); terr == nil {
+					v.Transcript = txt
+				} else if n.d.Log != nil {
+					n.d.Log.Warn("auto-transcribe of voice sample failed; saving without transcript", "voice", v.GetName(), "err", terr)
+				}
+			} else if r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()})); terr == nil {
 				v.Transcript = r.Msg.GetText()
 			} else if n.d.Log != nil {
 				n.d.Log.Warn("auto-transcribe of voice sample failed; saving without transcript", "voice", v.GetName(), "err", terr)
@@ -379,6 +413,16 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		if err != nil {
 			return nil, nil, err
 		}
+		if direct {
+			if n.d.Voices == nil {
+				return nil, nil, fmt.Errorf("this server keeps no voices")
+			}
+			made, err := n.d.Voices.Create(ctx, owner, v, sample, in.Text, share)
+			if err != nil {
+				return nil, nil, err
+			}
+			return n.as(true)(&v1.CreateVoiceResponse{Voice: made}, nil)
+		}
 		for k, vals := range carry(req.Extra, msg).Header() {
 			checked.Header()[k] = vals
 		}
@@ -386,11 +430,23 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		return n.as(true)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "update_voice", Description: "Updates the supplied fields of a caller-owned voice. Replaces its sample when a recording is supplied."}, func(ctx context.Context, req *mcp.CallToolRequest, in updateVoiceIn) (*mcp.CallToolResult, any, error) {
-		held, err := n.voices.GetVoice(ctx, carry(req.Extra, &v1.GetVoiceRequest{Id: in.ID}))
-		if err != nil {
-			return nil, nil, unwrap(err)
+		owner, share, direct := n.inProcessVoiceCaller(ctx, req.Extra)
+		var v *v1.Voice
+		if direct {
+			if n.d.Voices == nil {
+				return nil, nil, fmt.Errorf("this server keeps no voices")
+			}
+			var err error
+			if v, err = n.d.Voices.Get(ctx, owner, in.ID); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			held, err := n.voices.GetVoice(ctx, carry(req.Extra, &v1.GetVoiceRequest{Id: in.ID}))
+			if err != nil {
+				return nil, nil, unwrap(err)
+			}
+			v = held.Msg.GetVoice()
 		}
-		v := held.Msg.GetVoice()
 		if err := in.over(v); err != nil {
 			return nil, nil, err
 		}
@@ -401,7 +457,13 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		// A new recording says something else, so the old transcript goes unless a new one came with it
 		if len(sample) > 0 && in.Transcript == "" {
 			v.Transcript = ""
-			if r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()})); terr == nil {
+			if direct && n.d.Voices != nil {
+				if txt, _, _, terr := n.d.Voices.Transcribe(ctx, sample, v.GetLanguage()); terr == nil {
+					v.Transcript = txt
+				} else if n.d.Log != nil {
+					n.d.Log.Warn("auto-transcribe of updated voice sample failed; saving without transcript", "voice", v.GetName(), "err", terr)
+				}
+			} else if r, terr := n.voices.TranscribeSample(ctx, carry(req.Extra, &v1.TranscribeSampleRequest{Sample: sample, Language: v.GetLanguage()})); terr == nil {
 				v.Transcript = r.Msg.GetText()
 			} else if n.d.Log != nil {
 				n.d.Log.Warn("auto-transcribe of updated voice sample failed; saving without transcript", "voice", v.GetName(), "err", terr)
@@ -412,6 +474,13 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		if err != nil {
 			return nil, nil, err
 		}
+		if direct {
+			updated, err := n.d.Voices.Update(ctx, owner, v, sample, share)
+			if err != nil {
+				return nil, nil, err
+			}
+			return n.as(true)(&v1.UpdateVoiceResponse{Voice: updated}, nil)
+		}
 		for k, vals := range carry(req.Extra, msg).Header() {
 			checked.Header()[k] = vals
 		}
@@ -419,6 +488,15 @@ func (n *nebu) addSpeechTools(s *mcp.Server, ro *mcp.ToolAnnotations) {
 		return n.as(true)(msgOf(r, err))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "delete_voice", Description: "Removes a voice of the caller's and its clip", Annotations: &mcp.ToolAnnotations{DestructiveHint: ptr(true)}}, func(ctx context.Context, req *mcp.CallToolRequest, in voiceRefIn) (*mcp.CallToolResult, any, error) {
+		if owner, _, direct := n.inProcessVoiceCaller(ctx, req.Extra); direct {
+			if n.d.Voices == nil {
+				return nil, nil, fmt.Errorf("this server keeps no voices")
+			}
+			if err := n.d.Voices.Delete(ctx, owner, in.ID); err != nil {
+				return nil, nil, err
+			}
+			return n.as(true)(&v1.DeleteVoiceResponse{}, nil)
+		}
 		r, err := n.voices.DeleteVoice(ctx, carry(req.Extra, &v1.DeleteVoiceRequest{Id: in.ID}))
 		return n.as(true)(msgOf(r, err))
 	})

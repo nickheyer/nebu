@@ -77,7 +77,9 @@ func (g *Gateway) loadAdapterOnce(ctx context.Context, name string) error {
 	if err := g.instances.LoadAdapter(ctx, instance, name, found.Path); err != nil {
 		return fmt.Errorf("adapter %s on %s: %w", name, instance, err)
 	}
-	g.log.Info("adapter loaded for a request naming it", "adapter", name, "instance", instance, "endpoint", ep.Address().String())
+	if !ghostly(ctx) {
+		g.log.Info("adapter loaded for a request naming it", "adapter", name, "instance", instance, "endpoint", ep.Address().String())
+	}
 	wait, cancel := context.WithTimeout(ctx, adapterServeWait)
 	defer cancel()
 	for {

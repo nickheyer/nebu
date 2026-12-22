@@ -20,6 +20,7 @@ import (
 	"github.com/nickheyer/nebu/internal/installs"
 	"github.com/nickheyer/nebu/internal/instances"
 	"github.com/nickheyer/nebu/internal/mesh"
+	"github.com/nickheyer/nebu/internal/morpheus"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/internal/pull"
 	"github.com/nickheyer/nebu/internal/rpc/services"
@@ -67,6 +68,8 @@ type Deps struct {
 	Bots    *bots.Manager
 	// Saved web chat conversations, one store per account
 	Chats *chats.Manager
+	// Daemon-managed Morpheus operator sessions
+	Morpheus *morpheus.Manager
 	// Voices, each account's own and the shared ones
 	Voices *voices.Manager
 	// Mounts /v1/ when the gateway shares the API listener
@@ -140,12 +143,17 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.Handle(nebuv1connect.NewEventServiceHandler(services.NewEventService(d.Events, d.Snapshot), opts))
 	mux.Handle(nebuv1connect.NewBotServiceHandler(services.NewBotService(d.Bots), opts))
 	mux.Handle(nebuv1connect.NewAuthServiceHandler(services.NewAuthService(d.Users, d.Tokens, d.Credentials, d.Guard), opts))
-	// A nil gateway stays a nil interface, so the chat service knows it has no video store to read
+	// A nil gateway stays a nil interface, so the chat service knows it has no video store or trace recorder to reach
 	var videos services.Videos
+	var traces services.Traces
 	if d.Gateway != nil {
 		videos = d.Gateway
+		if t := d.Gateway.Traces(); t != nil {
+			traces = t
+		}
 	}
-	mux.Handle(nebuv1connect.NewChatServiceHandler(services.NewChatService(d.Chats, d.Guard, videos), opts))
+	mux.Handle(nebuv1connect.NewChatServiceHandler(services.NewChatService(d.Chats, d.Guard, videos, traces), opts))
+	mux.Handle(nebuv1connect.NewMorpheusServiceHandler(services.NewMorpheusService(d.Morpheus, d.Guard), opts))
 	mux.Handle(nebuv1connect.NewVoiceServiceHandler(services.NewVoiceService(d.Voices, d.Gateway, d.Guard), opts))
 	reflector := grpcreflect.NewStaticReflector(
 		nebuv1connect.HostServiceName,
@@ -164,6 +172,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 		nebuv1connect.BotServiceName,
 		nebuv1connect.AuthServiceName,
 		nebuv1connect.ChatServiceName,
+		nebuv1connect.MorpheusServiceName,
 		nebuv1connect.VoiceServiceName,
 		nebuv1connect.MeshServiceName,
 		nebuv1connect.ToolServiceName,

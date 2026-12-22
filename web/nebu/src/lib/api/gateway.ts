@@ -35,6 +35,8 @@ export type ChatParams = {
 	effort?: string;
 	// Explicit thinking toggle when enabled/disabled separately from reasoning_effort
 	thinking?: boolean;
+	// When true, instructs the gateway to keep no trace, log, or prompt pin
+	ghost?: boolean;
 };
 
 export type StreamEvent =
@@ -107,7 +109,7 @@ async function recorded(requestId: string): Promise<{ id: string; error: string 
 // Why an answer failed, in the gateway's own words. A proxy in front of nebu answers some failures with a page of its
 // own, as Cloudflare does every 502 and 504, the gateway's words and its trace header lost with them. That page is never
 // shown: the request's id finds what nebu recorded of it, and failing that the status says who answered.
-export async function failure(res: Response, requestId = ''): Promise<GatewayError> {
+export async function failure(res: Response, requestId = '', ghost = false): Promise<GatewayError> {
 	const text = await res.text();
 	try {
 		const body = JSON.parse(text) as { error?: { message?: string } | string };
@@ -117,7 +119,7 @@ export async function failure(res: Response, requestId = ''): Promise<GatewayErr
 		const markup = /^\s*</.test(text) || (res.headers.get('Content-Type') ?? '').includes('html');
 		if (!markup) return new GatewayError(res.status, text.trim() || res.statusText || `status ${res.status}`);
 		const status = `${res.status} ${res.statusText || statusNames[res.status] || ''}`.trim();
-		const own = requestId ? await recorded(requestId) : undefined;
+		const own = requestId && !ghost ? await recorded(requestId) : undefined;
 		if (own?.error) return new GatewayError(res.status, own.error, own.id);
 		return new GatewayError(res.status, `${status}. A proxy returned its own error page instead of the nebu response.`, own?.id ?? '');
 	}
@@ -240,6 +242,7 @@ function headers(p: ChatParams, approve: boolean): Record<string, string> {
 	if (p.toolServers.length) h['X-Nebu-Tools'] = p.toolServers.join(',');
 	if (p.mutatingTools) h['X-Nebu-Tools-Mutating'] = 'true';
 	if (approve) h['X-Nebu-Approve-Tools'] = 'all';
+	if (p.ghost) h['X-Nebu-Ghost'] = '1';
 	return h;
 }
 
@@ -289,11 +292,11 @@ export async function* chat(p: ChatParams, messages: ChatMessage[], approve: boo
 	// The id the gateway keeps the request under, which finds its trace when the answer comes back without the trace header
 	const requestId = crypto.randomUUID().replaceAll('-', '');
 	const res = await fetch(path, { method: 'POST', headers: { ...headers(p, approve), 'X-Request-Id': requestId }, body: JSON.stringify(payload), signal, credentials: 'same-origin' });
-	const trace = res.headers.get('X-Nebu-Trace');
+	const trace = p.ghost ? null : res.headers.get('X-Nebu-Trace');
 	if (trace) yield { type: 'trace', id: trace };
 	if (!res.ok) {
-		const err = await failure(res, requestId);
-		if (!trace && err.trace) yield { type: 'trace', id: err.trace };
+		const err = await failure(res, requestId, p.ghost);
+		if (!p.ghost && !trace && err.trace) yield { type: 'trace', id: err.trace };
 		throw err;
 	}
 	if (!p.stream) {
@@ -435,72 +438,78 @@ function* whole(dialect: Dialect, doc: Json): Generator<StreamEvent> {
 
 // What images are asked to be. A setting left out is not sent, and the model makes the images at its default for it
 // references are files the model works from, each a data URL, which the gateway puts where the model takes them
-export type ImageRequest = { model: string; prompt: string; width?: number; height?: number; steps?: number; count?: number; negativePrompt?: string; references?: string[] };
+export type ImageRequest = { model: string; prompt: string; width?: number; height?: number; steps?: number; count?: number; negativePrompt?: string; references?: string[]; ghost?: boolean };
 
 // Makes images, answering their data URLs and the trace id
 export async function images(req: ImageRequest, signal: AbortSignal): Promise<{ urls: string[]; trace: string }> {
+	const h: Record<string, string> = { 'Content-Type': 'application/json' };
+	if (req.ghost) h['X-Nebu-Ghost'] = '1';
 	const res = await fetch('/v1/images/generations', {
 		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
+		headers: h,
 		body: JSON.stringify({ model: req.model, prompt: req.prompt, n: req.count, width: req.width, height: req.height, steps: req.steps, negative_prompt: req.negativePrompt || undefined, input_reference: req.references?.length ? req.references : undefined, response_format: 'b64_json' }),
 		signal,
 		credentials: 'same-origin'
 	});
-	if (!res.ok) throw await failure(res);
+	if (!res.ok) throw await failure(res, '', req.ghost);
 	const doc = (await res.json()) as { data: { b64_json: string }[]; output_format?: string };
 	const mime = doc.output_format === 'jpeg' ? 'image/jpeg' : doc.output_format === 'webp' ? 'image/webp' : 'image/png';
-	return { urls: doc.data.map((d) => `data:${mime};base64,${d.b64_json}`), trace: res.headers.get('X-Nebu-Trace') ?? '' };
+	return { urls: doc.data.map((d) => `data:${mime};base64,${d.b64_json}`), trace: req.ghost ? '' : (res.headers.get('X-Nebu-Trace') ?? '') };
 }
 
 // What a video is asked to be. A setting left out is not sent, and the model makes the video at its default for it.
 // A length without a frame rate is counted in frames at the rate the model plays at
 // references are the pictures, videos and sound the model works from, each a data URL, which the gateway puts where the model takes them
-export type VideoRequest = { model: string; prompt: string; width?: number; height?: number; seconds?: number; fps?: number; steps?: number; negativePrompt?: string; references?: string[] };
+export type VideoRequest = { model: string; prompt: string; width?: number; height?: number; seconds?: number; fps?: number; steps?: number; negativePrompt?: string; references?: string[]; ghost?: boolean };
 export type VideoJob = { id: string; status: string; progress: number | null; error?: { message: string } | null; mime_type?: string; output_format?: string; trace?: string };
 
 // Starts a video and answers the job, which the caller polls
 export async function startVideo(req: VideoRequest, signal: AbortSignal): Promise<VideoJob> {
+	const h: Record<string, string> = { 'Content-Type': 'application/json' };
+	if (req.ghost) h['X-Nebu-Ghost'] = '1';
 	const res = await fetch('/v1/videos', {
 		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
+		headers: h,
 		body: JSON.stringify({ model: req.model, prompt: req.prompt, width: req.width, height: req.height, seconds: req.seconds, fps: req.fps, steps: req.steps, negative_prompt: req.negativePrompt || undefined, input_reference: req.references?.length ? req.references : undefined }),
 		signal,
 		credentials: 'same-origin'
 	});
-	if (!res.ok) throw await failure(res);
+	if (!res.ok) throw await failure(res, '', req.ghost);
 	const job = (await res.json()) as VideoJob;
-	job.trace = res.headers.get('X-Nebu-Trace') ?? job.trace;
+	job.trace = req.ghost ? '' : (res.headers.get('X-Nebu-Trace') ?? job.trace);
 	return job;
 }
 
-export async function pollVideo(id: string, signal: AbortSignal): Promise<VideoJob> {
-	const res = await fetch(`/v1/videos/${encodeURIComponent(id)}`, { signal, credentials: 'same-origin' });
-	if (!res.ok) throw await failure(res);
+export async function pollVideo(id: string, signal: AbortSignal, ghost = false): Promise<VideoJob> {
+	const res = await fetch(`/v1/videos/${encodeURIComponent(id)}`, { signal, credentials: 'same-origin', headers: ghost ? { 'X-Nebu-Ghost': '1' } : undefined });
+	if (!res.ok) throw await failure(res, '', ghost);
 	return (await res.json()) as VideoJob;
 }
 
-export async function videoContent(id: string, signal: AbortSignal): Promise<Blob> {
-	const res = await fetch(`/v1/videos/${encodeURIComponent(id)}/content`, { signal, credentials: 'same-origin' });
-	if (!res.ok) throw await failure(res);
+export async function videoContent(id: string, signal: AbortSignal, ghost = false): Promise<Blob> {
+	const res = await fetch(`/v1/videos/${encodeURIComponent(id)}/content`, { signal, credentials: 'same-origin', headers: ghost ? { 'X-Nebu-Ghost': '1' } : undefined });
+	if (!res.ok) throw await failure(res, '', ghost);
 	return res.blob();
 }
 
 // Drops a video from the gateway, stopping it when it is still being made
-export async function deleteVideo(id: string): Promise<void> {
-	const res = await fetch(`/v1/videos/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'same-origin' });
-	if (!res.ok) throw await failure(res);
+export async function deleteVideo(id: string, ghost = false): Promise<void> {
+	const res = await fetch(`/v1/videos/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'same-origin', headers: ghost ? { 'X-Nebu-Ghost': '1' } : undefined });
+	if (!res.ok) throw await failure(res, '', ghost);
 }
 
 // What to say and how. A model left empty is the voice's own or the default route, a voice left empty the default
 // voice or the one the gateway holds for the caller. params are the settings the route lists, by name
-export type SpeechRequest = { model?: string; input: string; voice?: string; instructions?: string; language?: string; speed?: number; params?: Record<string, string> };
+export type SpeechRequest = { model?: string; input: string; voice?: string; instructions?: string; language?: string; speed?: number; params?: Record<string, string>; ghost?: boolean };
 
 // Speaks a text, answering its samples as the gateway makes them: a long text a few sentences at a time, so the first
 // of it plays while the rest is still being spoken
 export async function* speak(req: SpeechRequest, signal?: AbortSignal): AsyncGenerator<{ samples: Float32Array; rate: number }> {
+	const h: Record<string, string> = { 'Content-Type': 'application/json' };
+	if (req.ghost) h['X-Nebu-Ghost'] = '1';
 	const res = await fetch('/v1/audio/speech', {
 		method: 'POST',
-		headers: { 'Content-Type': 'application/json' },
+		headers: h,
 		body: JSON.stringify({
 			model: req.model || undefined,
 			input: req.input,
@@ -514,7 +523,7 @@ export async function* speak(req: SpeechRequest, signal?: AbortSignal): AsyncGen
 		signal,
 		credentials: 'same-origin'
 	});
-	if (!res.ok) throw await failure(res);
+	if (!res.ok) throw await failure(res, '', req.ghost);
 	const rate = Number(res.headers.get('X-Audio-Sample-Rate')) || 24000;
 	const reader = res.body?.getReader();
 	if (!reader) return;
@@ -538,12 +547,23 @@ export async function* speak(req: SpeechRequest, signal?: AbortSignal): AsyncGen
 	}
 }
 
-export async function transcribe(model: string, audio: Blob, name: string, signal?: AbortSignal, language = ''): Promise<string> {
+export async function transcribeAudio(model: string, audio: Blob, name: string, signal?: AbortSignal, language = '', ghost = false): Promise<{ text: string; trace: string }> {
 	const form = new FormData();
 	form.append('file', audio, name);
 	form.append('model', model);
 	if (language) form.append('language', language);
-	const res = await fetch('/v1/audio/transcriptions', { method: 'POST', body: form, signal, credentials: 'same-origin' });
-	if (!res.ok) throw await failure(res);
-	return ((await res.json()) as { text?: string }).text?.trim() ?? '';
+	const res = await fetch('/v1/audio/transcriptions', {
+		method: 'POST',
+		headers: ghost ? { 'X-Nebu-Ghost': '1' } : undefined,
+		body: form,
+		signal,
+		credentials: 'same-origin'
+	});
+	if (!res.ok) throw await failure(res, '', ghost);
+	const text = ((await res.json()) as { text?: string }).text?.trim() ?? '';
+	return { text, trace: ghost ? '' : (res.headers.get('X-Nebu-Trace') ?? '') };
+}
+
+export async function transcribe(model: string, audio: Blob, name: string, signal?: AbortSignal, language = '', ghost = false): Promise<string> {
+	return (await transcribeAudio(model, audio, name, signal, language, ghost)).text;
 }

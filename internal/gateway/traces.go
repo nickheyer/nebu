@@ -35,12 +35,15 @@ const (
 	persistRetryMax = 5 * time.Second
 	// How long the stopping writer keeps retrying refused writes before it gives up on one
 	persistDrain = 10 * time.Second
+	// How long a deleted trace id tombstone is kept to block queued or in-flight writes from resurrecting it
+	deleteTombstoneTTL = 5 * time.Minute
 )
 
 // Where traces are kept, the database in the daemon
 type traceStore interface {
 	PutTrace(ctx context.Context, owner string, t *v1.Trace) error
 	PruneTraces(ctx context.Context, before time.Time) (int64, error)
+	DeleteTraces(ctx context.Context, owner string, anyOwner bool, ids []string) ([]string, error)
 	ListTraces(ctx context.Context, q db.TraceQuery) ([]*v1.Trace, error)
 	GetTrace(ctx context.Context, owner string, anyOwner bool, id string) (*v1.Trace, error)
 }
@@ -127,6 +130,13 @@ type persisted struct {
 	owner string
 }
 
+// A deleted trace id remembered briefly so queued or in-flight finishes cannot persist it back to SQLite
+type tombstone struct {
+	at       time.Time
+	anyOwner bool
+	owners   map[string]bool
+}
+
 // Keeps recent traces in a lock free ring, persists finished ones and publishes start and finish events
 type Recorder struct {
 	db     traceStore
@@ -140,10 +150,20 @@ type Recorder struct {
 	mu sync.RWMutex
 	// Whether the writer stopped, after which finishing traces are written at once
 	stopped bool
+	delMu   sync.Mutex
+	deleted map[string]*tombstone
 }
 
 func newRecorder(store traceStore, bus *events.Bus, log *slog.Logger, clock Clock, size int) *Recorder {
-	return &Recorder{db: store, events: bus, log: log, clock: clock, ring: make([]atomic.Pointer[record], size), queue: make(chan persisted, persistQueue)}
+	return &Recorder{
+		db:      store,
+		events:  bus,
+		log:     log,
+		clock:   clock,
+		ring:    make([]atomic.Pointer[record], size),
+		queue:   make(chan persisted, persistQueue),
+		deleted: map[string]*tombstone{},
+	}
 }
 
 // Writes finished traces to the store and prunes the ones past retention until ctx ends, draining what is queued
@@ -190,13 +210,66 @@ func (r *Recorder) stop(ctx context.Context) {
 	}
 }
 
+// Records tombstones for ids under viewer and prunes expired tombstones
+func (r *Recorder) markDeleted(ids []string, viewer Viewer) {
+	now := r.clock.Now()
+	r.delMu.Lock()
+	defer r.delMu.Unlock()
+	for id, tb := range r.deleted {
+		if now.Sub(tb.at) > deleteTombstoneTTL {
+			delete(r.deleted, id)
+		}
+	}
+	for _, id := range ids {
+		tb := r.deleted[id]
+		if tb == nil {
+			tb = &tombstone{}
+			r.deleted[id] = tb
+		}
+		tb.at = now
+		if viewer.All {
+			tb.anyOwner = true
+		} else {
+			if tb.owners == nil {
+				tb.owners = map[string]bool{}
+			}
+			tb.owners[viewer.Owner] = true
+		}
+	}
+}
+
+// Reports whether id under owner has an active deletion tombstone
+func (r *Recorder) isDeleted(id, owner string) bool {
+	r.delMu.Lock()
+	defer r.delMu.Unlock()
+	tb, ok := r.deleted[id]
+	if !ok {
+		return false
+	}
+	if r.clock.Now().Sub(tb.at) > deleteTombstoneTTL {
+		delete(r.deleted, id)
+		return false
+	}
+	return tb.anyOwner || tb.owners[owner]
+}
+
 // Writes one trace, retrying a refused write with growing waits for persistDrain, then giving it up so the queue never stalls requests
 func (r *Recorder) persist(ctx context.Context, p persisted) {
 	wait := persistRetry
 	var deadline time.Time
 	for attempt := 1; ; attempt++ {
+		if r.isDeleted(p.t.GetId(), p.owner) {
+			r.events.Publish(v1.EventKind_EVENT_KIND_TRACE, v1.EventAction_EVENT_ACTION_DELETED, p.t.GetId(), &v1.Trace{Id: p.t.GetId(), Owner: p.owner})
+			return
+		}
 		err := r.db.PutTrace(context.Background(), p.owner, p.t)
 		if err == nil {
+			if r.isDeleted(p.t.GetId(), p.owner) {
+				if _, derr := r.db.DeleteTraces(context.Background(), p.owner, false, []string{p.t.GetId()}); derr != nil {
+					r.log.Error("tombstoned trace not removed after in-flight write", "trace", p.t.GetId(), "err", derr)
+				}
+				r.events.Publish(v1.EventKind_EVENT_KIND_TRACE, v1.EventAction_EVENT_ACTION_DELETED, p.t.GetId(), &v1.Trace{Id: p.t.GetId(), Owner: p.owner})
+			}
 			return
 		}
 		if deadline.IsZero() {
@@ -235,6 +308,9 @@ func (r *Recorder) start(t *v1.Trace, owner string) uint64 {
 
 // Stores a finished trace in its ring slot unless taken, then queues it or writes it after the writer stopped
 func (r *Recorder) finish(t *v1.Trace, owner string, slot uint64) {
+	if r.isDeleted(t.GetId(), owner) {
+		return
+	}
 	if t.GetFinishedAt() == nil {
 		t.FinishedAt = timestamppb.Now()
 	}
@@ -243,6 +319,12 @@ func (r *Recorder) finish(t *v1.Trace, owner string, slot uint64) {
 	cell := &r.ring[slot%uint64(len(r.ring))]
 	if cur := cell.Load(); cur != nil && cur.t.GetId() == snap.GetId() {
 		cell.CompareAndSwap(cur, &record{t: snap, owner: owner})
+	}
+	if r.isDeleted(snap.GetId(), owner) {
+		if cur := cell.Load(); cur != nil && cur.t.GetId() == snap.GetId() {
+			cell.CompareAndSwap(cur, nil)
+		}
+		return
 	}
 	r.events.Publish(v1.EventKind_EVENT_KIND_TRACE, v1.EventAction_EVENT_ACTION_UPDATED, snap.GetId(), summary(snap))
 	p := persisted{t: snap, owner: owner}
@@ -258,6 +340,63 @@ func (r *Recorder) finish(t *v1.Trace, owner string, slot uint64) {
 	r.persist(stopped, p)
 }
 
+// Removes matching traces visible to viewer from the ring, pending queue, and database, publishing delete events
+func (r *Recorder) Delete(ctx context.Context, viewer Viewer, ids []string) error {
+	clean := make([]string, 0, len(ids))
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || want[id] {
+			continue
+		}
+		want[id] = true
+		clean = append(clean, id)
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	owners := make(map[string]string, len(clean))
+	r.markDeleted(clean, viewer)
+	for i := range r.ring {
+		for {
+			cur := r.ring[i].Load()
+			if cur == nil || !want[cur.t.GetId()] || !viewer.sees(cur.owner) {
+				break
+			}
+			if r.ring[i].CompareAndSwap(cur, nil) {
+				owners[cur.t.GetId()] = cur.owner
+				break
+			}
+		}
+	}
+	if viewer.All {
+		for _, id := range clean {
+			if _, ok := owners[id]; ok {
+				continue
+			}
+			if t, err := r.db.GetTrace(ctx, viewer.Owner, true, id); err == nil {
+				owners[id] = t.GetOwner()
+			}
+		}
+	}
+	deletedDB, err := r.db.DeleteTraces(ctx, viewer.Owner, viewer.All, clean)
+	if err != nil {
+		return err
+	}
+	for _, id := range deletedDB {
+		if _, ok := owners[id]; !ok {
+			owners[id] = viewer.Owner
+		}
+	}
+	for _, id := range clean {
+		owner, ok := owners[id]
+		if !ok {
+			continue
+		}
+		r.events.Publish(v1.EventKind_EVENT_KIND_TRACE, v1.EventAction_EVENT_ACTION_DELETED, id, &v1.Trace{Id: id, Owner: owner})
+	}
+	return nil
+}
+
 // The ring's traces the viewer may read and the filter admits, newest first
 func (r *Recorder) recent(v Viewer, f TraceFilter) []*record {
 	n := r.next.Load()
@@ -265,7 +404,7 @@ func (r *Recorder) recent(v Viewer, f TraceFilter) []*record {
 	var out []*record
 	for i := uint64(0); i < min(n, size); i++ {
 		rec := r.ring[(n-1-i)%size].Load()
-		if rec == nil || !v.sees(rec.owner) || !f.admits(rec.t) {
+		if rec == nil || !v.sees(rec.owner) || r.isDeleted(rec.t.GetId(), rec.owner) || !f.admits(rec.t) {
 			continue
 		}
 		out = append(out, rec)
@@ -293,7 +432,7 @@ func (r *Recorder) List(ctx context.Context, v Viewer, f TraceFilter, offset, li
 			return nil, false, err
 		}
 		for _, t := range stored {
-			if !seen[t.GetId()] && f.admits(t) {
+			if !seen[t.GetId()] && !r.isDeleted(t.GetId(), t.GetOwner()) && f.admits(t) {
 				seen[t.GetId()] = true
 				out = append(out, summary(t))
 			}
@@ -325,6 +464,9 @@ func (r *Recorder) Get(ctx context.Context, v Viewer, id string) (*v1.Trace, boo
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if r.isDeleted(t.GetId(), t.GetOwner()) {
+		return nil, false, nil
 	}
 	return sanitizeTrace(t), true, nil
 }
@@ -625,4 +767,9 @@ func (g *Gateway) ViewerFor(h http.Header) (Viewer, bool) {
 	}
 	id, ok := g.identify((&http.Request{Header: h}).WithContext(context.Background()))
 	return viewerOf(id), ok
+}
+
+// Removes matching traces visible to viewer from the ring, pending queue, and database
+func (g *Gateway) DeleteTraces(ctx context.Context, viewer Viewer, ids []string) error {
+	return g.traces.Delete(ctx, viewer, ids)
 }

@@ -128,6 +128,46 @@ func (d *DB) PruneTraces(ctx context.Context, before time.Time) (int64, error) {
 	return res.RowsAffected()
 }
 
+// Removes traces matching ids, restricted to owner unless anyOwner is set, and returns the ids removed
+func (d *DB) DeleteTraces(ctx context.Context, owner string, anyOwner bool, ids []string) ([]string, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var deleted []string
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		var res sql.Result
+		if anyOwner {
+			res, err = tx.ExecContext(ctx, `DELETE FROM traces WHERE id = ?`, id)
+		} else {
+			res, err = tx.ExecContext(ctx, `DELETE FROM traces WHERE id = ? AND owner = ?`, id, owner)
+		}
+		if err != nil {
+			return nil, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			deleted = append(deleted, id)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return deleted, nil
+}
+
 // Formats a start time in UTC at fixed width for the started_at column
 func traceTime(t time.Time) string { return t.UTC().Format(traceStamp) }
 

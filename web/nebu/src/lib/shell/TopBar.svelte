@@ -13,6 +13,7 @@
 	import { chrome, type HeaderTab } from '#lib/shell/chrome.svelte.js';
 	import { morpheus } from '#lib/shell/morpheus.svelte.js';
 	import { pageOf } from '#lib/shell/nav.js';
+	import Dot from '#lib/ui/Dot.svelte';
 	import OriginLink from '#lib/ui/OriginLink.svelte';
 	import CaretLeftIcon from 'phosphor-svelte/lib/CaretLeftIcon';
 	import ListChecksIcon from 'phosphor-svelte/lib/ListChecksIcon';
@@ -21,7 +22,17 @@
 	const title = $derived(head?.title ?? pageOf(page.url.pathname)?.label ?? '');
 	const tabs = $derived(head?.tabs ?? []);
 	const active = $derived(live.activeTasks.length);
-	const waiting = $derived(morpheus.waiting.length);
+	const waiting = $derived(morpheus.totalWaiting);
+	const running = $derived(morpheus.anyRunning);
+	const morpheusLabel = $derived(
+		waiting > 0
+			? `Morpheus (${waiting} waiting for approval)`
+			: running
+				? 'Morpheus (running)'
+				: morpheus.liveSessions.length > 0
+					? `Morpheus (${morpheus.liveSessions.length} live)`
+					: 'Morpheus'
+	);
 
 	let height = $state(0);
 	$effect(() => {
@@ -67,9 +78,14 @@
 {/snippet}
 
 {#snippet eye()}
-	<NeoButton text aria-label="Morpheus" title="Morpheus" aria-pressed={morpheus.open} color={morpheus.open ? 'primary' : undefined} onclick={() => (morpheus.open = !morpheus.open)}>
-		{#snippet icon()}<NeoIconWatch size="20px" enter={false} />{/snippet}
-	</NeoButton>
+	<span class="morpheus-wrap">
+		<NeoButton text aria-label={morpheusLabel} title={morpheusLabel} aria-pressed={morpheus.open} color={morpheus.open ? 'primary' : undefined} onclick={() => (morpheus.open = !morpheus.open)}>
+			{#snippet icon()}<NeoIconWatch size="20px" enter={false} />{/snippet}
+		</NeoButton>
+		{#if waiting === 0 && running}
+			<span class="morpheus-running" aria-hidden="true"><Dot lamp="primary" shape="half" size={6} /></span>
+		{/if}
+	</span>
 {/snippet}
 
 <header class="top" class:mobile={viewport.mobile} bind:clientHeight={height}>
@@ -102,7 +118,7 @@
 						{@render tasks()}
 					{/if}
 					{#if morpheus.here && waiting > 0}
-						<NeoBadge value={String(waiting)} placement="top-right" size="small" color="primary">
+						<NeoBadge value={String(waiting)} placement="top-right" size="small" color="warning">
 							{@render eye()}
 						</NeoBadge>
 					{:else if morpheus.here}
@@ -200,6 +216,17 @@
 	.mobile .global {
 		padding-left: 0;
 		border-left: 0;
+	}
+	.morpheus-wrap {
+		position: relative;
+		display: inline-flex;
+	}
+	.morpheus-running {
+		position: absolute;
+		top: 6px;
+		right: 6px;
+		display: inline-flex;
+		pointer-events: none;
 	}
 	.tabs {
 		display: flex;

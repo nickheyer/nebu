@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -15,6 +16,8 @@ import (
 	"github.com/nickheyer/nebu/pkg/datalayer"
 	"github.com/nickheyer/nebu/pkg/flowcontrol"
 	"github.com/nickheyer/nebu/pkg/scheduling/framework"
+	"github.com/nickheyer/nebu/pkg/telemetry"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func bodyModel(t *testing.T, b []byte) string {
@@ -901,4 +904,89 @@ func TestSchedulerFallbackFailsOpen(t *testing.T) {
 			e.settled(t)
 		})
 	}
+}
+
+type captureLogHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *captureLogHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h *captureLogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r.Clone())
+	h.mu.Unlock()
+	return nil
+}
+func (h *captureLogHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *captureLogHandler) WithGroup(string) slog.Handler      { return h }
+func (h *captureLogHandler) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.records)
+}
+func (h *captureLogHandler) reset() {
+	h.mu.Lock()
+	h.records = nil
+	h.mu.Unlock()
+}
+
+type panickingCompleteHook struct{}
+
+func (*panickingCompleteHook) TypedName() framework.TypedName {
+	return framework.TypedName{Type: "panic-hook", Name: "panic-hook"}
+}
+func (*panickingCompleteHook) ResponseComplete(context.Context, *framework.Request, *framework.Response) {
+	panic("boom")
+}
+
+func TestDirectorGhostSkipsSpanAndLogs(t *testing.T) {
+	exp := tracetest.NewInMemoryExporter()
+	_, shutdown, err := telemetry.Setup(context.Background(), telemetry.Config{
+		ServiceName: "rc-test",
+		SampleRatio: 1,
+		Exporter:    exp,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = shutdown(context.Background()) })
+
+	logs := &captureLogHandler{}
+	e := newEnv(t, func(d *Deps) {
+		d.Lifecycle = []framework.Plugin{&panickingCompleteHook{}}
+		d.Logger = slog.New(logs)
+	})
+	e.store.PutPool(datalayer.Pool{ID: "p1", Model: "llama", FailureMode: datalayer.FailOpen})
+	e.sched.fn = func(context.Context, *framework.Request, []datalayer.Endpoint) (*framework.Result, error) {
+		return nil, errors.New("scheduler down")
+	}
+
+	gctx := telemetry.WithGhost(context.Background())
+	dec, err := e.dir.Decide(gctx, inbound(t, chat("llama")))
+	if err != nil {
+		t.Fatalf("ghost fail-open decide failed: %v", err)
+	}
+	e.dir.ResponseComplete(gctx, dec, nil)
+	if n := len(exp.GetSpans()); n != 0 {
+		t.Fatalf("ghost decide exported %d spans, want 0", n)
+	}
+	if n := logs.count(); n != 0 {
+		t.Fatalf("ghost decide/complete emitted %d log records, want 0", n)
+	}
+
+	exp.Reset()
+	logs.reset()
+	dec, err = e.dir.Decide(context.Background(), inbound(t, chat("llama")))
+	if err != nil {
+		t.Fatalf("normal fail-open decide failed: %v", err)
+	}
+	e.dir.ResponseComplete(context.Background(), dec, nil)
+	if n := len(exp.GetSpans()); n == 0 {
+		t.Fatal("normal decide exported no schedule span")
+	}
+	if n := logs.count(); n < 2 {
+		t.Fatalf("normal decide/complete emitted %d log records, want >= 2", n)
+	}
+	e.settled(t)
 }

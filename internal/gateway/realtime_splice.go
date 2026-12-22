@@ -10,6 +10,7 @@ import (
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/pkg/datalayer"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/nickheyer/nebu/pkg/telemetry"
 )
 
 // Joins a client's socket to the realtime path of a runtime that holds spoken conversations itself, each side's
@@ -29,6 +30,7 @@ func (g *Gateway) splice(w http.ResponseWriter, r *http.Request, rt *v1.Route) {
 		return
 	}
 	q := r.URL.Query()
+	q.Del("ghost")
 	q.Set("model", servedName(rt))
 	target := url.URL{Scheme: "ws", Host: ep.Address().String(), Path: realtimePath, RawQuery: q.Encode()}
 	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second, Subprotocols: []string{realtimeProtocol}, NetDialContext: g.dial}
@@ -50,7 +52,9 @@ func (g *Gateway) splice(w http.ResponseWriter, r *http.Request, rt *v1.Route) {
 	}
 	defer down.Close()
 	down.SetReadLimit(realtimeMaxEvent)
-	g.log.Info("spoken conversation joined to its runtime", "model", rt.GetName(), "endpoint", ep.Address().String())
+	if !isGhostRequest(r) && !telemetry.IsGhost(r.Context()) {
+		g.log.Info("spoken conversation joined to its runtime", "model", rt.GetName(), "endpoint", ep.Address().String())
+	}
 	var wg sync.WaitGroup
 	pipe := func(from, to *websocket.Conn) {
 		defer wg.Done()

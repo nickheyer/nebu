@@ -219,7 +219,7 @@ func (p *toolPlan) run(ctx context.Context, c chat.ToolCall) *chat.Run {
 		call.Country, call.Allowed, call.Blocked, call.MaxChars, call.Exhausted = l.Country, l.Allowed, l.Blocked, l.MaxChars, l.MaxUses > 0 && pl.uses >= l.MaxUses
 	}
 	res, err := pl.server.Call(ctx, call)
-	if err != nil {
+	if err != nil && !ghostly(ctx) {
 		p.g.log.Warn("gateway tool", "server", run.Server, "tool", run.Tool, "err", err)
 	}
 	if res == nil {

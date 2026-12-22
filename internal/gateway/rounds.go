@@ -408,7 +408,7 @@ func (x *exchange) rounds(ctx context.Context, req *chat.Request) {
 				break
 			}
 			total.ToolCalls = held
-			if len(req.Messages) > clientTurns || len(runs) > 0 {
+			if !x.modes.ghost && (len(req.Messages) > clientTurns || len(runs) > 0) {
 				x.keepRounds(req, clientTurns, prev, allSaid.String(), parts, runs, held, hearsAudio)
 			}
 			if err := out.Write(chat.Event{Kind: chat.Stopped, Res: total}); err != nil {
@@ -479,6 +479,9 @@ func (p *toolPlan) lookup(name string) (*planned, bool) {
 
 // Keeps the answer's tool rounds, the final turn carrying the calls it ran before those handed back
 func (x *exchange) keepRounds(req *chat.Request, clientTurns int, prev *chat.Message, text string, parts []chat.Part, runs []*chat.Run, held []chat.ToolCall, hearsAudio bool) {
+	if x.modes.ghost {
+		return
+	}
 	before := append([]chat.Message(nil), req.Messages[clientTurns:]...)
 	final := chat.Message{Role: "assistant", Parts: parts}
 	for _, run := range runs {

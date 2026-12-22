@@ -20,6 +20,7 @@ import (
 	"github.com/nickheyer/nebu/pkg/datalayer"
 	"github.com/nickheyer/nebu/pkg/events"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -43,6 +44,23 @@ func (s *flakyStore) PutTrace(_ context.Context, owner string, t *v1.Trace) erro
 }
 
 func (s *flakyStore) PruneTraces(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (s *flakyStore) DeleteTraces(_ context.Context, owner string, anyOwner bool, ids []string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var deleted []string
+	for _, id := range ids {
+		tr, ok := s.written[id]
+		if !ok {
+			continue
+		}
+		if anyOwner || tr.GetOwner() == owner {
+			delete(s.written, id)
+			deleted = append(deleted, id)
+		}
+	}
+	return deleted, nil
+}
 
 func (s *flakyStore) ListTraces(context.Context, db.TraceQuery) ([]*v1.Trace, error) {
 	return nil, nil
@@ -355,5 +373,175 @@ func TestTraceRedactsSecrets(t *testing.T) {
 		if !strings.Contains(got.GetRequest(), `"Accept":"application/json"`) {
 			t.Errorf("%s trace lost non-secret header Accept: %s", where, got.GetRequest())
 		}
+	}
+}
+
+// A trace store that blocks PutTrace until released, for testing deletion of traces still sitting in r.queue
+type blockingStore struct {
+	mu      sync.Mutex
+	gate    chan struct{}
+	written map[string]*v1.Trace
+}
+
+func (s *blockingStore) PutTrace(_ context.Context, owner string, t *v1.Trace) error {
+	<-s.gate
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := proto.Clone(t).(*v1.Trace)
+	cp.Owner = owner
+	s.written[t.GetId()] = cp
+	return nil
+}
+
+func (s *blockingStore) PruneTraces(context.Context, time.Time) (int64, error) { return 0, nil }
+
+func (s *blockingStore) DeleteTraces(_ context.Context, owner string, anyOwner bool, ids []string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var deleted []string
+	for _, id := range ids {
+		tr, ok := s.written[id]
+		if !ok {
+			continue
+		}
+		if anyOwner || tr.GetOwner() == owner {
+			delete(s.written, id)
+			deleted = append(deleted, id)
+		}
+	}
+	return deleted, nil
+}
+
+func (s *blockingStore) ListTraces(_ context.Context, q db.TraceQuery) ([]*v1.Trace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*v1.Trace
+	for _, tr := range s.written {
+		if q.AllOwners || tr.GetOwner() == q.Owner {
+			out = append(out, tr)
+		}
+	}
+	return out, nil
+}
+
+func (s *blockingStore) GetTrace(_ context.Context, owner string, anyOwner bool, id string) (*v1.Trace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tr, ok := s.written[id]
+	if !ok || (!anyOwner && tr.GetOwner() != owner) {
+		return nil, db.ErrNotFound
+	}
+	return tr, nil
+}
+
+func TestRecorderDeletePurgesRingDBQueueAndEmitsEvents(t *testing.T) {
+	store := &blockingStore{
+		gate: make(chan struct{}),
+		written: map[string]*v1.Trace{
+			"db-alice": {Id: "db-alice", Owner: "alice", StartedAt: timestamppb.Now()},
+			"db-bob":   {Id: "db-bob", Owner: "bob", StartedAt: timestamppb.Now()},
+		},
+	}
+	bus := events.New()
+	ctx, cancel := context.WithCancel(context.Background())
+	sub := bus.Subscribe(ctx, []v1.EventKind{v1.EventKind_EVENT_KIND_TRACE})
+	rec := newRecorder(store, bus, slog.New(slog.DiscardHandler), SystemClock, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		rec.run(ctx, time.Hour)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	// Queue one in-flight PutTrace for alice (stalled on gate), one queued behind it in r.queue,
+	// one not-yet-finished trace for alice, and one queued trace for bob.
+	inflightPutAlice := &v1.Trace{Id: "put-alice", StartedAt: timestamppb.Now()}
+	rec.finish(inflightPutAlice, "alice", rec.start(inflightPutAlice, "alice"))
+
+	queuedAlice := &v1.Trace{Id: "queued-alice", StartedAt: timestamppb.Now()}
+	rec.finish(queuedAlice, "alice", rec.start(queuedAlice, "alice"))
+
+	inflightAlice := &v1.Trace{Id: "inflight-alice", StartedAt: timestamppb.Now()}
+	inflightSlot := rec.start(inflightAlice, "alice")
+
+	queuedBob := &v1.Trace{Id: "queued-bob", StartedAt: timestamppb.Now()}
+	rec.finish(queuedBob, "bob", rec.start(queuedBob, "bob"))
+
+	// Non-owner bob attempting to delete alice's traces must have NO effect on ring, DB, or tombstones.
+	if err := rec.Delete(ctx, Viewer{Owner: "bob"}, []string{"db-alice", "put-alice", "queued-alice", "inflight-alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := rec.Get(ctx, Viewer{Owner: "alice"}, "queued-alice"); !ok {
+		t.Fatal("bob cleared alice's ring entry")
+	}
+	if _, ok, _ := rec.Get(ctx, Viewer{Owner: "alice"}, "db-alice"); !ok {
+		t.Fatal("bob deleted alice's DB trace")
+	}
+
+	// Alice deletes her own traces (DB-only, in-flight PutTrace, queued-in-ring, and still-in-flight) and also passes bob's id.
+	if err := rec.Delete(ctx, Viewer{Owner: "alice"}, []string{"db-alice", "put-alice", "queued-alice", "inflight-alice", "db-bob", "queued-bob"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Finish the previously in-flight alice trace AFTER Delete; tombstone must block resurrection.
+	rec.finish(inflightAlice, "alice", inflightSlot)
+
+	// Unblock persistence so put-alice, queued-alice, and queued-bob drain through r.persist.
+	close(store.gate)
+	waitFor(t, "bob's queued trace persisted", func() bool {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		return store.written["queued-bob"] != nil
+	})
+
+	// None of alice's deleted traces may exist in ring or DB.
+	for _, id := range []string{"db-alice", "put-alice", "queued-alice", "inflight-alice"} {
+		if _, ok, err := rec.Get(ctx, Viewer{All: true}, id); err != nil || ok {
+			t.Fatalf("deleted trace %s resurrected (ok=%v err=%v)", id, ok, err)
+		}
+		store.mu.Lock()
+		_, inDB := store.written[id]
+		store.mu.Unlock()
+		if inDB {
+			t.Fatalf("deleted trace %s remained in DB", id)
+		}
+	}
+	// Bob's traces must still exist.
+	for _, id := range []string{"db-bob", "queued-bob"} {
+		if _, ok, err := rec.Get(ctx, Viewer{Owner: "bob"}, id); err != nil || !ok {
+			t.Fatalf("bob's trace %s missing (ok=%v err=%v)", id, ok, err)
+		}
+	}
+
+	// Admin (All: true) deletes bob's DB-only trace and verifies EVENT_ACTION_DELETED carries bob as owner.
+	if err := rec.Delete(ctx, Viewer{Owner: "admin", All: true}, []string{"db-bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := rec.Get(ctx, Viewer{All: true}, "db-bob"); ok {
+		t.Fatal("admin delete did not remove db-bob")
+	}
+
+	deletedEvents := map[string]string{}
+	deadline := time.After(2 * time.Second)
+	for len(deletedEvents) < 5 {
+		select {
+		case ev := <-sub.Events():
+			if ev.GetAction() == v1.EventAction_EVENT_ACTION_DELETED {
+				deletedEvents[ev.GetId()] = ev.GetTrace().GetOwner()
+			}
+		case <-deadline:
+			t.Fatalf("missing delete events, got %v", deletedEvents)
+		}
+	}
+	for _, id := range []string{"db-alice", "put-alice", "queued-alice", "inflight-alice"} {
+		if deletedEvents[id] != "alice" {
+			t.Fatalf("delete event %s owner = %q, want alice", id, deletedEvents[id])
+		}
+	}
+	if deletedEvents["db-bob"] != "bob" {
+		t.Fatalf("admin delete event db-bob owner = %q, want bob", deletedEvents["db-bob"])
 	}
 }

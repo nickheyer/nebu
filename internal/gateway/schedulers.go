@@ -18,8 +18,10 @@ import (
 	"github.com/nickheyer/nebu/pkg/scheduling/framework"
 	"github.com/nickheyer/nebu/pkg/scheduling/plugins/profile"
 	"github.com/nickheyer/nebu/pkg/scheduling/plugins/scorer"
+	"github.com/nickheyer/nebu/pkg/scheduling/plugins/throughput"
 	"github.com/nickheyer/nebu/pkg/scheduling/registry"
 	"github.com/nickheyer/nebu/pkg/scheduling/remote"
+	"github.com/nickheyer/nebu/pkg/telemetry"
 )
 
 // The scheduler configuration media pools run, hosted beside the pools manager's built in ones
@@ -70,14 +72,21 @@ var builtins = map[string]string{
 // The cycle state key a hosted scheduler stamps its build under, for lifecycle routing
 const builtKey = "nebu.gateway.scheduler"
 
-// Lifecycle plugin types that pin a prompt to an endpoint, skipped for ghost requests
-var pinning = map[string]bool{scorer.PrefixCacheScorerType: true, scorer.SessionAffinityScorerType: true}
+// Lifecycle plugin types that pin prompts or learn request metrics/predictors, skipped for ghost requests
+var ghostSkipped = map[string]bool{
+	scorer.PrefixCacheScorerType:     true,
+	scorer.SessionAffinityScorerType: true,
+	scorer.LatencyScorerType:         true,
+	throughput.Type:                  true,
+}
 
 // One build of a configuration, its scheduler and the lifecycle plugins only its requests run
 type built struct {
 	name  string
 	yaml  string
 	sched framework.Scheduler
+	// Scheduler sharing the same plugins without a metrics observer, used for ghost requests
+	ghost framework.Scheduler
 	life  []framework.Plugin
 	// The handoff plugin type its pd profile handler names, empty when it names none
 	handoff string
@@ -97,7 +106,11 @@ func (h *hosted) Schedule(ctx context.Context, req *framework.Request, candidate
 		return nil, fmt.Errorf("%w: no endpoint serves %s", framework.ErrNoEndpoints, req.TargetModel)
 	}
 	b := h.cur.Load()
-	res, err := b.sched.Schedule(ctx, req, candidates)
+	sched := b.sched
+	if ghostly(ctx) && b.ghost != nil {
+		sched = b.ghost
+	}
+	res, err := sched.Schedule(ctx, req, candidates)
 	if err != nil {
 		return nil, err
 	}
@@ -211,6 +224,19 @@ func (h *hosting) build(name, yaml string) (*built, error) {
 	if err != nil {
 		return nil, err
 	}
+	var ghostSched framework.Scheduler
+	if handler, ok := framework.HandlerOf(sched); ok {
+		profs := sched.Profiles()
+		quiet := make(map[string]*framework.Profile, len(profs))
+		for k, p := range profs {
+			cp := *p
+			cp.Observer = nil
+			quiet[k] = &cp
+		}
+		if gs, err := framework.NewScheduler(handler, quiet); err == nil {
+			ghostSched = gs
+		}
+	}
 	for _, p := range sched.Profiles() {
 		p.Observer = g.metrics
 	}
@@ -236,9 +262,17 @@ func (h *hosting) build(name, yaml string) (*built, error) {
 			return nil, err
 		}
 		sched = fallback
+		if ghostSched != nil {
+			if gf, err := remote.NewFallback(counted{next: client, g: g}, ghostSched, func(error) {}); err == nil {
+				ghostSched = gf
+			}
+		}
 	}
 	sched = &importAware{g: g, name: name, local: sched}
-	return &built{name: name, yaml: yaml, sched: sched, life: life, handoff: handoff}, nil
+	if ghostSched != nil {
+		ghostSched = &importAware{g: g, name: name, local: ghostSched}
+	}
+	return &built{name: name, yaml: yaml, sched: sched, ghost: ghostSched, life: life, handoff: handoff}, nil
 }
 
 // Fails readiness until at least one scheduler is hosted
@@ -285,7 +319,7 @@ type counted struct {
 
 func (c counted) Schedule(ctx context.Context, req *framework.Request, candidates []datalayer.Endpoint) (*framework.Result, error) {
 	res, err := c.next.Schedule(ctx, req, candidates)
-	if err != nil && len(candidates) > 0 {
+	if err != nil && len(candidates) > 0 && !ghostly(ctx) {
 		c.g.metrics.SchedulerFallback(candidates[0].Pool(), "remote")
 	}
 	return res, err
@@ -330,7 +364,7 @@ func (r *lifecycleRouter) TypedName() framework.TypedName {
 func (r *lifecycleRouter) call(ctx context.Context, p framework.Plugin, fn func()) {
 	defer func() {
 		if v := recover(); v != nil {
-			if x := exchangeOf(ctx); x != nil {
+			if x := exchangeOf(ctx); x != nil && !ghostly(ctx) {
 				x.g.log.Error("scheduler lifecycle hook panicked", "plugin", p.TypedName().String(), "panic", v)
 			}
 		}
@@ -338,8 +372,11 @@ func (r *lifecycleRouter) call(ctx context.Context, p framework.Plugin, fn func(
 	fn()
 }
 
-// Whether the request asked to leave no pin of its prompt behind
+// Whether the request asked to leave no pin, metric, or predictor state behind
 func ghostly(ctx context.Context) bool {
+	if telemetry.IsGhost(ctx) {
+		return true
+	}
 	x := exchangeOf(ctx)
 	return x != nil && x.modes.ghost
 }
@@ -355,7 +392,7 @@ func (r *lifecycleRouter) PreRequest(ctx context.Context, req *framework.Request
 	r.active.Store(req.ID, b)
 	ghost := ghostly(ctx)
 	for _, p := range b.life {
-		if h, ok := p.(framework.PreRequestPlugin); ok && !(ghost && pinning[p.TypedName().Type]) {
+		if h, ok := p.(framework.PreRequestPlugin); ok && !(ghost && ghostSkipped[p.TypedName().Type]) {
 			r.call(ctx, p, func() { h.PreRequest(ctx, req, res) })
 		}
 	}
@@ -392,7 +429,7 @@ func (r *lifecycleRouter) ResponseComplete(ctx context.Context, req *framework.R
 	}
 	ghost := ghostly(ctx)
 	for _, p := range v.(*built).life {
-		if h, ok := p.(framework.ResponseCompletePlugin); ok && !(ghost && pinning[p.TypedName().Type]) {
+		if h, ok := p.(framework.ResponseCompletePlugin); ok && !(ghost && ghostSkipped[p.TypedName().Type]) {
 			r.call(ctx, p, func() { h.ResponseComplete(ctx, req, resp) })
 		}
 	}

@@ -138,7 +138,11 @@ func New(d Deps) *mcp.Server {
 	// The services are called in process, past the interceptor that signs calls over the API, so each is signed here
 	s.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if extra := req.GetExtra(); extra != nil {
+			if extra := req.GetExtra(); hasHeaders(extra) {
+				ctx = d.Credentials.SignCaller(ctx, d.Guard, extra.Header)
+			} else if id, ok := IdentityFrom(ctx); ok {
+				ctx = d.Credentials.Sign(ctx, auth.CredentialOwner(id))
+			} else if extra != nil {
 				ctx = d.Credentials.SignCaller(ctx, d.Guard, extra.Header)
 			}
 			return next(ctx, method, req)
@@ -553,12 +557,10 @@ func (n *nebu) addTools(s *mcp.Server) {
 		if limit == 0 {
 			limit = 50
 		}
-		r, err := n.gateway.ListTraces(ctx, carry(req.Extra, &v1.ListTracesRequest{Route: in.Route, Limit: limit}))
-		return n.as(false)(msgOf(r, err))
+		return n.as(false)(n.listTraces(ctx, req.Extra, in.Route, limit))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_trace", Description: "Reads one gateway request with its bodies, the tools the gateway ran, and the scheduler decision that placed it", Annotations: ro}, func(ctx context.Context, req *mcp.CallToolRequest, in idIn) (*mcp.CallToolResult, any, error) {
-		r, err := n.gateway.GetTrace(ctx, carry(req.Extra, &v1.GetTraceRequest{Id: in.ID}))
-		return n.as(false)(msgOf(r, err))
+		return n.as(false)(n.getTrace(ctx, req.Extra, in.ID))
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "host_profile", Description: "Reads the host's devices, memory pools, NUMA topology, physical memory subsystem, GPU PCIe topology, telemetry capabilities, storage, and active device processes. Compact by default (compressed CPU ranges, summary counts); pass fields to select specific sections or full=true for complete CPU ID arrays, DIMMs, and probes.", Annotations: ro}, func(ctx context.Context, _ *mcp.CallToolRequest, in hostProfileIn) (*mcp.CallToolResult, any, error) {
 		r, err := n.host.GetProfile(ctx, connect.NewRequest(&v1.GetProfileRequest{
@@ -737,11 +739,7 @@ func (n *nebu) send(ctx context.Context, extra *mcp.RequestExtra, path string, b
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	var header http.Header
-	if extra != nil {
-		header = extra.Header
-	}
-	resp, err := n.d.Gateway.ClientFor("mcp", header).Do(req)
+	resp, err := n.gatewayClient(ctx, extra).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -801,10 +799,6 @@ func (n *nebu) addResources(s *mcp.Server) {
 	})
 	n.addPoolResources(s, read)
 	n.template(s, "nebu://traces/{id}", "trace", "One gateway request with its bodies, tool calls and scheduler decision", func(ctx context.Context, req *mcp.ReadResourceRequest, id string) (proto.Message, error) {
-		r, err := n.gateway.GetTrace(ctx, carry(req.Extra, &v1.GetTraceRequest{Id: id}))
-		if err != nil {
-			return nil, err
-		}
-		return r.Msg, nil
+		return n.getTrace(ctx, req.Extra, id)
 	})
 }

@@ -191,7 +191,7 @@ func (d *Daemon) start(ctx context.Context) error {
 		}
 	}
 	d.Pools.Store().MarkSynced()
-	for _, loop := range []func(context.Context){d.Gateway.Run, d.Credentials.Run, d.Notifier.Run, d.Instances.RefreshDescriptors, d.watchHost, d.Installs.Refresh, d.watchConfig} {
+	for _, loop := range []func(context.Context){d.Gateway.Run, d.Credentials.Run, d.Notifier.Run, d.Instances.RefreshDescriptors, d.watchHost, d.Installs.Refresh, d.watchConfig, d.Morpheus.Run} {
 		d.background.Go(func() { loop(d.base) })
 	}
 	if _, err := d.Doctor.Start(ctx); err != nil {
@@ -314,9 +314,12 @@ wait:
 	return result
 }
 
-// Stops the bots, then drains formations and instances through their drain paths, once
+// Stops morpheus sessions and bots, then drains formations and instances through their drain paths, once
 func (d *Daemon) drain() {
 	d.drainOnce.Do(func() {
+		if d.Morpheus != nil {
+			d.Morpheus.Close()
+		}
 		d.Bots.Close()
 		d.Formations.Close()
 		d.Instances.Close()
@@ -350,6 +353,9 @@ func (d *Daemon) Close() {
 
 // Releases what a failed New built before returning its error
 func (d *Daemon) abandon() {
+	if d.Morpheus != nil {
+		d.Morpheus.Close()
+	}
 	if d.Formations != nil {
 		d.Formations.Close()
 	}

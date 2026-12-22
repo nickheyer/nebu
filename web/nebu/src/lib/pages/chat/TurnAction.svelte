@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Component } from 'svelte';
+	import type { Component, Snippet } from 'svelte';
 	import type { IconComponentProps } from 'phosphor-svelte';
 	import { NeoButton } from '#lib/neo/buttons/index.js';
 	import { NeoPopConfirm } from '#lib/neo/floating/tooltips/index.js';
@@ -11,8 +11,19 @@
 		question,
 		confirm = label,
 		danger = false,
+		confirmBody,
+		onopen,
 		onact
-	}: { label: string; icon: Component<IconComponentProps>; question?: string; confirm?: string; danger?: boolean; onact: () => unknown } = $props();
+	}: {
+		label: string;
+		icon: Component<IconComponentProps>;
+		question?: string;
+		confirm?: string;
+		danger?: boolean;
+		confirmBody?: Snippet;
+		onopen?: () => void;
+		onact: () => unknown;
+	} = $props();
 
 	let open = $state(false);
 </script>
@@ -33,8 +44,14 @@
 		cancelProps={{ label: 'Cancel', color: undefined, text: true }}
 		confirmProps={{ label: confirm, color: danger ? 'error' : 'primary', text: true }}
 	>
-		{#snippet tooltip()}<span class="question">{question}</span>{/snippet}
-		{@render button(() => (open = true))}
+		{#snippet tooltip()}
+			<span class="question">{question}</span>
+			{#if confirmBody}<div class="body">{@render confirmBody()}</div>{/if}
+		{/snippet}
+		{@render button(() => {
+			onopen?.();
+			open = true;
+		})}
 	</NeoPopConfirm>
 {:else}
 	{@render button(onact)}
@@ -49,5 +66,8 @@
 		display: block;
 		max-width: 32ch;
 		font-size: var(--nebu-text-secondary);
+	}
+	.body {
+		padding-top: 8px;
 	}
 </style>

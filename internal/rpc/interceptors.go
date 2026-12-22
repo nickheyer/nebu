@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"strings"
 	"time"
 
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect"
+	"github.com/nickheyer/nebu/pkg/telemetry"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -92,11 +95,23 @@ func (l logging) finish(what, procedure string, start time.Time, err error) {
 	l.log.Debug(what, append(attrs, "code", "ok")...)
 }
 
+// Whether the request carries a truthy ghost header that suppresses RPC logging
+func isGhostHeader(h http.Header) bool {
+	v := strings.TrimSpace(h.Get(telemetry.GhostHeader))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
 func (l logging) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+		ghost := telemetry.IsGhost(ctx) || isGhostHeader(req.Header())
+		if ghost {
+			ctx = telemetry.WithGhost(ctx)
+		}
 		start := time.Now()
 		resp, err := next(ctx, req)
-		l.finish("rpc", req.Spec().Procedure, start, err)
+		if !ghost {
+			l.finish("rpc", req.Spec().Procedure, start, err)
+		}
 		return resp, err
 	}
 }
@@ -107,13 +122,21 @@ func (l logging) WrapStreamingClient(next connect.StreamingClientFunc) connect.S
 
 func (l logging) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
+		ghost := telemetry.IsGhost(ctx) || isGhostHeader(conn.RequestHeader())
+		if ghost {
+			ctx = telemetry.WithGhost(ctx)
+		}
 		start := time.Now()
-		l.log.Debug("rpc stream opened", "procedure", conn.Spec().Procedure, "peer", conn.Peer().Addr)
+		if !ghost {
+			l.log.Debug("rpc stream opened", "procedure", conn.Spec().Procedure, "peer", conn.Peer().Addr)
+		}
 		err := next(ctx, conn)
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			err = nil
 		}
-		l.finish("rpc stream closed", conn.Spec().Procedure, start, err)
+		if !ghost {
+			l.finish("rpc stream closed", conn.Spec().Procedure, start, err)
+		}
 		return err
 	}
 }

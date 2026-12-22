@@ -241,6 +241,37 @@ func TestTraces(t *testing.T) {
 				t.Fatalf("second prune %d, %v", n, err)
 			}
 		}},
+		{"delete traces respects owner scoping and handles empty or unknown ids", func(t *testing.T, d *DB) {
+			a1, a2 := bareTrace("a1", "r", 0), bareTrace("a2", "r", time.Second)
+			b1 := bareTrace("b1", "r", 2*time.Second)
+			putTraces(t, d, "alice", a1, a2)
+			putTraces(t, d, "bob", b1)
+
+			if deleted, err := d.DeleteTraces(ctx, "alice", false, nil); err != nil || len(deleted) != 0 {
+				t.Fatalf("empty delete gave %v, %v", deleted, err)
+			}
+			// Non-admin alice can only delete her own traces; bob's trace and unknown ids stay untouched.
+			deleted, err := d.DeleteTraces(ctx, "alice", false, []string{"a1", "b1", "missing", "a1", ""})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(deleted) != 1 || deleted[0] != "a1" {
+				t.Fatalf("deleted %v, want [a1]", deleted)
+			}
+			sameTraces(t, listTraces(t, d, TraceQuery{AllOwners: true}), b1, a2)
+			if _, err := d.GetTrace(ctx, "alice", false, "a1"); !IsNotFound(err) {
+				t.Fatalf("deleted trace a1 still present: %v", err)
+			}
+			// anyOwner deletes traces across owners.
+			deleted, err = d.DeleteTraces(ctx, "admin", true, []string{"a2", "b1", "missing"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(deleted) != 2 || deleted[0] != "a2" || deleted[1] != "b1" {
+				t.Fatalf("anyOwner deleted %v, want [a2 b1]", deleted)
+			}
+			sameTraces(t, listTraces(t, d, TraceQuery{AllOwners: true}))
+		}},
 		{"put refuses a trace without an id or a valid start", func(t *testing.T, d *DB) {
 			noStart := bareTrace("s", "r", 0)
 			noStart.StartedAt = nil

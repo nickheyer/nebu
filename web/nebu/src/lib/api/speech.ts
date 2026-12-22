@@ -14,6 +14,8 @@ export type SpeechSetup = {
 	speed?: number;
 	// The text is a model's answer: its reasoning, code, tables and markup are left unsaid
 	markdown?: boolean;
+	// When true, instructs the gateway to keep no trace or log for this stream
+	ghost?: boolean;
 };
 
 export type SpeechHooks = {
@@ -41,9 +43,11 @@ export class SpeechStream {
 	#held: number | undefined;
 	// How many utterances were flushed, the next one's number
 	#utterances = 0;
+	#ghost = false;
 
 	constructor(setup: SpeechSetup, hooks: SpeechHooks) {
 		this.#hooks = hooks;
+		this.#ghost = setup.ghost ?? false;
 		this.#send({
 			type: 'session.config',
 			model: setup.model || undefined,
@@ -96,15 +100,16 @@ export class SpeechStream {
 	}
 
 	async #open(): Promise<void> {
+		const target = this.#ghost ? `${path}?ghost=1` : path;
 		try {
 			// A socket that fails to open gives no reason, so the path is fetched plainly first for one
-			const probe = await fetch(path, { credentials: 'same-origin' });
-			if (probe.status !== 426) throw await failure(probe);
+			const probe = await fetch(target, { credentials: 'same-origin', headers: this.#ghost ? { 'X-Nebu-Ghost': '1' } : undefined });
+			if (probe.status !== 426) throw await failure(probe, '', this.#ghost);
 		} catch (err) {
 			return this.#fail(err instanceof Error ? err.message : String(err));
 		}
 		if (this.#closed) return;
-		const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}`);
+		const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${target}`);
 		ws.binaryType = 'arraybuffer';
 		this.#ws = ws;
 		ws.onopen = () => {

@@ -21,6 +21,7 @@ import (
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/requestcontrol"
 	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/nickheyer/nebu/pkg/telemetry"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -98,6 +99,7 @@ type speechSocket struct {
 	out    chan streamFrameOut
 	limits RealtimeLimits
 	opened time.Time
+	ghost  bool
 	ended  atomic.Pointer[string]
 
 	mu  sync.Mutex
@@ -139,9 +141,13 @@ func (g *Gateway) speechStream(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
 	who := identityOf(r)
+	ghost := isGhostRequest(r) || telemetry.IsGhost(r.Context())
+	if ghost {
+		ctx = telemetry.WithGhost(ctx)
+	}
 	done := make(chan struct{})
 	close(done)
-	s := &speechSocket{g: g, id: "speech_" + db.NewID() + db.NewID(), who: who, conn: conn, ctx: ctx, cancel: cancel, out: make(chan streamFrameOut, realtimeBacklog), limits: limits, opened: g.clock.Now(), last: done}
+	s := &speechSocket{g: g, id: "speech_" + db.NewID() + db.NewID(), who: who, conn: conn, ctx: ctx, cancel: cancel, out: make(chan streamFrameOut, realtimeBacklog), limits: limits, opened: g.clock.Now(), ghost: ghost, last: done}
 	s.client = g.ClientAs("speech:"+s.id, who)
 	g.speechSockets.Store(s.id, s)
 	defer g.speechSockets.Delete(s.id)
@@ -205,8 +211,10 @@ func (s *speechSocket) touch() {
 // Holds the socket until it ends, writing what is queued and reading the client's events.
 func (s *speechSocket) run(r *http.Request) {
 	defer s.conn.Close()
-	s.trace = &v1.Trace{Id: db.NewID(), ClientApi: v1.ApiFlavor_API_FLAVOR_OPENAI, Path: speechStreamPath, Kind: v1.TraceKind_TRACE_KIND_SPEECH, Stream: true, StartedAt: timestamppb.New(s.opened), Remote: r.RemoteAddr, RequestId: s.id}
-	s.slot = s.g.traces.start(s.trace, s.who.owner)
+	if !s.ghost {
+		s.trace = &v1.Trace{Id: db.NewID(), ClientApi: v1.ApiFlavor_API_FLAVOR_OPENAI, Path: speechStreamPath, Kind: v1.TraceKind_TRACE_KIND_SPEECH, Stream: true, StartedAt: timestamppb.New(s.opened), Remote: r.RemoteAddr, RequestId: s.id}
+		s.slot = s.g.traces.start(s.trace, s.who.owner)
+	}
 	defer s.close()
 	// One event may carry a clip to speak from
 	s.conn.SetReadLimit(32 << 20)
@@ -299,6 +307,9 @@ func (s *speechSocket) close() {
 	}
 	s.mu.Unlock()
 	s.speaking.Wait()
+	if s.ghost || s.trace == nil {
+		return
+	}
 	s.mu.Lock()
 	why := "client disconnected"
 	if p := s.ended.Load(); p != nil {
@@ -466,6 +477,9 @@ func (s *speechSocket) synthesize(ctx context.Context, cfg *streamConfig, u *str
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set(requestcontrol.HeaderRequestID, fmt.Sprintf("%s.%d.%d", s.id, u.index, index))
+	if s.ghost {
+		hreq.Header.Set(GhostHeader, "1")
+	}
 	resp, err := s.client.Do(hreq)
 	if err != nil {
 		return spoke{err: err}

@@ -210,10 +210,11 @@ func (s signing) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect
 
 // Event kinds a subscriber needs more than the read scope to receive, matching the calls that read the same records
 var eventScopes = map[v1.EventKind]v1.Scope{
-	v1.EventKind_EVENT_KIND_SETTINGS: v1.Scope_SCOPE_ADMIN,
+	v1.EventKind_EVENT_KIND_SETTINGS:         v1.Scope_SCOPE_ADMIN,
+	v1.EventKind_EVENT_KIND_MORPHEUS_SESSION: v1.Scope_SCOPE_OPERATE,
 }
 
-// Drops events whose kind needs a scope the subscriber lacks and other accounts' traces from non admins
+// Drops events whose kind needs a scope the subscriber lacks, other accounts' traces from non admins, and other accounts' morpheus sessions
 type eventFilter struct {
 	connect.StreamingHandlerConn
 	guard  *Guard
@@ -227,16 +228,24 @@ func (f eventFilter) Send(msg any) error {
 	return f.StreamingHandlerConn.Send(msg)
 }
 
-// Whether the credential receives an event, a trace reaching its owner and admins alone while auth is on
+// Whether the credential receives an event, traces reaching their owner and admins and morpheus sessions reaching their owner alone while auth is on
 func (g *Guard) receives(h http.Header, ev *v1.Event) bool {
 	if need, gated := eventScopes[ev.GetKind()]; gated && !g.Scoped(h, need) {
 		return false
 	}
-	if ev.GetKind() != v1.EventKind_EVENT_KIND_TRACE || !g.Enabled() {
+	if !g.Enabled() {
 		return true
 	}
-	id, ok := g.Identify(h)
-	return ok && (id.Admin() || id.Owner() == ev.GetTrace().GetOwner())
+	switch ev.GetKind() {
+	case v1.EventKind_EVENT_KIND_TRACE:
+		id, ok := g.Identify(h)
+		return ok && (id.Admin() || id.Owner() == ev.GetTrace().GetOwner())
+	case v1.EventKind_EVENT_KIND_MORPHEUS_SESSION:
+		id, ok := g.Identify(h)
+		return ok && id.Owner() == ev.GetMorpheusSession().GetOwner()
+	default:
+		return true
+	}
 }
 
 // The host the browser addressed, X-Forwarded-Host behind a proxy the sessions trust

@@ -161,7 +161,9 @@ func (x *exchange) countOn(ep datalayer.Endpoint) int64 {
 		x.counted.Add(-1)
 	}
 	instance := ep.Labels()[datalayer.LabelInstance]
-	x.g.dispatchCount(instance).Add(1)
+	if !x.modes.ghost {
+		x.g.dispatchCount(instance).Add(1)
+	}
 	x.counted = x.g.instanceCount(instance)
 	return x.counted.Add(1) - 1
 }
@@ -225,6 +227,9 @@ func (x *exchange) keepBack(ctx context.Context, ep datalayer.Endpoint, why stri
 
 // Records an endpoint the request left for the next one, with whether the request had been written and what the client had by then
 func (x *exchange) fellBack(ep datalayer.Endpoint, why string, written bool) {
+	if x.modes.ghost {
+		return
+	}
 	x.t.Fallbacks = append(x.t.Fallbacks, &v1.TraceFallback{Address: ep.Address().String(), Reason: why, RequestWritten: written, BytesToClient: x.w.bytes})
 	x.g.log.Warn("endpoint did not take the request, passing it to the next", "model", x.model, "endpoint", ep.Address().String(), "why", why, "request_written", written, "bytes_to_client", x.w.bytes)
 }
@@ -237,21 +242,28 @@ func (x *exchange) sendTo(ctx context.Context, ep datalayer.Endpoint, out *upstr
 		x.t.QueuedBehind = uint32(ahead - int64(n) + 1)
 		header = 0
 	}
-	ctx, span := x.g.tracer.Start(ctx, "upstream "+out.path, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(
-		attribute.String("server.address", ep.Address().String()),
-		attribute.String("nebu.pool", string(ep.Pool())),
-	))
-	defer span.End()
+	var span trace.Span
+	if !x.modes.ghost && !telemetry.IsGhost(ctx) {
+		ctx, span = x.g.tracer.Start(ctx, "upstream "+out.path, trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(
+			attribute.String("server.address", ep.Address().String()),
+			attribute.String("nebu.pool", string(ep.Pool())),
+		))
+		defer span.End()
+	}
 	first := x.served == nil
 	if first {
 		x.resp.StartedAt = x.g.clock.Now()
 	}
 	resp, written, err := x.send(ctx, ep, out, header)
 	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
+		if span != nil {
+			span.SetStatus(codes.Error, err.Error())
+		}
 		return nil, written, err
 	}
-	span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
+	if span != nil {
+		span.SetAttributes(attribute.Int("http.response.status_code", resp.StatusCode))
+	}
 	if first {
 		x.resp.FirstByteAt = x.g.clock.Now()
 	}
@@ -328,7 +340,9 @@ func (x *exchange) sendHTTP(ctx context.Context, ep datalayer.Endpoint, out *ups
 		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(newChunkReader(out.body)), nil }
 	}
 	req.Header = out.header.Clone()
-	telemetry.Inject(ctx, req.Header)
+	if !x.modes.ghost && !telemetry.IsGhost(ctx) {
+		telemetry.Inject(ctx, req.Header)
+	}
 	if out.body != nil && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}

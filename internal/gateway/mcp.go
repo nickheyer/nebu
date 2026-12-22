@@ -75,7 +75,9 @@ func connectSource(ctx context.Context, s chat.Source, log *slog.Logger) (*sourc
 		taken[name] = true
 		src.tools = append(src.tools, tools.Tool{Name: name, Inner: t.Name, Description: t.Description, Schema: schema, ReadOnly: t.Annotations != nil && t.Annotations.ReadOnlyHint})
 	}
-	log.Debug("request mcp server connected", "server", s.Name, "tools", len(src.tools))
+	if !ghostly(ctx) {
+		log.Debug("request mcp server connected", "server", s.Name, "tools", len(src.tools))
+	}
 	return src, nil
 }
 

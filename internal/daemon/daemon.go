@@ -28,6 +28,7 @@ import (
 	"github.com/nickheyer/nebu/internal/instances"
 	"github.com/nickheyer/nebu/internal/mcpserver"
 	"github.com/nickheyer/nebu/internal/mesh"
+	"github.com/nickheyer/nebu/internal/morpheus"
 	"github.com/nickheyer/nebu/internal/notify"
 	"github.com/nickheyer/nebu/internal/pools"
 	"github.com/nickheyer/nebu/internal/pull"
@@ -121,6 +122,8 @@ type Daemon struct {
 	Bots      *bots.Manager
 	// Saved web chat conversations
 	Chats *chats.Manager
+	// Daemon-managed Morpheus operator sessions
+	Morpheus *morpheus.Manager
 	// Voices, each account's own and the ones shared with everyone
 	Voices *voices.Manager
 	// Browser sessions, nil when auth.disabled is set
@@ -680,7 +683,23 @@ func (d *Daemon) openHandlers(fmts *formats.Registry, rts *runtimes.Registry, re
 		CacheDir:      d.Formations.CacheDir,
 		Tools:         d.Tools,
 	}
-	deps.MCP = mcpserver.Handler(mcpserver.Deps{Host: d.Host, Doctor: d.Doctor, Sources: d.Sources, Inspector: d.Inspector, Formats: fmts, Runtimes: rts, Store: d.Store, Puller: d.Puller, Tasks: d.Tasks, Installs: d.Installs, Instances: d.Instances, Slots: d.Slots, Benchmarks: d.Benchmarks, Pools: d.Pools, Gateway: d.Gateway, Mesh: d.Mesh, Formations: d.Formations, Perf: d.Perf, Guard: d.Guard, Credentials: d.Credentials, Tools: d.Tools, Voices: d.Voices, Events: bus, Version: Version, Log: d.Log})
+	mcpSrv := mcpserver.New(mcpserver.Deps{Host: d.Host, Doctor: d.Doctor, Sources: d.Sources, Inspector: d.Inspector, Formats: fmts, Runtimes: rts, Store: d.Store, Puller: d.Puller, Tasks: d.Tasks, Installs: d.Installs, Instances: d.Instances, Slots: d.Slots, Benchmarks: d.Benchmarks, Pools: d.Pools, Gateway: d.Gateway, Mesh: d.Mesh, Formations: d.Formations, Perf: d.Perf, Guard: d.Guard, Credentials: d.Credentials, Tools: d.Tools, Voices: d.Voices, Events: bus, Version: Version, Log: d.Log})
+	deps.MCP = mcpserver.HandlerFor(mcpSrv, d.Guard.Enabled(), d.Log)
+	d.Morpheus = morpheus.New(morpheus.Deps{
+		DB:        d.DB,
+		Events:    bus,
+		Gateway:   d.Gateway,
+		MCP:       mcpSrv,
+		Tools:     d.Tools,
+		Tasks:     d.Tasks,
+		Instances: d.Instances,
+		Host:      d.Host,
+		Slots:     d.Slots,
+		Settings:  d.Settings,
+		Mesh:      d.Mesh,
+		Log:       d.Log,
+	})
+	deps.Morpheus = d.Morpheus
 	var err error
 	if d.handler, err = rpc.NewHandler(deps); err != nil {
 		return err

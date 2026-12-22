@@ -71,6 +71,9 @@ func holdDeclined(value string) bool {
 // words the clip says, or with nothing when it made none. With neither, another request was making the voice and did
 // not finish in time, and this one speaks as the model does
 func (h *holds) claim(ctx context.Context, key string) (clip, text string, fill func(clip, text string)) {
+	if ghostly(ctx) {
+		return "", "", nil
+	}
 	deadline := time.NewTimer(holdWait)
 	defer deadline.Stop()
 	for {

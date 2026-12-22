@@ -224,6 +224,8 @@ type setup struct {
 	voices bool
 	// The routes and the voice a request naming none falls back to
 	defaults *v1.VoiceDefaults
+	// Optional logger override for tests inspecting emitted slog records
+	log *slog.Logger
 }
 
 func newHarness(t *testing.T, opts ...func(*setup)) *harness {
@@ -246,7 +248,10 @@ func newHarness(t *testing.T, opts ...func(*setup)) *harness {
 		t.Fatal(err)
 	}
 	bus := events.New()
-	log := slog.New(slog.DiscardHandler)
+	log := s.log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	mgr, err := pools.New(ctx, pools.Options{DB: d, Events: bus, NodeID: testNode, Log: log, Scrape: s.pace, ProbeInterval: 20 * time.Millisecond, CatalogInterval: 20 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)

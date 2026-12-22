@@ -1,0 +1,196 @@
+syntax = "proto3";
+
+package nebu.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+import "nebu/v1/chat.proto";
+
+option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+
+// Lifecycle state of a Morpheus session.
+enum MorpheusSessionState {
+  MORPHEUS_SESSION_STATE_UNSPECIFIED = 0;
+  // Live in daemon memory, idle timer counting down.
+  MORPHEUS_SESSION_STATE_IDLE = 1;
+  // Streaming a model response or executing a tool call; idle timer paused.
+  MORPHEUS_SESSION_STATE_RUNNING = 2;
+  // Paused waiting for operator approval on one or more tool calls.
+  MORPHEUS_SESSION_STATE_WAITING_APPROVAL = 3;
+  // Following one or more running daemon tasks; idle timer paused.
+  MORPHEUS_SESSION_STATE_WAITING_TASK = 4;
+  // Persisted conversation history only; not currently live in daemon memory.
+  MORPHEUS_SESSION_STATE_CLOSED = 5;
+}
+
+// A tool call awaiting operator approval in a live Morpheus session.
+message MorpheusPendingCall {
+  string id = 1;
+  string name = 2;
+  string arguments = 3;
+  string server = 4;
+  bool destructive = 5;
+}
+
+// One Morpheus operator chat session, persisted to SQLite and optionally live in daemon memory.
+message MorpheusSession {
+  string id = 1;
+  string title = 2;
+  string model = 3;
+  MorpheusSessionState state = 4;
+  // Turns of the session; omitted on list summaries and global events.
+  repeated ChatTurn turns = 5;
+  uint32 turn_count = 6;
+  // Pending tool calls awaiting approval; populated on get/watch and live summaries.
+  repeated MorpheusPendingCall pending_calls = 7;
+  uint32 pending_count = 8;
+  // Running daemon task IDs the session is currently following.
+  repeated string following_task_ids = 9;
+  bool ask_before_changes = 10;
+  string effort = 11;
+  optional bool thinking = 12;
+  // Current in-flight assistant draft text when state is RUNNING.
+  string draft_text = 13;
+  string error = 14;
+  google.protobuf.Timestamp created_at = 15;
+  google.protobuf.Timestamp updated_at = 16;
+  google.protobuf.Timestamp last_activity_at = 17;
+  // Configured idle timeout in seconds for live sessions.
+  uint32 idle_timeout_seconds = 18;
+  // When the live session will close if idle. Unset when paused (RUNNING/WAITING_TASK) or CLOSED.
+  google.protobuf.Timestamp idle_expires_at = 19;
+  // Owner key for per-account event filtering.
+  string owner = 20;
+}
+
+// Incremental or snapshot update delivered over WatchSession.
+message MorpheusEvent {
+  // Full session state on initial attach and whenever turns, state, pending calls, or idle deadline change.
+  MorpheusSession session = 1;
+  // Streamed assistant text delta while state is RUNNING.
+  string draft_delta = 2;
+  // Streamed reasoning text delta while state is RUNNING.
+  string reasoning_delta = 3;
+  // Set when the live session was closed or deleted.
+  bool closed = 4;
+}
+
+message ListMorpheusSessionsRequest {
+  string query = 1 [(buf.validate.field).string.max_len = 256];
+  string cursor = 2;
+  uint32 limit = 3 [(buf.validate.field).uint32.lte = 1000];
+  bool live_only = 4;
+}
+
+message ListMorpheusSessionsResponse {
+  repeated MorpheusSession sessions = 1;
+  string next_cursor = 2;
+}
+
+message GetMorpheusSessionRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+message GetMorpheusSessionResponse {
+  MorpheusSession session = 1;
+}
+
+message SendMorpheusMessageRequest {
+  // Existing session ID to continue, or empty to create a new session.
+  string session_id = 1;
+  string prompt = 2 [(buf.validate.field).string.min_len = 1];
+  string model = 3 [(buf.validate.field).string.min_len = 1];
+  // Current UI page context appended to Morpheus's system prompt.
+  string page_context = 4;
+  bool ask_before_changes = 5;
+  string effort = 6;
+  optional bool thinking = 7;
+}
+
+message SendMorpheusMessageResponse {
+  MorpheusSession session = 1;
+}
+
+message WatchMorpheusSessionRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+message WatchMorpheusSessionResponse {
+  MorpheusEvent event = 1;
+}
+
+message ApproveMorpheusToolCallRequest {
+  string session_id = 1 [(buf.validate.field).string.min_len = 1];
+  string tool_call_id = 2 [(buf.validate.field).string.min_len = 1];
+  // True to run the tool call, false to skip it.
+  bool run = 3;
+  string page_context = 4;
+}
+
+message ApproveMorpheusToolCallResponse {
+  MorpheusSession session = 1;
+}
+
+message StopMorpheusSessionRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+message StopMorpheusSessionResponse {}
+
+message CloseMorpheusSessionRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+message CloseMorpheusSessionResponse {}
+
+message RetryMorpheusTurnRequest {
+  string session_id = 1 [(buf.validate.field).string.min_len = 1];
+  string model = 2 [(buf.validate.field).string.min_len = 1];
+  string page_context = 3;
+  bool ask_before_changes = 4;
+  string effort = 5;
+  optional bool thinking = 6;
+}
+
+message RetryMorpheusTurnResponse {
+  MorpheusSession session = 1;
+}
+
+message RenameMorpheusSessionRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+  string title = 2;
+}
+
+message RenameMorpheusSessionResponse {
+  MorpheusSession session = 1;
+}
+
+message DeleteMorpheusSessionRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+message DeleteMorpheusSessionResponse {}
+
+// Operator assistant sessions, persisted in SQLite with live background execution in the daemon.
+service MorpheusService {
+  // Lists the caller's Morpheus sessions, overlaying live session state on persisted history.
+  rpc ListMorpheusSessions(ListMorpheusSessionsRequest) returns (ListMorpheusSessionsResponse);
+  // Fetches a single Morpheus session with full turns and live state.
+  rpc GetMorpheusSession(GetMorpheusSessionRequest) returns (GetMorpheusSessionResponse);
+  // Starts or continues a Morpheus session in the daemon.
+  rpc SendMorpheusMessage(SendMorpheusMessageRequest) returns (SendMorpheusMessageResponse);
+  // Streams live state and token deltas for a Morpheus session.
+  rpc WatchMorpheusSession(WatchMorpheusSessionRequest) returns (stream WatchMorpheusSessionResponse);
+  // Runs or skips a pending tool call in a live Morpheus session.
+  rpc ApproveMorpheusToolCall(ApproveMorpheusToolCallRequest) returns (ApproveMorpheusToolCallResponse);
+  // Cancels any in-flight generation or tool call without closing the session.
+  rpc StopMorpheusSession(StopMorpheusSessionRequest) returns (StopMorpheusSessionResponse);
+  // Evicts a session from the live registry while keeping its history persisted.
+  rpc CloseMorpheusSession(CloseMorpheusSessionRequest) returns (CloseMorpheusSessionResponse);
+  // Rewinds the last assistant response and regenerates it.
+  rpc RetryMorpheusTurn(RetryMorpheusTurnRequest) returns (RetryMorpheusTurnResponse);
+  // Renames a persisted or live Morpheus session.
+  rpc RenameMorpheusSession(RenameMorpheusSessionRequest) returns (RenameMorpheusSessionResponse);
+  // Stops (if live) and permanently deletes a Morpheus session from history.
+  rpc DeleteMorpheusSession(DeleteMorpheusSessionRequest) returns (DeleteMorpheusSessionResponse);
+}

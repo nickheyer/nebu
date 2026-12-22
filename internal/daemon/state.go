@@ -249,6 +249,11 @@ func (d *Daemon) snapshot(ctx context.Context, kinds []v1.EventKind) ([]*v1.Even
 	for _, b := range d.Bots.List() {
 		add(v1.EventKind_EVENT_KIND_BOT, b.GetId(), b)
 	}
+	if d.Morpheus != nil {
+		for _, s := range d.Morpheus.Snapshot() {
+			add(v1.EventKind_EVENT_KIND_MORPHEUS_SESSION, s.GetId(), s)
+		}
+	}
 	if asked(v1.EventKind_EVENT_KIND_INSTALL) {
 		list, err := d.Installs.List(ctx, "")
 		if err != nil {

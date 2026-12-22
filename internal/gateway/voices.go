@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nickheyer/nebu/internal/auth"
 	"github.com/nickheyer/nebu/internal/chat"
 	"github.com/nickheyer/nebu/internal/voices"
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
@@ -253,6 +254,16 @@ func (g *Gateway) ClientFor(origin string, h http.Header) *http.Client {
 		}
 	}
 	return g.Client(origin)
+}
+
+// An in process client acting for an already identified account, so background daemon work keeps that account's voices,
+// traces, budget and provider credentials after the request that started it ends. The daemon itself when the identity
+// names nobody, as under auth.disabled.
+func (g *Gateway) ClientForIdentity(origin string, id auth.Identity) *http.Client {
+	if id.Owner() == "" {
+		return g.Client(origin)
+	}
+	return g.ClientAs(origin, credentialed(id))
 }
 
 // Reads a recording a caller links to, over the client that guards what the gateway reaches outward

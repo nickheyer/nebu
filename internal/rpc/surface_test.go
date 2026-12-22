@@ -87,6 +87,7 @@ func TestMeshSurfaceMountsNothingExtra(t *testing.T) {
 		"/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo",
 		"/nebu.v1.SettingsService/GetSettings", "/nebu.v1.AuthService/ListUsers", "/nebu.v1.HostService/GetProfile",
 		"/nebu.v1.InstanceService/Run", "/nebu.v1.EventService/WatchEvents", "/nebu.v1.ChatService/ListConversations",
+		"/nebu.v1.MorpheusService/ListMorpheusSessions",
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodPost} {
 			if code := status(t, srv, method, path, "daemon-token"); code != http.StatusNotFound {

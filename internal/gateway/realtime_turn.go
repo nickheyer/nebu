@@ -28,6 +28,9 @@ func (s *rtSession) leg(ctx context.Context, name, path, contentType string, bod
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set(requestcontrol.HeaderRequestID, s.id+"."+name)
+	if s.ghost {
+		req.Header.Set(GhostHeader, "1")
+	}
 	return s.client.Do(req)
 }
 

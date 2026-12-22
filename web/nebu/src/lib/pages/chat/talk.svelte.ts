@@ -28,6 +28,8 @@ export type CallSetup = {
 	instructions: string;
 	// What was said before the call, so the model carries on from it
 	history: { role: 'user' | 'assistant'; text: string }[];
+	// When true, instructs the gateway to keep no trace or log for this call
+	ghost?: boolean;
 };
 
 // What a call tells the page it is part of
@@ -93,11 +95,13 @@ export class Call {
 			} catch {
 				this.#ctx = new AudioContext({ latencyHint: 'interactive' });
 			}
-			const path = `/v1/realtime?model=${encodeURIComponent(setup.model)}`;
+			const params = new URLSearchParams({ model: setup.model });
+			if (setup.ghost) params.set('ghost', '1');
+			const path = `/v1/realtime?${params.toString()}`;
 			// A socket that fails to open says nothing of why, so the path is asked plainly first: it answers that it
 			// wants a socket when all is well, and with the reason when it is not
-			const probe = await fetch(path, { credentials: 'same-origin' });
-			if (probe.status !== 426) throw await failure(probe);
+			const probe = await fetch(path, { credentials: 'same-origin', headers: setup.ghost ? { 'X-Nebu-Ghost': '1' } : undefined });
+			if (probe.status !== 426) throw await failure(probe, '', setup.ghost);
 			await this.#mic.open(this.#ctx, rate, frameMs, (frame) => this.#send(frame));
 			this.#player = new PcmPlayer(this.#ctx);
 			await this.#open(path, setup);

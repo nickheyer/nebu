@@ -14,6 +14,7 @@ import (
 	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
 	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
 	"github.com/nickheyer/nebu/pkg/redact"
+	"github.com/nickheyer/nebu/pkg/telemetry"
 	"github.com/nickheyer/nebu/pkg/text"
 )
 
@@ -100,7 +101,9 @@ func (s *ToolService) CallTool(ctx context.Context, req *connect.Request[v1.Call
 		return nil, wrap(err)
 	}
 	if err != nil {
-		s.log.Warn("tool call returned error with result", "tool", req.Msg.GetName(), "node", req.Msg.GetNodeId(), "err", err)
+		if !telemetry.IsGhost(ctx) {
+			s.log.Warn("tool call returned error with result", "tool", req.Msg.GetName(), "node", req.Msg.GetNodeId(), "err", err)
+		}
 		res.Failed = true
 	}
 	return reply(&v1.CallToolResponse{Parts: tools.ToParts(res), Failed: res.Failed, TookMs: uint32(nowMillis() - start)}, nil)

@@ -76,9 +76,20 @@ var wantClass = map[string]string{
 	nebuv1connect.ChatServiceDeleteTurnProcedure:               "inference",
 	nebuv1connect.ChatServiceEditTurnProcedure:                 "inference",
 	nebuv1connect.ChatServiceRetryTurnProcedure:                "inference",
-	nebuv1connect.ChatServicePutChatFileProcedure:              "inference",
-	nebuv1connect.ChatServiceGetChatFileProcedure:              "inference",
-	nebuv1connect.ChatServiceDeleteChatFilesProcedure:          "inference",
+	nebuv1connect.ChatServicePutChatFileProcedure:                 "inference",
+	nebuv1connect.ChatServiceGetChatFileProcedure:                 "inference",
+	nebuv1connect.ChatServiceDeleteChatFilesProcedure:             "inference",
+	nebuv1connect.ChatServiceDeleteChatTracesProcedure:            "inference",
+	nebuv1connect.MorpheusServiceListMorpheusSessionsProcedure:    "operate",
+	nebuv1connect.MorpheusServiceGetMorpheusSessionProcedure:      "operate",
+	nebuv1connect.MorpheusServiceSendMorpheusMessageProcedure:     "operate",
+	nebuv1connect.MorpheusServiceWatchMorpheusSessionProcedure:    "operate",
+	nebuv1connect.MorpheusServiceApproveMorpheusToolCallProcedure: "operate",
+	nebuv1connect.MorpheusServiceStopMorpheusSessionProcedure:     "operate",
+	nebuv1connect.MorpheusServiceCloseMorpheusSessionProcedure:    "operate",
+	nebuv1connect.MorpheusServiceRetryMorpheusTurnProcedure:       "operate",
+	nebuv1connect.MorpheusServiceRenameMorpheusSessionProcedure:   "operate",
+	nebuv1connect.MorpheusServiceDeleteMorpheusSessionProcedure:   "operate",
 	nebuv1connect.VoiceServiceListVoicesProcedure:              "inference",
 	nebuv1connect.VoiceServiceGetVoiceProcedure:                "inference",
 	nebuv1connect.VoiceServiceCreateVoiceProcedure:             "inference",
@@ -511,6 +522,87 @@ func TestEventStreamScopesTracesByOwner(t *testing.T) {
 	off := NewGuard("", nil, nil)
 	if !off.receives(http.Header{}, &v1.Event{Kind: v1.EventKind_EVENT_KIND_TRACE, Payload: &v1.Event_Trace{Trace: &v1.Trace{Owner: "anyone"}}}) {
 		t.Fatal("a trace was dropped while auth is off")
+	}
+}
+
+// Sends one morpheus session event per owner it is given
+type ownedMorpheus []string
+
+func (o ownedMorpheus) WatchEvents(_ context.Context, _ *connect.Request[v1.WatchEventsRequest], stream *connect.ServerStream[v1.WatchEventsResponse]) error {
+	for _, owner := range o {
+		if err := stream.Send(&v1.WatchEventsResponse{Event: &v1.Event{Kind: v1.EventKind_EVENT_KIND_MORPHEUS_SESSION, Id: owner, Payload: &v1.Event_MorpheusSession{MorpheusSession: &v1.MorpheusSession{Id: owner, Owner: owner}}}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Morpheus session events require the operate scope and reach their owner alone, even when another subscriber is an admin
+func TestEventStreamScopesMorpheusSessionsByOwner(t *testing.T) {
+	users, sessions := openUsers(t)
+	ctx := context.Background()
+	ann, err := users.Setup(ctx, "ann", "ann-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	annID := Identity{Subject: ann.GetId(), Provider: ProviderLocal, Name: "ann", Role: v1.Role_ROLE_ADMIN, Scopes: RoleScopes(v1.Role_ROLE_ADMIN)}
+	bob, err := users.Create(ctx, annID, "bob", "bob-password", v1.Role_ROLE_OPERATOR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobID := Identity{Subject: bob.GetId(), Provider: ProviderLocal, Name: "bob", Role: v1.Role_ROLE_OPERATOR, Scopes: RoleScopes(v1.Role_ROLE_OPERATOR)}
+	byName := map[string]http.Header{"daemon": bearer("daemon-token")}
+	for name, tc := range map[string]struct {
+		who   Identity
+		scope v1.Scope
+	}{
+		"ann-read":    {annID, v1.Scope_SCOPE_READ},
+		"ann-admin":   {annID, v1.Scope_SCOPE_ADMIN},
+		"bob-read":    {bobID, v1.Scope_SCOPE_READ},
+		"bob-operate": {bobID, v1.Scope_SCOPE_OPERATE},
+	} {
+		tok, err := users.tokens.Create(ctx, tc.who, name, []v1.Scope{tc.scope})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byName[name] = bearer(tok.GetSecret())
+	}
+	guard := NewGuard("daemon-token", sessions, users.tokens)
+	mux := http.NewServeMux()
+	mux.Handle(nebuv1connect.NewEventServiceHandler(ownedMorpheus{ann.GetId(), bob.GetId(), ProviderDaemon}, connect.WithInterceptors(guard.Interceptor())))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	events := nebuv1connect.NewEventServiceClient(srv.Client(), srv.URL)
+	for _, tc := range []struct {
+		cred string
+		want []string
+	}{
+		{"ann-read", nil},
+		{"bob-read", nil},
+		{"ann-admin", []string{ann.GetId()}},
+		{"bob-operate", []string{bob.GetId()}},
+		{"daemon", []string{ProviderDaemon}},
+	} {
+		req := connect.NewRequest(&v1.WatchEventsRequest{})
+		for k, v := range byName[tc.cred] {
+			req.Header()[k] = v
+		}
+		stream, err := events.WatchEvents(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for stream.Receive() {
+			got = append(got, stream.Msg().GetEvent().GetMorpheusSession().GetOwner())
+		}
+		stream.Close()
+		if err := stream.Err(); err != nil || !slices.Equal(got, tc.want) {
+			t.Fatalf("%s received %v %v, want %v", tc.cred, got, err, tc.want)
+		}
+	}
+	off := NewGuard("", nil, nil)
+	if !off.receives(http.Header{}, &v1.Event{Kind: v1.EventKind_EVENT_KIND_MORPHEUS_SESSION, Payload: &v1.Event_MorpheusSession{MorpheusSession: &v1.MorpheusSession{Owner: ProviderDaemon}}}) {
+		t.Fatal("a morpheus session event was dropped while auth is off")
 	}
 }
 

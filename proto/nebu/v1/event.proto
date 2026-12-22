@@ -10,6 +10,7 @@ import "nebu/v1/gateway.proto";
 import "nebu/v1/host.proto";
 import "nebu/v1/instance.proto";
 import "nebu/v1/mesh.proto";
+import "nebu/v1/morpheus.proto";
 import "nebu/v1/pool.proto";
 import "nebu/v1/recipe.proto";
 import "nebu/v1/runtime.proto";
@@ -62,6 +63,8 @@ enum EventKind {
   EVENT_KIND_VOICE = 26;
   // A benchmark run created, updated, or deleted
   EVENT_KIND_BENCHMARK = 27;
+  // A live Morpheus session created, updated, or closed
+  EVENT_KIND_MORPHEUS_SESSION = 28;
 }
 
 // How it changed
@@ -107,6 +110,7 @@ message Event {
     SchedulerConfig scheduler_config = 34;
     Voice voice = 35;
     BenchmarkRun benchmark = 36;
+    MorpheusSession morpheus_session = 37;
   }
 }
 

@@ -1,4 +1,4 @@
-import { create, clone } from '@bufbuild/protobuf';
+import { create, clone, fromJson, toJson, type JsonObject } from '@bufbuild/protobuf';
 import { timestampNow } from '@bufbuild/protobuf/wkt';
 import { chat, deleteVideo, images, pollVideo, startVideo, videoContent, type ChatMessage, type ChatParams, type Dialect, type ModelEntry, type VideoJob } from '#lib/api/gateway.js';
 import { date, num } from '#lib/format.js';
@@ -9,6 +9,7 @@ import type { ToolServerStatus } from '#lib/proto/nebu/v1/tools_pb.js';
 import type { Option } from '#lib/ui/fields/types.js';
 import { typeOf } from '#lib/pages/chat/voice.svelte.js';
 import { toast } from '#lib/shell/notify.svelte.js';
+import { prefs } from '#lib/state/prefs.svelte.js';
 
 export type Mode = 'text' | 'image' | 'video' | 'other';
 
@@ -19,6 +20,8 @@ export type PendingCall = { id: string; name: string; arguments: string; server?
 export type ChatOptions = {
 	// False for a conversation never saved through ChatService
 	kept?: boolean;
+	// True to seed new non-ghost conversations from browser-cached sidebar settings
+	cacheSettings?: boolean;
 	// Answers a call the page runs itself, nothing for one the daemon's tool servers run
 	runs?: (call: PendingCall, signal?: AbortSignal) => Promise<{ text: string; failed: boolean } | undefined>;
 	// Whether a call the model made runs without waiting for the person
@@ -27,6 +30,50 @@ export type ChatOptions = {
 	reasoning?: () => { effort?: string; thinking?: boolean };
 	answered?: (turn: ChatTurn) => void;
 };
+
+export function defaultChatSettings(): ChatSettings {
+	return create(ChatSettingsSchema, { dialect: 'openai', stream: true });
+}
+
+export function serializeChatSettings(s: ChatSettings): Record<string, unknown> {
+	return toJson(ChatSettingsSchema, s, { alwaysEmitImplicit: true }) as Record<string, unknown>;
+}
+
+export function cachedChatSettings(): ChatSettings {
+	const raw = prefs.readChatSettings();
+	if (!raw) return defaultChatSettings();
+	try {
+		const s = fromJson(ChatSettingsSchema, raw as JsonObject, { ignoreUnknownFields: true });
+		if (!s.dialect) s.dialect = 'openai';
+		if (!('stream' in raw)) s.stream = true;
+		return s;
+	} catch {
+		return defaultChatSettings();
+	}
+}
+
+// Active ghost conversation kept strictly in JS heap RAM so navigating within the SPA preserves it while tab reload,
+// New, or leaving ghost mode wipes it immediately and revokes all blob URLs.
+type GhostMemory = {
+	conversation: Conversation;
+	model: string;
+	files: Record<string, string>;
+};
+
+let ghostMemory: GhostMemory | null = null;
+
+export function hasGhostMemory(): boolean {
+	return ghostMemory !== null;
+}
+
+function revokeGhostMemory(keep?: Set<string>): void {
+	if (!ghostMemory) return;
+	for (const [id, url] of Object.entries(ghostMemory.files)) {
+		if (keep?.has(id)) continue;
+		if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+	}
+	ghostMemory = null;
+}
 
 function dialectOf(s: string): Dialect {
 	return s === 'anthropic' || s === 'ollama' ? s : 'openai';
@@ -86,8 +133,11 @@ function historyText(text: string): string {
 
 // One open conversation, its turns, the request in flight, and the files it shows
 export class ChatSession {
-	conversation = $state<Conversation>(create(ConversationSchema, { id: crypto.randomUUID(), settings: create(ChatSettingsSchema, { dialect: 'openai', stream: true }) }));
+	conversation = $state<Conversation>(create(ConversationSchema, { id: crypto.randomUUID(), settings: defaultChatSettings() }));
 	model = $state('');
+	ghost = $state(false);
+	// Trace IDs collected outside saved turns (e.g. microphone dictation) for retroactive purge
+	extraTraceIds = $state<string[]>([]);
 	busy = $state(false);
 	// Set while a saved conversation is being fetched
 	opening = $state(false);
@@ -105,10 +155,13 @@ export class ChatSession {
 
 	constructor(options: ChatOptions = {}) {
 		this.#options = options;
+		if (options.cacheSettings) {
+			this.conversation = create(ConversationSchema, { id: crypto.randomUUID(), settings: cachedChatSettings() });
+		}
 	}
 
 	get settings(): ChatSettings {
-		return this.conversation.settings ?? (this.conversation.settings = create(ChatSettingsSchema, { dialect: 'openai', stream: true }));
+		return this.conversation.settings ?? (this.conversation.settings = defaultChatSettings());
 	}
 
 	get turns(): ChatTurn[] {
@@ -122,6 +175,11 @@ export class ChatSession {
 	// The id the conversation was last saved under, empty until its first save
 	get saved(): string {
 		return this.#saved;
+	}
+
+	addExtraTrace(id: string): void {
+		if (!id || this.ghost || this.extraTraceIds.includes(id)) return;
+		this.extraTraceIds = [...this.extraTraceIds, id];
 	}
 
 	#setFile(id: string, url: string): void {
@@ -138,32 +196,141 @@ export class ChatSession {
 		}
 	}
 
+	#pruneFiles(turns: ChatTurn[]): void {
+		const keep = new Set<string>();
+		for (const t of turns) for (const f of [...t.images, ...t.media]) keep.add(f.id);
+		this.#revokeFiles(keep);
+	}
+
+	syncGhost(): void {
+		if (!this.ghost) return;
+		ghostMemory = { conversation: this.conversation, model: this.model, files: { ...this.files } };
+	}
+
+	restoreGhost(): boolean {
+		if (!ghostMemory) return false;
+		this.stop();
+		this.conversation = ghostMemory.conversation;
+		this.model = ghostMemory.model;
+		this.files = { ...ghostMemory.files };
+		this.#saved = '';
+		this.pending = [];
+		this.extraTraceIds = [];
+		this.#voiced.clear();
+		this.ghost = true;
+		return true;
+	}
+
 	dispose(): void {
 		this.stop();
+		if (this.ghost) {
+			this.syncGhost();
+			return;
+		}
 		this.#revokeFiles();
 	}
 
 	newConversation(): void {
 		this.stop();
 		this.#revokeFiles();
+		const settings = this.#options.cacheSettings && !this.ghost ? cachedChatSettings() : clone(ChatSettingsSchema, this.settings);
+		this.conversation = create(ConversationSchema, { id: crypto.randomUUID(), settings });
+		this.#saved = '';
+		this.pending = [];
+		this.extraTraceIds = [];
+		this.#voiced.clear();
+		if (this.ghost) this.syncGhost();
+	}
+
+	// Wipes the current ghost transcript and its in-memory blobs while staying in ghost mode
+	resetGhost(): void {
+		this.stop();
+		this.#revokeFiles();
+		revokeGhostMemory();
 		const settings = clone(ChatSettingsSchema, this.settings);
 		this.conversation = create(ConversationSchema, { id: crypto.randomUUID(), settings });
 		this.#saved = '';
 		this.pending = [];
+		this.extraTraceIds = [];
+		this.#voiced.clear();
+		this.ghost = true;
+		this.syncGhost();
+	}
+
+	// Turns ghost mode on mid-session: materializes every turn file into RAM, deletes any persisted conversation,
+	// chat files, and gateway traces on the server, and transitions the active thread into RAM-only ghost mode.
+	async enterGhost(): Promise<{ evicted: boolean }> {
+		if (this.ghost) return { evicted: false };
+		this.stop();
+		const loads: Promise<void>[] = [];
+		for (const t of this.turns) {
+			for (const f of [...t.images, ...t.media]) {
+				if (!this.files[f.id] && !f.url) loads.push(this.loadFile(f));
+			}
+		}
+		if (loads.length) await Promise.all(loads);
+
+		let evicted = false;
+		const savedId = this.#saved;
+		const turnTraces = this.turns.map((t) => t.traceId).filter(Boolean);
+		const extra = [...this.extraTraceIds];
+		const fileIds = this.turns.flatMap((t) => [...t.images, ...t.media].map((f) => f.id)).filter(Boolean);
+
+		if (savedId) {
+			await rpc.chat.deleteConversation({ id: savedId, deleteTraces: true, extraTraceIds: extra });
+			evicted = true;
+		} else {
+			const traceIds = [...new Set([...turnTraces, ...extra])];
+			if (traceIds.length) {
+				await rpc.chat.deleteChatTraces({ ids: traceIds });
+				evicted = true;
+			}
+			if (fileIds.length) {
+				await rpc.chat.deleteChatFiles({ ids: fileIds });
+				evicted = true;
+			}
+		}
+
+		this.#saved = '';
+		this.conversation.id = crypto.randomUUID();
+		this.conversation.title = '';
+		for (const t of this.conversation.turns) t.traceId = '';
+		this.extraTraceIds = [];
+		this.#voiced.clear();
+		this.ghost = true;
+		this.syncGhost();
+		return { evicted };
+	}
+
+	// Leaves ghost mode, wiping the in-memory transcript & blobs and starting a fresh conversation from cached settings.
+	// Call prefs.setGhost(false) before calling this so cached settings are read cleanly.
+	exitGhost(): void {
+		this.stop();
+		this.#revokeFiles();
+		revokeGhostMemory();
+		this.ghost = false;
+		this.newConversation();
 	}
 
 	// Loads a saved conversation, the model staying on the current pick
 	async open(id: string): Promise<void> {
 		this.stop();
+		if (this.ghost) {
+			this.#revokeFiles();
+			this.ghost = false;
+		}
+		revokeGhostMemory();
 		this.opening = true;
 		try {
 			const res = await rpc.chat.getConversation({ id });
 			if (!res.conversation) throw new Error(`conversation ${id} not found`);
 			this.#revokeFiles();
 			this.conversation = res.conversation;
-			if (!this.conversation.settings) this.conversation.settings = create(ChatSettingsSchema, { dialect: 'openai', stream: true });
+			if (!this.conversation.settings) this.conversation.settings = defaultChatSettings();
 			this.#saved = id;
 			this.pending = [];
+			this.extraTraceIds = [];
+			this.#voiced.clear();
 			for (const t of this.conversation.turns) for (const f of [...t.images, ...t.media]) void this.loadFile(f);
 		} finally {
 			this.opening = false;
@@ -186,7 +353,7 @@ export class ChatSession {
 	}
 
 	async save(): Promise<void> {
-		if (this.#options.kept === false || this.conversation.turns.length === 0) return;
+		if (this.ghost || this.#options.kept === false || this.conversation.turns.length === 0) return;
 		this.conversation.model = this.model;
 		const res = await rpc.chat.putConversation({ conversation: this.conversation });
 		if (res.conversation) {
@@ -206,9 +373,7 @@ export class ChatSession {
 			this.newConversation();
 			return false;
 		}
-		const keep = new Set<string>();
-		for (const t of c.turns) for (const f of [...t.images, ...t.media]) keep.add(f.id);
-		this.#revokeFiles(keep);
+		this.#pruneFiles(c.turns);
 		this.conversation.turns = c.turns;
 		this.conversation.title = c.title;
 		this.conversation.updatedAt = c.updatedAt;
@@ -222,14 +387,35 @@ export class ChatSession {
 	}
 
 	// Removes one turn from the conversation and nothing else, answering whether the conversation is still there
-	async deleteTurn(turn: ChatTurn): Promise<boolean> {
+	async deleteTurn(turn: ChatTurn, deleteTraces = false): Promise<boolean> {
+		if (this.ghost) {
+			const dropToolIds = new Set(turn.toolCalls.map((c) => c.id));
+			const next = this.turns.filter((t) => t.id !== turn.id && !(t.role === 'tool' && dropToolIds.has(t.toolCallId)));
+			this.#pruneFiles(next);
+			this.conversation.turns = next;
+			this.pending = [];
+			this.syncGhost();
+			return next.length > 0;
+		}
 		await this.#known();
-		const res = await rpc.chat.deleteTurn({ id: this.conversation.id, turnId: turn.id });
+		const res = await rpc.chat.deleteTurn({ id: this.conversation.id, turnId: turn.id, deleteTraces });
 		return this.#adopt(res.conversation);
 	}
 
 	// Rewrites a turn in place, drops what followed it, and asks the model again when the turn is the person's
 	async editTurn(turn: ChatTurn, text: string, servers: ToolServerStatus[], mode: Mode): Promise<void> {
+		if (this.ghost) {
+			const i = this.turns.findIndex((t) => t.id === turn.id);
+			if (i < 0) return;
+			const kept = this.turns.slice(0, i + 1);
+			kept[i]!.text = text;
+			this.#pruneFiles(kept);
+			this.conversation.turns = kept;
+			this.pending = [];
+			this.syncGhost();
+			if (turn.role === 'user') await this.#again(servers, mode);
+			return;
+		}
 		await this.#known();
 		const res = await rpc.chat.editTurn({ id: this.conversation.id, turnId: turn.id, text });
 		if (this.#adopt(res.conversation) && turn.role === 'user') await this.#again(servers, mode);
@@ -237,6 +423,17 @@ export class ChatSession {
 
 	// Asks the model again from a turn, its own answer rewritten or the answer to the person's turn
 	async retryTurn(turn: ChatTurn, servers: ToolServerStatus[], mode: Mode): Promise<void> {
+		if (this.ghost) {
+			const i = this.turns.findIndex((t) => t.id === turn.id);
+			if (i < 0) return;
+			const kept = turn.role === 'user' ? this.turns.slice(0, i + 1) : this.turns.slice(0, i);
+			this.#pruneFiles(kept);
+			this.conversation.turns = kept;
+			this.pending = [];
+			this.syncGhost();
+			if (kept.length > 0) await this.#again(servers, mode);
+			return;
+		}
 		await this.#known();
 		const res = await rpc.chat.retryTurn({ id: this.conversation.id, turnId: turn.id });
 		if (this.#adopt(res.conversation)) await this.#again(servers, mode);
@@ -282,6 +479,10 @@ export class ChatSession {
 
 	// Saves the conversation, a failure raising a toast
 	async #persist(): Promise<void> {
+		if (this.ghost) {
+			this.syncGhost();
+			return;
+		}
 		try {
 			await this.save();
 		} catch (err) {
@@ -356,7 +557,8 @@ export class ChatSession {
 			toolServers: s.approveTools ? [] : s.toolServers,
 			mutatingTools: s.mutatingTools,
 			effort: r?.effort || undefined,
-			thinking: r?.thinking
+			thinking: r?.thinking,
+			ghost: this.ghost || undefined
 		};
 	}
 
@@ -376,6 +578,12 @@ export class ChatSession {
 	async #keep(turn: ChatTurn, attachments: File[]): Promise<void> {
 		for (const file of attachments) {
 			const mediaType = typeOf(file) || 'image/png';
+			if (this.ghost) {
+				const f = create(ChatFileSchema, { id: crypto.randomUUID(), mediaType, sizeBytes: BigInt(file.size), name: file.name });
+				turn.images.push(f);
+				this.#setFile(f.id, mediaType.startsWith('video/') ? URL.createObjectURL(file) : await dataUrl(file));
+				continue;
+			}
 			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType, sizeBytes: BigInt(file.size), name: file.name }), data: new Uint8Array(await file.arrayBuffer()) });
 			if (!stored.file) continue;
 			turn.images.push(stored.file);
@@ -432,8 +640,10 @@ export class ChatSession {
 			for await (const ev of chat(params, this.#messages(), this.settings.approveTools, abort.signal)) {
 				switch (ev.type) {
 					case 'trace':
-						assistant.traceId = ev.id;
-						this.draftTrace = ev.id;
+						if (!this.ghost) {
+							assistant.traceId = ev.id;
+							this.draftTrace = ev.id;
+						}
 						break;
 					case 'reasoning':
 						if (!assistant.firstTokenAt) assistant.firstTokenAt = timestampNow();
@@ -520,6 +730,7 @@ export class ChatSession {
 
 	// Shows the calls the gateway ran for a request on the turn being written or the turn it produced
 	observe(trace: Trace): void {
+		if (this.ghost) return;
 		const ran = trace.toolCalls.filter((c) => c.server);
 		if (ran.length === 0) return;
 		if (this.busy && trace.id === this.draftTrace) {
@@ -547,7 +758,10 @@ export class ChatSession {
 				failed = own.failed;
 				took = Date.now() - started;
 			} else {
-				const res = await rpc.tools.callTool({ name: call.name, arguments: call.arguments, nodeId: call.server?.nodeId ?? '' }, { signal });
+				const res = await rpc.tools.callTool(
+					{ name: call.name, arguments: call.arguments, nodeId: call.server?.nodeId ?? '' },
+					{ signal, headers: this.ghost ? { 'X-Nebu-Ghost': '1' } : undefined }
+				);
 				text = res.parts.map((p) => (p.type === 'image' ? `[image ${p.mediaType}]` : p.text)).join('\n');
 				failed = res.failed;
 				took = res.tookMs;
@@ -587,10 +801,16 @@ export class ChatSession {
 		const conv = this.conversation;
 		try {
 			const { width, height, steps, count } = this.settings.image ?? {};
-			const res = await images({ model: this.model, prompt, ...set({ width, height, steps, count }), references: await this.#references(asked) }, abort.signal);
-			assistant.traceId = res.trace;
+			const res = await images({ model: this.model, prompt, ...set({ width, height, steps, count }), references: await this.#references(asked), ghost: this.ghost || undefined }, abort.signal);
+			assistant.traceId = this.ghost ? '' : res.trace;
 			for (const [i, url] of res.urls.entries()) {
 				const mediaType = mediaTypeOfDataUrl(url, 'image/png');
+				if (this.ghost) {
+					const f = create(ChatFileSchema, { id: crypto.randomUUID(), mediaType, name: `image-${i + 1}.${extOfMediaType(mediaType)}` });
+					assistant.media.push(f);
+					this.#setFile(f.id, url);
+					continue;
+				}
 				const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType, name: `image-${i + 1}.${extOfMediaType(mediaType)}` }), data: bytesOf(url) });
 				if (stored.file) {
 					assistant.media.push(stored.file);
@@ -627,34 +847,43 @@ export class ChatSession {
 		let job: VideoJob | undefined;
 		try {
 			const { width, height, seconds, fps, steps } = this.settings.video ?? {};
-			job = await startVideo({ model: this.model, prompt, ...set({ width, height, seconds, fps, steps }), references: await this.#references(asked) }, abort.signal);
-			assistant.traceId = job.trace ?? '';
+			const ghost = this.ghost;
+			job = await startVideo({ model: this.model, prompt, ...set({ width, height, seconds, fps, steps }), references: await this.#references(asked), ghost: ghost || undefined }, abort.signal);
+			assistant.traceId = ghost ? '' : (job.trace ?? '');
 			while (job.status !== 'completed' && job.status !== 'failed') {
 				await new Promise((r) => setTimeout(r, 1500));
 				if (abort.signal.aborted) throw new DOMException('aborted', 'AbortError');
-				job = await pollVideo(job.id, abort.signal);
+				job = await pollVideo(job.id, abort.signal, ghost);
 				this.videoProgress = job.progress ?? null;
 			}
 			if (job.status === 'failed') throw new Error(job.error?.message ?? 'video failed');
-			// The gateway holds the finished video, and the conversation takes it from there. Sent back up from here it
-			// would be tens of megabytes through whatever proxy is in front of nebu, which gives an upload a minute
-			const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: job.mime_type || 'video/webm', name: `${job.id}.${job.output_format ?? 'webm'}` }), video: job.id });
-			if (stored.file) {
-				assistant.media.push(stored.file);
-				// Kept, so a download that fails here costs nothing: the video loads from the conversation instead
-				try {
-					this.#setFile(stored.file.id, URL.createObjectURL(await videoContent(job.id, abort.signal)));
-				} catch {
-					void this.loadFile(stored.file);
+			if (ghost) {
+				const blob = await videoContent(job.id, abort.signal, true);
+				void deleteVideo(job.id, true).catch(() => undefined);
+				const f = create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: job.mime_type || 'video/webm', sizeBytes: BigInt(blob.size), name: `${job.id}.${job.output_format ?? 'webm'}` });
+				assistant.media.push(f);
+				this.#setFile(f.id, URL.createObjectURL(blob));
+			} else {
+				// The gateway holds the finished video, and the conversation takes it from there. Sent back up from here it
+				// would be tens of megabytes through whatever proxy is in front of nebu, which gives an upload a minute
+				const stored = await rpc.chat.putChatFile({ file: create(ChatFileSchema, { id: crypto.randomUUID(), mediaType: job.mime_type || 'video/webm', name: `${job.id}.${job.output_format ?? 'webm'}` }), video: job.id });
+				if (stored.file) {
+					assistant.media.push(stored.file);
+					// Kept, so a download that fails here costs nothing: the video loads from the conversation instead
+					try {
+						this.#setFile(stored.file.id, URL.createObjectURL(await videoContent(job.id, abort.signal)));
+					} catch {
+						void this.loadFile(stored.file);
+					}
+					// The conversation keeps the video now, so the gateway need not hold its copy
+					void deleteVideo(job.id).catch(() => undefined);
 				}
-				// The conversation keeps the video now, so the gateway need not hold its copy
-				void deleteVideo(job.id).catch(() => undefined);
 			}
 			assistant.stop = 'stop';
 		} catch (err) {
 			if (isCancel(err) || abort.signal.aborted) {
 				assistant.stop = 'cancelled';
-				if (job) void deleteVideo(job.id).catch(() => undefined);
+				if (job) void deleteVideo(job.id, this.ghost).catch(() => undefined);
 			} else assistant.error = reason(err);
 		} finally {
 			assistant.finishedAt = timestampNow();

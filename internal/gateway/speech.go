@@ -374,7 +374,7 @@ func (x *exchange) speech(ctx context.Context) {
 	// A request that names no voice, to a model that speaks from a clip, speaks from the one held for its caller.
 	// The first such request makes it. One that asks for a seed wants the same audio every time and is left alone
 	var fill func(clip, text string)
-	if traits.Reference && !r.has("ref_audio") && !r.has("voice") && !r.has("seed") && !holdDeclined(x.r.Header.Get(HoldHeader)) {
+	if traits.Reference && !r.has("ref_audio") && !r.has("voice") && !r.has("seed") && !x.modes.ghost && !holdDeclined(x.r.Header.Get(HoldHeader)) {
 		clip, said, claimed := x.g.holds.claim(ctx, holdKey(x.who.owner, x.model, r.str("instructions")))
 		if clip != "" {
 			r.set("ref_audio", clip)
@@ -478,6 +478,9 @@ func (x *exchange) encoded(ctx context.Context, r *speechRequest, traits *runtim
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(requestcontrol.HeaderRequestID, x.id+".wav")
+	if x.modes.ghost {
+		req.Header.Set(GhostHeader, "1")
+	}
 	resp, err := x.g.ClientAs("speech:"+x.id, x.who).Do(req)
 	if err != nil {
 		x.refuse(upstreamFailure(x.model, err))
@@ -1003,7 +1006,9 @@ func (x *exchange) finishSegments(out *speechWriter, written, total int, failure
 		f := upstreamFailure(x.model, failure)
 		x.t.Stop, x.t.Error = "failed", fmt.Sprintf("segment %d of %d: %s", written+1, total, f.Message)
 		x.resp.Err = failure
-		x.g.log.Warn("speech cut short", "model", x.model, "segment", written+1, "segments", total, "err", failure)
+		if !x.modes.ghost {
+			x.g.log.Warn("speech cut short", "model", x.model, "segment", written+1, "segments", total, "err", failure)
+		}
 		if out.file {
 			f.Message = x.t.Error
 			x.refuse(f)

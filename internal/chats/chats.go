@@ -117,6 +117,13 @@ func nameTurns(turns []*v1.ChatTurn) (bool, error) {
 // Removes one turn of the owner's conversation, with the tool turns answering its calls, every other turn
 // staying as it is. The conversation goes with its last turn, and nil is answered for it
 func (m *Manager) DeleteTurn(ctx context.Context, owner db.ChatOwner, id, turnID string) (*v1.Conversation, error) {
+	c, _, err := m.DeleteTurnWithTraces(ctx, owner, id, turnID)
+	return c, err
+}
+
+// Removes one turn and any tool turns answering its calls, also returning the unique trace ids
+// belonging exclusively to the removed turns
+func (m *Manager) DeleteTurnWithTraces(ctx context.Context, owner db.ChatOwner, id, turnID string) (*v1.Conversation, []string, error) {
 	return m.rewrite(ctx, owner, id, turnID, func(turns []*v1.ChatTurn, at int) ([]*v1.ChatTurn, error) {
 		calls := map[string]bool{}
 		for _, c := range turns[at].GetToolCalls() {
@@ -135,7 +142,7 @@ func (m *Manager) DeleteTurn(ctx context.Context, owner db.ChatOwner, id, turnID
 
 // Rewrites the text of one turn of the owner's conversation in place and drops every turn after it
 func (m *Manager) EditTurn(ctx context.Context, owner db.ChatOwner, id, turnID, text string) (*v1.Conversation, error) {
-	return m.rewrite(ctx, owner, id, turnID, func(turns []*v1.ChatTurn, at int) ([]*v1.ChatTurn, error) {
+	c, _, err := m.rewrite(ctx, owner, id, turnID, func(turns []*v1.ChatTurn, at int) ([]*v1.ChatTurn, error) {
 		turns[at].Text = text
 		// What the old text produced no longer describes the turn
 		if turns[at].GetRole() == "assistant" {
@@ -143,13 +150,14 @@ func (m *Manager) EditTurn(ctx context.Context, owner db.ChatOwner, id, turnID, 
 		}
 		return turns[:at+1], nil
 	})
+	return c, err
 }
 
 // Rewinds the owner's conversation for the model to answer again from a turn. A user turn stays
 // as the last one, an assistant turn goes, and every turn after either goes with it, every turn
 // before staying as it is. A tool turn is not asked again, the answer that called it is
 func (m *Manager) RetryTurn(ctx context.Context, owner db.ChatOwner, id, turnID string) (*v1.Conversation, error) {
-	return m.rewrite(ctx, owner, id, turnID, func(turns []*v1.ChatTurn, at int) ([]*v1.ChatTurn, error) {
+	c, _, err := m.rewrite(ctx, owner, id, turnID, func(turns []*v1.ChatTurn, at int) ([]*v1.ChatTurn, error) {
 		switch turns[at].GetRole() {
 		case "user":
 			return turns[:at+1], nil
@@ -161,17 +169,19 @@ func (m *Manager) RetryTurn(ctx context.Context, owner db.ChatOwner, id, turnID 
 		}
 		return turns[:at], nil
 	})
+	return c, err
 }
 
 // Applies a change to the turns of the owner's conversation around one of them and saves what is
-// left, releasing the images only the removed turns held. A conversation left with no turn is deleted
-func (m *Manager) rewrite(ctx context.Context, owner db.ChatOwner, id, turnID string, change func(turns []*v1.ChatTurn, at int) ([]*v1.ChatTurn, error)) (*v1.Conversation, error) {
+// left, releasing the images only the removed turns held and returning the trace ids only the
+// removed turns carried. A conversation left with no turn is deleted
+func (m *Manager) rewrite(ctx context.Context, owner db.ChatOwner, id, turnID string, change func(turns []*v1.ChatTurn, at int) ([]*v1.ChatTurn, error)) (*v1.Conversation, []string, error) {
 	if err := checkID(turnID, "turn"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	c, err := m.Get(ctx, owner, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	at := -1
 	for i, t := range c.GetTurns() {
@@ -181,36 +191,47 @@ func (m *Manager) rewrite(ctx context.Context, owner db.ChatOwner, id, turnID st
 		}
 	}
 	if at < 0 {
-		return nil, fmt.Errorf("%w: turn %q of conversation %q", ErrUnknownConversation, turnID, id)
+		return nil, nil, fmt.Errorf("%w: turn %q of conversation %q", ErrUnknownConversation, turnID, id)
 	}
-	before := FileIDs(c)
+	beforeFiles := FileIDs(c)
+	beforeTraces := TraceIDs(c)
 	if c.Turns, err = change(c.GetTurns(), at); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	kept := map[string]bool{}
+	keptFiles := map[string]bool{}
 	for _, f := range FileIDs(c) {
-		kept[f] = true
+		keptFiles[f] = true
 	}
-	var dropped []string
-	for _, f := range before {
-		if !kept[f] {
-			dropped = append(dropped, f)
+	var droppedFiles []string
+	for _, f := range beforeFiles {
+		if !keptFiles[f] {
+			droppedFiles = append(droppedFiles, f)
+		}
+	}
+	keptTraces := map[string]bool{}
+	for _, tid := range TraceIDs(c) {
+		keptTraces[tid] = true
+	}
+	var droppedTraces []string
+	for _, tid := range beforeTraces {
+		if !keptTraces[tid] {
+			droppedTraces = append(droppedTraces, tid)
 		}
 	}
 	var saved *v1.Conversation
 	if len(c.GetTurns()) == 0 {
 		if _, err := m.DB.DeleteConversation(ctx, owner, id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	} else if saved, err = m.Put(ctx, owner, c); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if len(dropped) > 0 {
-		if err := m.DeleteFiles(ctx, owner, dropped); err != nil {
+	if len(droppedFiles) > 0 {
+		if err := m.DeleteFiles(ctx, owner, droppedFiles); err != nil {
 			m.Log.Warn("chat images not removed with their turns", "conversation", id, "err", err)
 		}
 	}
-	return saved, nil
+	return saved, droppedTraces, nil
 }
 
 // Saves a conversation for the owner, replacing one with the same id. The
@@ -307,23 +328,31 @@ func (m *Manager) Rename(ctx context.Context, owner db.ChatOwner, id, title stri
 
 // Removes one of the owner's conversations and the images stored for it
 func (m *Manager) Delete(ctx context.Context, owner db.ChatOwner, id string) error {
+	_, err := m.DeleteWithTraces(ctx, owner, id)
+	return err
+}
+
+// Removes one of the owner's conversations and its stored images, returning the unique trace ids
+// linked to its turns before removal
+func (m *Manager) DeleteWithTraces(ctx context.Context, owner db.ChatOwner, id string) ([]string, error) {
 	c, err := m.Get(ctx, owner, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	traceIDs := TraceIDs(c)
 	ok, err := m.DB.DeleteConversation(ctx, owner, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return fmt.Errorf("%w %q", ErrUnknownConversation, id)
+		return nil, fmt.Errorf("%w %q", ErrUnknownConversation, id)
 	}
 	if ids := FileIDs(c); len(ids) > 0 {
 		if err := m.DeleteFiles(ctx, owner, ids); err != nil {
 			m.Log.Warn("chat images not removed with their conversation", "conversation", id, "err", err)
 		}
 	}
-	return nil
+	return traceIDs, nil
 }
 
 // Stores an image for the owner's conversations
@@ -390,6 +419,19 @@ func (m *Manager) DeleteFiles(ctx context.Context, owner db.ChatOwner, ids []str
 		}
 	}
 	return nil
+}
+
+// Unique non-empty gateway trace ids linked to the conversation's turns, in turn order
+func TraceIDs(c *v1.Conversation) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range c.GetTurns() {
+		if id := t.GetTraceId(); id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // Ids of every image stored for the conversation, excluding ones kept by link

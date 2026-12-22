@@ -5,6 +5,7 @@ package nebu.v1;
 import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 import "nebu/v1/gateway.proto";
+import "nebu/v1/task.proto";
 
 option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
 
@@ -48,6 +49,8 @@ message ChatTurn {
   string tool_call_id = 15;
   // Turn ID within the conversation. Assigned by the client or generated on the first save if missing.
   string id = 16;
+  // Terminal task state for a Morpheus task-completion follow-up turn. Unspecified for ordinary turns.
+  TaskState task_state = 17;
 }
 
 // Image generation settings. Zero values are omitted so the model uses its defaults.
@@ -155,18 +158,24 @@ message RenameConversationResponse {
   Conversation conversation = 1;
 }
 
-// Removes one of the caller's conversations and the images stored for it
+// Removes one of the caller's conversations and the images stored for it. When delete_traces is set, also purges
+// gateway request traces linked to the conversation's turns and extra_trace_ids from the database and live ring.
 message DeleteConversationRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
+  bool delete_traces = 2;
+  // Additional trace IDs associated with the session outside saved turns (for example voice calls or dictation).
+  repeated string extra_trace_ids = 3;
 }
 
 // Confirms the removal
 message DeleteConversationResponse {}
 
-// Deletes a turn and any tool responses to its calls. Other turns are unchanged.
+// Deletes a turn and any tool responses to its calls. Other turns are unchanged. When delete_traces is set, also
+// purges gateway request traces linked to the deleted turn(s).
 message DeleteTurnRequest {
   string id = 1 [(buf.validate.field).string.min_len = 1];
   string turn_id = 2 [(buf.validate.field).string.min_len = 1];
+  bool delete_traces = 3;
 }
 
 // Returns the conversation after deletion. Returns no conversation if deleting its last turn also deleted the
@@ -242,6 +251,19 @@ message DeleteChatFilesRequest {
 // Confirms the removal
 message DeleteChatFilesResponse {}
 
+// Removes caller-owned gateway traces associated with a chat session (such as mid-session ghost eviction).
+message DeleteChatTracesRequest {
+  repeated string ids = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    items: {
+      string: {min_len: 1}
+    }
+  }];
+}
+
+// Confirms the trace removal
+message DeleteChatTracesResponse {}
+
 // Saved conversations of the web chat
 service ChatService {
   // Lists the caller's conversations
@@ -266,4 +288,6 @@ service ChatService {
   rpc GetChatFile(GetChatFileRequest) returns (GetChatFileResponse);
   // Removes stored images
   rpc DeleteChatFiles(DeleteChatFilesRequest) returns (DeleteChatFilesResponse);
+  // Removes caller-owned gateway traces linked to a chat session
+  rpc DeleteChatTraces(DeleteChatTracesRequest) returns (DeleteChatTracesResponse);
 }

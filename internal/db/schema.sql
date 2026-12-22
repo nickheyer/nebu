@@ -595,6 +595,20 @@ CREATE TABLE conversations (
 );
 CREATE INDEX conversations_owner ON conversations (provider, subject, updated_at);
 
+-- Saved Morpheus operator sessions, owned by the account that made them.
+CREATE TABLE morpheus_sessions (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  turn_count INTEGER NOT NULL DEFAULT 0,
+  body TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX morpheus_sessions_owner ON morpheus_sessions (provider, subject, updated_at);
+
 -- Images attached to or answered in saved conversations, owned like the conversations, the bytes
 -- in the content store under the digest
 CREATE TABLE chat_files (
