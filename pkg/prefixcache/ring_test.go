@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
 )
 
 func endpointsNamed(n int) []datalayer.EndpointID {

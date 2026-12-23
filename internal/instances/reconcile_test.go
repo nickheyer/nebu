@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/instances/fake"
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/events"
-	"github.com/nickheyer/nebu/pkg/proc"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/instances/fake"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/events"
+	"github.com/lotekrelay/nebu/pkg/proc"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 

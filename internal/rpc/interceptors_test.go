@@ -13,8 +13,8 @@ import (
 
 	"buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"
 	"connectrpc.com/connect"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proto/nebu/v1/nebuv1connect"
 )
 
 // A request breaking its schema rules is refused as InvalidArgument with the violations attached, before any handler runs

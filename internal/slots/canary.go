@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/instances"
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/internal/tasks"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/instances"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/internal/tasks"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Points or percent the canary may trail the occupant by when the swap names no bound

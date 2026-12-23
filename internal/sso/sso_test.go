@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/auth"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/auth"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // What /auth/session answers

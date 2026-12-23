@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Returned when the first account is created after another account exists

@@ -9,14 +9,14 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/internal/mesh"
-	"github.com/nickheyer/nebu/pkg/bodyparse"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/flowcontrol"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
-	"github.com/nickheyer/nebu/pkg/transcode"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/internal/mesh"
+	"github.com/lotekrelay/nebu/pkg/bodyparse"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/flowcontrol"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/transcode"
 )
 
 // Bytes of an answer the gateway turns down that are read past so its connection is reused, a longer one closing it

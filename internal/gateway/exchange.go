@@ -9,15 +9,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/auth"
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/pkg/bodyparse"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/scheduling/plugins"
+	"github.com/lotekrelay/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/pkg/bodyparse"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/scheduling/plugins"
 )
 
 // Who sent a request, the subject its traces and jobs are kept under and the default fairness id

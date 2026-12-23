@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/speech"
-	"github.com/nickheyer/nebu/pkg/text"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/speech"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 // Shared filters. The daemon turns a runtime into the formats and kind it serves, providers apply

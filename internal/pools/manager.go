@@ -10,17 +10,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/pkg/conditions"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/datalayer/catalog"
-	"github.com/nickheyer/nebu/pkg/datalayer/kvevents"
-	"github.com/nickheyer/nebu/pkg/datalayer/probe"
-	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
-	"github.com/nickheyer/nebu/pkg/events"
-	"github.com/nickheyer/nebu/pkg/prefixcache"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/pkg/conditions"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer/catalog"
+	"github.com/lotekrelay/nebu/pkg/datalayer/kvevents"
+	"github.com/lotekrelay/nebu/pkg/datalayer/probe"
+	"github.com/lotekrelay/nebu/pkg/datalayer/scrape"
+	"github.com/lotekrelay/nebu/pkg/events"
+	"github.com/lotekrelay/nebu/pkg/prefixcache"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
 )
 
 // Scheduler configurations every node holds from start

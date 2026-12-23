@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"golang.org/x/oauth2"
 )
 

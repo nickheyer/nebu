@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer/scrape"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
 )
 
 // A vLLM shaped runtime counting the reads of its metrics and holding chat completions while gated

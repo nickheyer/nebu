@@ -13,15 +13,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/archs"
-	"github.com/nickheyer/nebu/pkg/blueprint"
-	"github.com/nickheyer/nebu/pkg/cache"
-	"github.com/nickheyer/nebu/pkg/descriptor"
-	"github.com/nickheyer/nebu/pkg/formats"
-	"github.com/nickheyer/nebu/pkg/formats/all"
-	"github.com/nickheyer/nebu/pkg/precision"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/archs"
+	"github.com/lotekrelay/nebu/pkg/blueprint"
+	"github.com/lotekrelay/nebu/pkg/cache"
+	"github.com/lotekrelay/nebu/pkg/descriptor"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats/all"
+	"github.com/lotekrelay/nebu/pkg/precision"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/sources"
 )
 
 // One tensor of a fake safetensors file

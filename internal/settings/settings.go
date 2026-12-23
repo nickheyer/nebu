@@ -12,11 +12,11 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/tools"
-	"github.com/nickheyer/nebu/pkg/events"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/redact"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/tools"
+	"github.com/lotekrelay/nebu/pkg/events"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/redact"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )

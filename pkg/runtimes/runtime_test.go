@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/estimate"
-	"github.com/nickheyer/nebu/pkg/formats"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/triage"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/triage"
 )
 
 func registry(t *testing.T) *Registry {

@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/proc"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proc"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Processes under a live instance's pid carry its id and name, a stopped instance's and a stranger's carry none

@@ -13,10 +13,10 @@ import (
 	"connectrpc.com/connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/installs"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/installs"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 func TestRuntimeServiceInspectInstall(t *testing.T) {

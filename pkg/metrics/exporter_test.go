@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/flowcontrol"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/flowcontrol"
 )
 
 // An endpoint with a fixed spec and mutable attributes

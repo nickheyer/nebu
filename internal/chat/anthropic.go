@@ -11,8 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nickheyer/nebu/internal/tools"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/tools"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Anthropic endpoints

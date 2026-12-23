@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/text"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 // The adapter client of a ready instance, refusing one whose launch switches no adapters

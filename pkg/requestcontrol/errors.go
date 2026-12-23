@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/nickheyer/nebu/pkg/bodyparse"
+	"github.com/lotekrelay/nebu/pkg/bodyparse"
 )
 
 // Status a client closed request is logged with, as no response reaches the client

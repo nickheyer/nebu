@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/proc"
+	"github.com/lotekrelay/nebu/pkg/proc"
 )
 
 // A fake criu recording its arguments, dump writing an image, restore starting a sleeping child on the inherited fd whose pid it writes

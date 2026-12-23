@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Install facts the stages shape and the module flags depend on, the rpc server beside

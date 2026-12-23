@@ -4,8 +4,8 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/formats"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 func tensors(names ...string) []*v1.TensorInfo {

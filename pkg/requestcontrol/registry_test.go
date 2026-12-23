@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/bodyparse"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/bodyparse"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
 )
 
 // A pre request mutator that appends a marker field, recording the body it saw

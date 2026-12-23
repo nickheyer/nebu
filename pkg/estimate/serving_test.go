@@ -3,8 +3,8 @@ package estimate_test
 import (
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/estimate"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Memory requests take while they run is planned with the overhead and kept apart from it: a correction learned

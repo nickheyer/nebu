@@ -19,9 +19,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/nickheyer/nebu/internal/db"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/lotekrelay/nebu/internal/db"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proto/nebu/v1/nebuv1connect"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 )

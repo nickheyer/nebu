@@ -1,6 +1,6 @@
 services:
   nebu:
-    image: ghcr.io/nickheyer/nebu:${NEBU_ROCM_IMAGE_TAG:-rocm}
+    image: ghcr.io/lotekrelay/nebu:${NEBU_ROCM_IMAGE_TAG:-rocm}
     platform: linux/amd64
     devices:
       - /dev/kfd:/dev/kfd

@@ -12,8 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nickheyer/nebu/pkg/outbound"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/outbound"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"golang.org/x/net/html"
 )
 

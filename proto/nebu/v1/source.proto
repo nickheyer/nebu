@@ -7,7 +7,7 @@ import "google/protobuf/timestamp.proto";
 import "nebu/v1/auth.proto";
 import "nebu/v1/model.proto";
 
-option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+option go_package = "github.com/lotekrelay/nebu/pkg/proto/nebu/v1;nebuv1";
 
 // Kind of catalog a source talks to
 enum SourceKind {

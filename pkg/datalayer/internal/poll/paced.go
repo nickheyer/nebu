@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
 )
 
 // Time between two samples of one endpoint for each demand on it

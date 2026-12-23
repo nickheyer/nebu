@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
 )
 
 // Time a pool gets to serve an adapter after its endpoint loaded it

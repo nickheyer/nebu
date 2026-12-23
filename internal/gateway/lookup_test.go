@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/auth"
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // An in process answer leads to its finished trace, and the instance and route that served it count the request

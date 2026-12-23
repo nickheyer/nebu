@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/proc"
+	"github.com/lotekrelay/nebu/pkg/proc"
 )
 
 // The kernel's local port range, what it hands to sockets bound to port zero

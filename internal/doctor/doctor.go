@@ -10,15 +10,15 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/nickheyer/nebu/internal/installs"
-	"github.com/nickheyer/nebu/internal/tasks"
-	"github.com/nickheyer/nebu/pkg/affinity"
-	"github.com/nickheyer/nebu/pkg/estimate"
-	"github.com/nickheyer/nebu/pkg/host"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/sources"
-	"github.com/nickheyer/nebu/pkg/store"
+	"github.com/lotekrelay/nebu/internal/installs"
+	"github.com/lotekrelay/nebu/internal/tasks"
+	"github.com/lotekrelay/nebu/pkg/affinity"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/host"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/store"
 )
 
 // The task kind a check runs under

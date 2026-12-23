@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/pkg/perf"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/pkg/perf"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 func open(t *testing.T) (*perf.Table, *db.DB) {

@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/estimate"
-	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/sources"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/time/rate"
 )

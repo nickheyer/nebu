@@ -5,12 +5,12 @@ import (
 	"net/http"
 
 	"connectrpc.com/connect"
-	"github.com/nickheyer/nebu/internal/auth"
-	"github.com/nickheyer/nebu/internal/chats"
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/voices"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/lotekrelay/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/chats"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/voices"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proto/nebu/v1/nebuv1connect"
 )
 
 var _ nebuv1connect.VoiceServiceHandler = (*VoiceService)(nil)

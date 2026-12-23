@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // The condition of a type on an install, nil when absent

@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/instances/fake"
-	"github.com/nickheyer/nebu/pkg/chattemplate"
-	"github.com/nickheyer/nebu/pkg/estimate"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/internal/instances/fake"
+	"github.com/lotekrelay/nebu/pkg/chattemplate"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 // The fake runtime with a param its plan only reckons, one a launch is supplied, and one with a default

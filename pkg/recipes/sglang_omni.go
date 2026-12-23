@@ -4,8 +4,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/host"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/host"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // SGLangOmni installs sglang-omni into a virtual environment of its own, since it pins its sglang, torch and Python.

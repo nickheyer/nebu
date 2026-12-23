@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Each protocol ends a runtime's stream with the same error event its own stream writer ends with on a failure

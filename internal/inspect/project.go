@@ -14,12 +14,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/estimate"
-	"github.com/nickheyer/nebu/pkg/formats"
-	"github.com/nickheyer/nebu/pkg/proc"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/text"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/proc"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 const (

@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/internal/db"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/internal/db"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 var mentionPattern = regexp.MustCompile(`<@!?(\d+)>`)

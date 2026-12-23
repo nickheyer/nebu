@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/nickheyer/nebu/pkg/affinity"
-	"github.com/nickheyer/nebu/pkg/host"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/affinity"
+	"github.com/lotekrelay/nebu/pkg/host"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // NUMA topology, physical CPU cores, cpuset bounds, and container placement syscall permissions.

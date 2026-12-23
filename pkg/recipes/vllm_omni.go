@@ -4,8 +4,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/host"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/host"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // vllm and its Omni plugin from PyPI in a virtual environment, on a Python uv fetches for it. The steps are the

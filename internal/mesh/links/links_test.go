@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/nickheyer/nebu/internal/mesh/links"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/lotekrelay/nebu/internal/mesh/links"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proto/nebu/v1/nebuv1connect"
 )
 
 // The class cutoffs follow the measured numbers, an RDMA device on both ends making a fabric

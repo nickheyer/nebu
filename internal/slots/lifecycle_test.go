@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/instances"
-	"github.com/nickheyer/nebu/internal/instances/fake"
-	"github.com/nickheyer/nebu/internal/pools"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/instances"
+	"github.com/lotekrelay/nebu/internal/instances/fake"
+	"github.com/lotekrelay/nebu/internal/pools"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Fails unless the slot is stopped, keeps the group as its request, wants nothing running, and names no route

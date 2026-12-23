@@ -3,7 +3,7 @@ package jinja
 import (
 	"sync"
 
-	"github.com/nickheyer/nebu/pkg/chattemplate/source"
+	"github.com/lotekrelay/nebu/pkg/chattemplate/source"
 )
 
 // Compiled templates per instance, each compiled once and safe for concurrent use

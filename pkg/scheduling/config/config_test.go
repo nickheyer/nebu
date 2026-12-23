@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/scheduling/config"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/scheduling/internal/schedtest"
-	"github.com/nickheyer/nebu/pkg/scheduling/registry"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/scheduling/config"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/scheduling/internal/schedtest"
+	"github.com/lotekrelay/nebu/pkg/scheduling/registry"
 )
 
 func deps(clock *schedtest.Clock) registry.Deps {

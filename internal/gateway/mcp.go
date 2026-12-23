@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/internal/tools"
-	"github.com/nickheyer/nebu/pkg/outbound"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/internal/tools"
+	"github.com/lotekrelay/nebu/pkg/outbound"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Time an MCP endpoint a request names has to connect and list its tools

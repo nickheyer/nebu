@@ -17,11 +17,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/bodyparse"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/flowcontrol"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/telemetry"
+	"github.com/lotekrelay/nebu/pkg/bodyparse"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/flowcontrol"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 )

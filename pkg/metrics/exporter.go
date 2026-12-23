@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/flowcontrol"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/flowcontrol"
 )
 
 // The band of requests naming no priority, whose depth series every pool carries from its first mirror

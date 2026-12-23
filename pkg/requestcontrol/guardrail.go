@@ -9,8 +9,8 @@ import (
 	"regexp"
 	"sync"
 
-	"github.com/nickheyer/nebu/pkg/bodyparse"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/bodyparse"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
 )
 
 // The registry type of the reference guardrail plugin

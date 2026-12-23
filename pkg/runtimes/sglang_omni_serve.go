@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"slices"
 
-	"github.com/nickheyer/nebu/pkg/descriptor"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/speech"
-	"github.com/nickheyer/nebu/pkg/triage"
+	"github.com/lotekrelay/nebu/pkg/descriptor"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/speech"
+	"github.com/lotekrelay/nebu/pkg/triage"
 )
 
 // The server sends its warmup requests to the port it was asked for.

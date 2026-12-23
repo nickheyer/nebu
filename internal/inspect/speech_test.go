@@ -5,9 +5,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/blueprint"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/blueprint"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 // An inspector over a fake hub that knows every runtime, as the daemon's does

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
 )
 
 // Counts ticks and exits per endpoint

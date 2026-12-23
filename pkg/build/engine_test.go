@@ -17,10 +17,10 @@ import (
 	"strings"
 	"testing"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/recipes"
-	"github.com/nickheyer/nebu/pkg/sources"
-	"github.com/nickheyer/nebu/pkg/transfer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/recipes"
+	"github.com/lotekrelay/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/transfer"
 )
 
 // A registry whose github source reads releases from a fake API

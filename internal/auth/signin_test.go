@@ -20,10 +20,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/db"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/internal/db"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
 )
 
 // OpenAI's sign-in service as its documents and its discovery document describe it, with what a test turns: the account

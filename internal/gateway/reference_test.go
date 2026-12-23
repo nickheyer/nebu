@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/audio"
+	"github.com/lotekrelay/nebu/pkg/audio"
 )
 
 // A small picture as a PNG file

@@ -6,10 +6,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
-	"github.com/nickheyer/nebu/pkg/formats/gguf"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/triage"
+	"github.com/lotekrelay/nebu/pkg/datalayer/scrape"
+	"github.com/lotekrelay/nebu/pkg/formats/gguf"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/triage"
 )
 
 // Queue and running gauges from the metrics endpoint, KV use and cells from the slot listing, adapters from their listing

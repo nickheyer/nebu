@@ -1,8 +1,8 @@
 package pools
 
 import (
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/datalayer/kvevents"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer/kvevents"
 )
 
 // The KV event publisher of an endpoint on this node, from its labels, and its pool's model

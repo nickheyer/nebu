@@ -7,10 +7,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
-	"github.com/nickheyer/nebu/pkg/estimate"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/triage"
+	"github.com/lotekrelay/nebu/pkg/datalayer/scrape"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/triage"
 )
 
 // Queue, running and KV gauges, the cache config and LoRA info gauges with their labels

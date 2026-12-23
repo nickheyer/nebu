@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/datalayer/internal/poll"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer/internal/poll"
 )
 
 const (

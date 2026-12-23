@@ -5,7 +5,7 @@ import (
 
 	"github.com/cespare/xxhash/v2"
 
-	"github.com/nickheyer/nebu/pkg/prefixcache"
+	"github.com/lotekrelay/nebu/pkg/prefixcache"
 )
 
 // Domain tag of token chunk hashes, as the prefix index spells it

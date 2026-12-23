@@ -6,8 +6,8 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/scheduling/registry"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/scheduling/registry"
 	"sigs.k8s.io/yaml"
 )
 

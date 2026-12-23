@@ -11,10 +11,10 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
 )
 
 // Relay outcomes a trace records and the label an SGLang prefill endpoint carries its bootstrap port under

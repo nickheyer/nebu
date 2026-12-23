@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/estimate/mesh"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/estimate/mesh"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 

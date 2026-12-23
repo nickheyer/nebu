@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/db"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/db"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

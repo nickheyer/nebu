@@ -16,7 +16,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/test/bufconn"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
 )
 
 // A check whose result the test flips

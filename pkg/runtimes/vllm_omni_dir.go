@@ -12,8 +12,8 @@ import (
 	"sort"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/speech"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/speech"
 )
 
 // The stored parts of a speech checkpoint among the models stored beside it, by group name.

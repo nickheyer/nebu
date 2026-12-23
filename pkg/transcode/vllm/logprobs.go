@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"unicode/utf8"
 
-	"github.com/nickheyer/nebu/pkg/transcode"
-	vllmpb "github.com/nickheyer/nebu/pkg/transcode/gen/vllm"
+	"github.com/lotekrelay/nebu/pkg/transcode"
+	vllmpb "github.com/lotekrelay/nebu/pkg/transcode/gen/vllm"
 )
 
 // Stands in for negative infinity and NaN, which JSON cannot carry, as vLLM does

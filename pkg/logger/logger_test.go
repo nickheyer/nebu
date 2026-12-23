@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/launch"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/redact"
+	"github.com/lotekrelay/nebu/pkg/launch"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/redact"
 )
 
 func TestNewKeepsRecentLines(t *testing.T) {

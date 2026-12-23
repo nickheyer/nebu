@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/audio"
-	"github.com/nickheyer/nebu/pkg/speech"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	"github.com/lotekrelay/nebu/pkg/speech"
 )
 
 // One spoken segment: its text and its audio, as samples or as the file its route encoded.

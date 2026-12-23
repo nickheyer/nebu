@@ -16,9 +16,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/nickheyer/nebu/pkg/host"
-	"github.com/nickheyer/nebu/pkg/proc"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/host"
+	"github.com/lotekrelay/nebu/pkg/proc"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 const (

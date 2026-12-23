@@ -13,11 +13,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/formats"
-	"github.com/nickheyer/nebu/pkg/formats/pickle"
-	"github.com/nickheyer/nebu/pkg/formats/torch"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/text"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats/pickle"
+	"github.com/lotekrelay/nebu/pkg/formats/torch"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/text"
 	"sigs.k8s.io/yaml"
 )
 

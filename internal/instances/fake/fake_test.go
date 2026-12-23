@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/estimate"
-	"github.com/nickheyer/nebu/pkg/launch"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/launch"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 // The runtime under test

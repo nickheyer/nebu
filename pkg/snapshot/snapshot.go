@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/proc"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proc"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Host facts the checkpoint probe records the tool paths under

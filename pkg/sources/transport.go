@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Transport IDs used by providers and config fields.

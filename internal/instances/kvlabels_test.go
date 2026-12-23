@@ -8,11 +8,11 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/instances/fake"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/instances/fake"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 // A loopback server listing one loaded adapter under the base model, as vLLM and SGLang answer the model listing

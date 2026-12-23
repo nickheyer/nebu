@@ -12,8 +12,8 @@ import (
 
 	"github.com/ebitengine/purego"
 
-	"github.com/nickheyer/nebu/pkg/affinity"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/affinity"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 const (

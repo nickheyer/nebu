@@ -3,7 +3,7 @@ package archs
 import (
 	"math"
 
-	"github.com/nickheyer/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats"
 )
 
 // RecurrentOptions configures recurrent state sizing for SSM and GDP layers.

@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/scheduling/internal/schedtest"
-	"github.com/nickheyer/nebu/pkg/scheduling/plugins/filter"
-	"github.com/nickheyer/nebu/pkg/scheduling/plugins/picker"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/scheduling/internal/schedtest"
+	"github.com/lotekrelay/nebu/pkg/scheduling/plugins/filter"
+	"github.com/lotekrelay/nebu/pkg/scheduling/plugins/picker"
 )
 
 func set(names ...string) map[string]struct{} {

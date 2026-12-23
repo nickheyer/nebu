@@ -3,7 +3,7 @@ package archs
 import (
 	"strconv"
 
-	"github.com/nickheyer/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats"
 )
 
 // An architecture llama.cpp lays out as full attention layers among sliding windows when its header

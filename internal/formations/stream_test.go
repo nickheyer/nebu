@@ -3,7 +3,7 @@ package formations
 import (
 	"testing"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // The head's log names buffers placed on stages by rpc address, summed over its model buffer lines

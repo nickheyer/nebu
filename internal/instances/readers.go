@@ -6,11 +6,11 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nickheyer/nebu/internal/installs"
-	"github.com/nickheyer/nebu/pkg/chattemplate"
-	"github.com/nickheyer/nebu/pkg/formats/relay"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/internal/installs"
+	"github.com/lotekrelay/nebu/pkg/chattemplate"
+	"github.com/lotekrelay/nebu/pkg/formats/relay"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 // How the instance's chat template offers tools, unspecified for an instance this node does not run

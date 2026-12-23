@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/gateway"
+	"github.com/lotekrelay/nebu/internal/gateway"
 )
 
 // Bytes of an answer read before passing them on

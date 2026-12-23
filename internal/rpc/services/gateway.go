@@ -8,11 +8,11 @@ import (
 	"strconv"
 
 	"connectrpc.com/connect"
-	"github.com/nickheyer/nebu/internal/auth"
-	"github.com/nickheyer/nebu/internal/gateway"
-	"github.com/nickheyer/nebu/internal/pools"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/lotekrelay/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/gateway"
+	"github.com/lotekrelay/nebu/internal/pools"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proto/nebu/v1/nebuv1connect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 

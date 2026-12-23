@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
-	"github.com/nickheyer/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/db"
 )
 
 const (

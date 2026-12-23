@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/blueprint"
-	"github.com/nickheyer/nebu/pkg/formats/diffusers"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/blueprint"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusers"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // StoreScheme prefixes a path parameter value that names a stored group instead of a file, as

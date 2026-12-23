@@ -18,8 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/affinity"
-	"github.com/nickheyer/nebu/pkg/proc"
+	"github.com/lotekrelay/nebu/pkg/affinity"
+	"github.com/lotekrelay/nebu/pkg/proc"
 )
 
 const (

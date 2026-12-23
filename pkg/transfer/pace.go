@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/estimate"
 )
 
 // How far below the pace of its fetch a range stream may fall before it is restarted

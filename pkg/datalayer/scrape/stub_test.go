@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	stubserver "github.com/nickheyer/nebu/pkg/stub"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	stubserver "github.com/lotekrelay/nebu/pkg/stub"
 )
 
 // The real scrape reads SGLang and llama.cpp stubs into full server metrics, refusing a llama.cpp pool of unknown size

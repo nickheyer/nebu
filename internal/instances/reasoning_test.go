@@ -7,9 +7,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/instances/fake"
-	"github.com/nickheyer/nebu/pkg/chattemplate"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/instances/fake"
+	"github.com/lotekrelay/nebu/pkg/chattemplate"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 

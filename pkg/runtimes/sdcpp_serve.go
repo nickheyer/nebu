@@ -9,8 +9,8 @@ import (
 	"regexp"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/triage"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/triage"
 )
 
 const sdcppCapabilitiesPath = "/sdcpp/v1/capabilities"

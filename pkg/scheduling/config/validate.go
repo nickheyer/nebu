@@ -1,10 +1,10 @@
 package config
 
 import (
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/latency"
-	"github.com/nickheyer/nebu/pkg/prefixcache"
-	"github.com/nickheyer/nebu/pkg/scheduling/registry"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/latency"
+	"github.com/lotekrelay/nebu/pkg/prefixcache"
+	"github.com/lotekrelay/nebu/pkg/scheduling/registry"
 )
 
 // Builds the configuration against a fresh store, index and predictor, refusing whatever Load would refuse

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/pkg/audio"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/store"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/store"
 )
 
 // A speech route that answers a tone and remembers what it was asked

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/asr"
-	"github.com/nickheyer/nebu/pkg/audio"
+	"github.com/lotekrelay/nebu/pkg/asr"
+	"github.com/lotekrelay/nebu/pkg/audio"
 )
 
 const (

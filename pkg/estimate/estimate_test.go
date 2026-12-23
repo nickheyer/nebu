@@ -11,10 +11,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/archs"
-	"github.com/nickheyer/nebu/pkg/estimate"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/archs"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 

@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/host"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/speech"
-	"github.com/nickheyer/nebu/pkg/triage"
+	"github.com/lotekrelay/nebu/pkg/host"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/speech"
+	"github.com/lotekrelay/nebu/pkg/triage"
 	"sigs.k8s.io/yaml"
 )
 

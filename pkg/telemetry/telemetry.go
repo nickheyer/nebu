@@ -18,7 +18,7 @@ import (
 )
 
 // Instrumentation scope of every tracer this package hands out
-const scope = "github.com/nickheyer/nebu"
+const scope = "github.com/lotekrelay/nebu"
 
 // The model a request names, from the GenAI semantic conventions
 const AttrModel = attribute.Key("gen_ai.request.model")

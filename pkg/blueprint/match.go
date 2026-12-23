@@ -5,8 +5,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/formats/diffusion"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusion"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Candidate is a stored or listed weight group to match against a slot.

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"text/template"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/recipes"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/recipes"
 )
 
 // The shell a step's script runs under

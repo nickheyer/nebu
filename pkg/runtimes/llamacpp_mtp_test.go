@@ -3,13 +3,13 @@ package runtimes
 import (
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/archs"
-	"github.com/nickheyer/nebu/pkg/descriptor"
-	"github.com/nickheyer/nebu/pkg/estimate"
-	"github.com/nickheyer/nebu/pkg/formats"
-	"github.com/nickheyer/nebu/pkg/formats/gguf"
-	"github.com/nickheyer/nebu/pkg/precision"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/archs"
+	"github.com/lotekrelay/nebu/pkg/descriptor"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats/gguf"
+	"github.com/lotekrelay/nebu/pkg/precision"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 func mtpDescriptorBuilder(t *testing.T) *descriptor.Builder {

@@ -1,8 +1,8 @@
 package runtimes
 
 import (
-	"github.com/nickheyer/nebu/pkg/estimate"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // What a runtime's own tool sizes for a launch, in bytes over its devices and host memory together

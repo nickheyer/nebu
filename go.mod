@@ -1,4 +1,4 @@
-module github.com/nickheyer/nebu
+module github.com/lotekrelay/nebu
 
 go 1.27
 

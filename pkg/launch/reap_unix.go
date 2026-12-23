@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/proc"
+	"github.com/lotekrelay/nebu/pkg/proc"
 )
 
 // A process restored as a child of this daemon without an exec here, waited on by pid

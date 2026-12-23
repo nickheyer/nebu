@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/host"
-	"github.com/nickheyer/nebu/pkg/snapshot"
+	"github.com/lotekrelay/nebu/pkg/host"
+	"github.com/lotekrelay/nebu/pkg/snapshot"
 )
 
 // Directories cuda-checkpoint ships in beside PATH

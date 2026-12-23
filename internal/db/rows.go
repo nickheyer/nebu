@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/nickheyer/nebu/pkg/text"
+	"github.com/lotekrelay/nebu/pkg/text"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )

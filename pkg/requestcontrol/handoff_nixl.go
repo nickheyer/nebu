@@ -6,8 +6,8 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
 )
 
 // vLLM's NIXL connector, the prefill answer's kv_transfer_params sent on to decode

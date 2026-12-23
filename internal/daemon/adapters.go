@@ -1,8 +1,8 @@
 package daemon
 
 import (
-	"github.com/nickheyer/nebu/internal/gateway"
-	"github.com/nickheyer/nebu/pkg/store"
+	"github.com/lotekrelay/nebu/internal/gateway"
+	"github.com/lotekrelay/nebu/pkg/store"
 )
 
 // The metadata key a PEFT adapter config names its base model under, as the peft format flattens it

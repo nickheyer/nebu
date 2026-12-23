@@ -5,10 +5,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/mesh"
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/stub"
+	"github.com/lotekrelay/nebu/internal/mesh"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/stub"
 )
 
 // Gateways in a line, each forwarding the model's route to the next member, the last serving it from a stub

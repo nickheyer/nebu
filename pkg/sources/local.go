@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	index "github.com/nickheyer/nebu/pkg/mirror"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	index "github.com/lotekrelay/nebu/pkg/mirror"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 

@@ -18,14 +18,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/instances"
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/pkg/config"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/proc"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/internal/instances"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/pkg/config"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/proc"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 // A whole daemon over a temp data directory with tls and auth off and the extra YAML, served until stop

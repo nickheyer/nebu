@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
 )
 
 // The built in request control chain, run when the configuration names no chain document

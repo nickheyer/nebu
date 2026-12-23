@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/pkg/audio"
-	"github.com/nickheyer/nebu/pkg/events"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/store"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	"github.com/lotekrelay/nebu/pkg/events"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/store"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )

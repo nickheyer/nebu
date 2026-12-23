@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/tasks"
-	"github.com/nickheyer/nebu/pkg/affinity"
-	"github.com/nickheyer/nebu/pkg/launch"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/text"
+	"github.com/lotekrelay/nebu/internal/tasks"
+	"github.com/lotekrelay/nebu/pkg/affinity"
+	"github.com/lotekrelay/nebu/pkg/launch"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 // One data parallel rank of a launch as its record names it

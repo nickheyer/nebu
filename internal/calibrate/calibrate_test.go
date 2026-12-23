@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/db"
 )
 
 func TestRecordAndReload(t *testing.T) {

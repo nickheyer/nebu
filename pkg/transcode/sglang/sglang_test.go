@@ -18,8 +18,8 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/nickheyer/nebu/pkg/transcode"
-	runtimev1 "github.com/nickheyer/nebu/pkg/transcode/gen/sglang/runtime/v1"
+	"github.com/lotekrelay/nebu/pkg/transcode"
+	runtimev1 "github.com/lotekrelay/nebu/pkg/transcode/gen/sglang/runtime/v1"
 )
 
 // fakeSGLang records pass-through requests and answers with scripted chunks and responses

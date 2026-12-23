@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/estimate"
-	"github.com/nickheyer/nebu/pkg/host"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/triage"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/host"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/triage"
 )
 
 // Nebu's transcription server, cmd/nebu-hear
@@ -92,7 +92,7 @@ func (Hear) Methods() []Method {
 	}
 	return []Method{
 		{ID: "adopt", Description: "Use an installed nebu-hear", Kind: v1.InstallKind_INSTALL_KIND_ADOPTED, Binaries: []string{hearServer}},
-		{ID: "release", Description: "Download nebu-hear from GitHub releases, with ONNX Runtime's library beside it", Kind: v1.InstallKind_INSTALL_KIND_PREBUILT, Releases: "nickheyer/nebu", Rules: rules},
+		{ID: "release", Description: "Download nebu-hear from GitHub releases, with ONNX Runtime's library beside it", Kind: v1.InstallKind_INSTALL_KIND_PREBUILT, Releases: "lotekrelay/nebu", Rules: rules},
 		{ID: "source", Description: "Build nebu-hear for this host, with ONNX Runtime's library from its package on PyPI", Kind: v1.InstallKind_INSTALL_KIND_BUILT, RecipeID: "nebu-hear"},
 	}
 }

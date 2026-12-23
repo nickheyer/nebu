@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
 )
 
 // A scraped endpoint of the instance gave no sample within the staleness

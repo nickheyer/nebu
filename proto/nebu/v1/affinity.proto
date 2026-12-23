@@ -4,7 +4,7 @@ package nebu.v1;
 
 import "buf/validate/validate.proto";
 
-option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+option go_package = "github.com/lotekrelay/nebu/pkg/proto/nebu/v1;nebuv1";
 
 // Process CPU affinity policy applied before launching a runtime.
 enum CpuPolicy {

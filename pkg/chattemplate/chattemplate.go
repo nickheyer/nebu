@@ -10,9 +10,9 @@ import (
 	"path"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/chattemplate/source"
-	"github.com/nickheyer/nebu/pkg/formats/gguf"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/chattemplate/source"
+	"github.com/lotekrelay/nebu/pkg/formats/gguf"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // The GGUF metadata keys llama.cpp reads templates from, the tool use one when a request offers tools

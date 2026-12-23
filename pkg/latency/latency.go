@@ -4,7 +4,7 @@ package latency
 import (
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
 )
 
 // The observed inputs of one request at dispatch

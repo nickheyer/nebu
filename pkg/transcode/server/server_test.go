@@ -19,8 +19,8 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/proto"
 
-	runtimev1 "github.com/nickheyer/nebu/pkg/transcode/gen/sglang/runtime/v1"
-	vllmpb "github.com/nickheyer/nebu/pkg/transcode/gen/vllm"
+	runtimev1 "github.com/lotekrelay/nebu/pkg/transcode/gen/sglang/runtime/v1"
+	vllmpb "github.com/lotekrelay/nebu/pkg/transcode/gen/vllm"
 )
 
 // backend is a fake vLLM engine that records metadata and answers with headers, trailers and scripted outputs

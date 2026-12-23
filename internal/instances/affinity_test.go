@@ -11,17 +11,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/instances/fake"
-	"github.com/nickheyer/nebu/internal/tasks"
-	"github.com/nickheyer/nebu/pkg/affinity"
-	"github.com/nickheyer/nebu/pkg/estimate"
-	"github.com/nickheyer/nebu/pkg/events"
-	"github.com/nickheyer/nebu/pkg/host"
-	"github.com/nickheyer/nebu/pkg/launch"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/text"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/instances/fake"
+	"github.com/lotekrelay/nebu/internal/tasks"
+	"github.com/lotekrelay/nebu/pkg/affinity"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/events"
+	"github.com/lotekrelay/nebu/pkg/host"
+	"github.com/lotekrelay/nebu/pkg/launch"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 type staticHostProbe struct{ res host.Result }

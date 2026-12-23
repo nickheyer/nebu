@@ -19,9 +19,9 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/gorilla/websocket"
-	"github.com/nickheyer/nebu/pkg/audio"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proto/nebu/v1/nebuv1connect"
 	"google.golang.org/protobuf/proto"
 )
 

@@ -5,13 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/latency"
-	"github.com/nickheyer/nebu/pkg/prefixcache"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/scheduling/plugins/profile"
-	"github.com/nickheyer/nebu/pkg/scheduling/registry"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/latency"
+	"github.com/lotekrelay/nebu/pkg/prefixcache"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/scheduling/plugins/profile"
+	"github.com/lotekrelay/nebu/pkg/scheduling/registry"
 )
 
 // The pd profile handler takes every registered handoff plugin type by name and refuses any other at validation

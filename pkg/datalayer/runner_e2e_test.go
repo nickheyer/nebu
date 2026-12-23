@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/datalayer/catalog"
-	"github.com/nickheyer/nebu/pkg/datalayer/probe"
-	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer/catalog"
+	"github.com/lotekrelay/nebu/pkg/datalayer/probe"
+	"github.com/lotekrelay/nebu/pkg/datalayer/scrape"
 )
 
 const vllmMetrics = `# TYPE vllm:num_requests_waiting gauge

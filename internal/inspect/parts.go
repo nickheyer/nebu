@@ -7,13 +7,13 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/blueprint"
-	"github.com/nickheyer/nebu/pkg/formats"
-	"github.com/nickheyer/nebu/pkg/formats/diffusers"
-	"github.com/nickheyer/nebu/pkg/formats/diffusion"
-	"github.com/nickheyer/nebu/pkg/formats/relay"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/blueprint"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusers"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusion"
+	"github.com/lotekrelay/nebu/pkg/formats/relay"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/sources"
 )
 
 // Maximum groups inspected per repository for a slot.

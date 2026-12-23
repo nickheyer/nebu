@@ -2183,8 +2183,8 @@ const file_vllm_inference_proto_rawDesc = "" +
 	"\x0eMODALITY_AUDIO\x10\x032\x8d\x01\n" +
 	"\tInference\x12;\n" +
 	"\bGenerate\x12\x15.vllm.GenerateRequest\x1a\x16.vllm.GenerateResponse\"\x00\x12C\n" +
-	"\x0eGenerateStream\x12\x15.vllm.GenerateRequest\x1a\x16.vllm.GenerateResponse\"\x000\x01B\x83\x01\n" +
-	"\bcom.vllmB\x0eInferenceProtoP\x01Z7github.com/nickheyer/nebu/pkg/transcode/gen/vllm;vllmpb\xa2\x02\x03VXX\xaa\x02\x04Vllm\xca\x02\x04Vllm\xe2\x02\x10Vllm\\GPBMetadata\xea\x02\x04Vllmb\x06proto3"
+	"\x0eGenerateStream\x12\x15.vllm.GenerateRequest\x1a\x16.vllm.GenerateResponse\"\x000\x01B\x84\x01\n" +
+	"\bcom.vllmB\x0eInferenceProtoP\x01Z8github.com/lotekrelay/nebu/pkg/transcode/gen/vllm;vllmpb\xa2\x02\x03VXX\xaa\x02\x04Vllm\xca\x02\x04Vllm\xe2\x02\x10Vllm\\GPBMetadata\xea\x02\x04Vllmb\x06proto3"
 
 var (
 	file_vllm_inference_proto_rawDescOnce sync.Once

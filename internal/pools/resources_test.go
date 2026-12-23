@@ -5,10 +5,10 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/scheduling/config"
-	"github.com/nickheyer/nebu/pkg/scheduling/registry"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/scheduling/config"
+	"github.com/lotekrelay/nebu/pkg/scheduling/registry"
 	"google.golang.org/protobuf/proto"
 )
 

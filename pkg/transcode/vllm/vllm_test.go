@@ -23,8 +23,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/nickheyer/nebu/pkg/transcode"
-	vllmpb "github.com/nickheyer/nebu/pkg/transcode/gen/vllm"
+	"github.com/lotekrelay/nebu/pkg/transcode"
+	vllmpb "github.com/lotekrelay/nebu/pkg/transcode/gen/vllm"
 )
 
 // fakeVLLM records the last request and answers with a scripted response, stream and error

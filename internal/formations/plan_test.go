@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/instances"
-	planner "github.com/nickheyer/nebu/pkg/estimate/mesh"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/instances"
+	planner "github.com/lotekrelay/nebu/pkg/estimate/mesh"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Each node takes the caps keyed for it by pool id, this node its bare keys too

@@ -7,9 +7,9 @@ import (
 	"path"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/formats"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/text"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 type Format struct{}

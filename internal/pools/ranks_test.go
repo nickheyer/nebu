@@ -6,15 +6,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/scheduling/config"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/filter"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/picker"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/profile"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/scorer"
-	"github.com/nickheyer/nebu/pkg/scheduling/registry"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/scheduling/config"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/filter"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/picker"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/profile"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/scorer"
+	"github.com/lotekrelay/nebu/pkg/scheduling/registry"
 )
 
 // One endpoint per data parallel rank of an instance, each on its own port with metrics and health there

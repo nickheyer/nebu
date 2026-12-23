@@ -10,7 +10,7 @@ import (
 
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect"
-	"github.com/nickheyer/nebu/pkg/telemetry"
+	"github.com/lotekrelay/nebu/pkg/telemetry"
 	"google.golang.org/protobuf/proto"
 )
 

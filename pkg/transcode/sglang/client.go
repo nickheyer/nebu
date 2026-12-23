@@ -11,8 +11,8 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/nickheyer/nebu/pkg/transcode"
-	runtimev1 "github.com/nickheyer/nebu/pkg/transcode/gen/sglang/runtime/v1"
+	"github.com/lotekrelay/nebu/pkg/transcode"
+	runtimev1 "github.com/lotekrelay/nebu/pkg/transcode/gen/sglang/runtime/v1"
 )
 
 // Relays OpenAI JSON through the SGLang runtime gRPC service

@@ -24,13 +24,13 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/instances/fake"
-	"github.com/nickheyer/nebu/internal/slots"
-	"github.com/nickheyer/nebu/pkg/launch"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/redact"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/instances/fake"
+	"github.com/lotekrelay/nebu/internal/slots"
+	"github.com/lotekrelay/nebu/pkg/launch"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/redact"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 // NEB-19: PreviewBenchmark resolves offline and online specs cleanly with zero side effects.

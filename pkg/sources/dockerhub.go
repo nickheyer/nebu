@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Docker Hub, model artifacts in its ai/ namespace

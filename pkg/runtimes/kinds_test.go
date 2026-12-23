@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Speech and transcription are kinds apart: each runtime serves the ones it says, its own first, and lists itself for

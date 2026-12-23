@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/host"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/host"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Probes present GPUs and registered memory. NVIDIA memory is handled by nvidia-smi.

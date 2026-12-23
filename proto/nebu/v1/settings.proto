@@ -5,7 +5,7 @@ package nebu.v1;
 import "buf/validate/validate.proto";
 import "nebu/v1/config.proto";
 
-option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+option go_package = "github.com/lotekrelay/nebu/pkg/proto/nebu/v1;nebuv1";
 
 // Stored host preferences.
 message Settings {

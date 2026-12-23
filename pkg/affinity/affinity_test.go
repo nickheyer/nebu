@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/affinity"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/affinity"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 func dualSocketTopology(memPermitted bool) *v1.NumaTopology {

@@ -1,6 +1,6 @@
 package sources
 
-import v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+import v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 
 // Google's Gemini models through the Gemini API's OpenAI compatibility, a key as a bearer token:
 // https://aistudio.google.com/docs/openai

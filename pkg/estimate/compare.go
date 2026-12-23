@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/text"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 // CompareAllocation compares planned allocations against measurements collected at readiness.

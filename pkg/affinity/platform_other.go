@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // ProbeTopology returns nil on non-Linux hosts where Linux NUMA sysfs and syscalls are absent.

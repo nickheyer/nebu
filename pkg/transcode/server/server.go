@@ -15,9 +15,9 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
-	"github.com/nickheyer/nebu/pkg/transcode"
-	runtimev1 "github.com/nickheyer/nebu/pkg/transcode/gen/sglang/runtime/v1"
-	vllmpb "github.com/nickheyer/nebu/pkg/transcode/gen/vllm"
+	"github.com/lotekrelay/nebu/pkg/transcode"
+	runtimev1 "github.com/lotekrelay/nebu/pkg/transcode/gen/sglang/runtime/v1"
+	vllmpb "github.com/lotekrelay/nebu/pkg/transcode/gen/vllm"
 )
 
 // Picks the backend connection for one request, release returns the slot once the call ends

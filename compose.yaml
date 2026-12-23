@@ -2,7 +2,7 @@ name: nebu
 
 services:
   nebu:
-    image: ghcr.io/nickheyer/nebu:${NEBU_IMAGE_TAG:-latest}
+    image: ghcr.io/lotekrelay/nebu:${NEBU_IMAGE_TAG:-latest}
     user: "${NEBU_UID:-10001}:${NEBU_GID:-10001}"
     restart: unless-stopped
     stop_grace_period: 60s

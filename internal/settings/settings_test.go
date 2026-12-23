@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/tools"
-	"github.com/nickheyer/nebu/pkg/events"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/tools"
+	"github.com/lotekrelay/nebu/pkg/events"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	_ "modernc.org/sqlite"
 )
 

@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/latency"
-	"github.com/nickheyer/nebu/pkg/prefixcache"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/scheduling/internal/schedtest"
-	"github.com/nickheyer/nebu/pkg/scheduling/plugins"
-	"github.com/nickheyer/nebu/pkg/scheduling/plugins/scorer"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/latency"
+	"github.com/lotekrelay/nebu/pkg/prefixcache"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/scheduling/internal/schedtest"
+	"github.com/lotekrelay/nebu/pkg/scheduling/plugins"
+	"github.com/lotekrelay/nebu/pkg/scheduling/plugins/scorer"
 )
 
 var ctx = context.Background()

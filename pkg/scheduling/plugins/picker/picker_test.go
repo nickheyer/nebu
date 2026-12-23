@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/scheduling/internal/schedtest"
-	"github.com/nickheyer/nebu/pkg/scheduling/plugins/picker"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/scheduling/internal/schedtest"
+	"github.com/lotekrelay/nebu/pkg/scheduling/plugins/picker"
 )
 
 const draws = 100_000

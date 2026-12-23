@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
-	"github.com/nickheyer/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/auth"
 )
 
 func waitDaemonOpen(t *testing.T, url string) {

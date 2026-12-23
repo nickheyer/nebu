@@ -16,8 +16,8 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/nickheyer/nebu/pkg/flowcontrol"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/flowcontrol"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
 )
 
 func newRegistry(t *testing.T) (*Registry, *prometheus.Registry) {

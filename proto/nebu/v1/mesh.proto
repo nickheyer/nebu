@@ -15,7 +15,7 @@ import "nebu/v1/runtime.proto";
 import "nebu/v1/store.proto";
 import "nebu/v1/task.proto";
 
-option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+option go_package = "github.com/lotekrelay/nebu/pkg/proto/nebu/v1;nebuv1";
 
 // Whether a member is heard in gossip rounds
 enum NodeState {

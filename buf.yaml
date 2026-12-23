@@ -1,7 +1,7 @@
 version: v2
 modules:
   - path: proto
-    name: github.com/nickheyer/nebu
+    name: github.com/lotekrelay/nebu
 deps:
   - buf.build/bufbuild/protovalidate
 lint:

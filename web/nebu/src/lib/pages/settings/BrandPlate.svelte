@@ -77,7 +77,7 @@
 		<div class="facts">
 			<KeyRows rows={[{ label: 'version', value: version, mono: true, copy: true }, { label: 'platform', value: live.host ? `${live.host.os} ${live.host.arch}` : '' }]} />
 			{#if failure}<p class="error-text secondary">{failure}</p>{/if}
-			<a class="source" href="https://github.com/nickheyer/nebu" target="_blank" rel="noreferrer"><GithubLogoIcon size={18} />Source on GitHub</a>
+			<a class="source" href="https://github.com/lotekrelay/nebu" target="_blank" rel="noreferrer"><GithubLogoIcon size={18} />Source on GitHub</a>
 		</div>
 	</div>
 </Card>

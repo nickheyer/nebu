@@ -14,8 +14,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/events"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/events"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // A server that answers everything with 404

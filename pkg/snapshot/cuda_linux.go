@@ -10,7 +10,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/nickheyer/nebu/pkg/proc"
+	"github.com/lotekrelay/nebu/pkg/proc"
 )
 
 // Pids of a tree holding an NVIDIA device open, the ones whose CUDA state is parked before a dump, sorted

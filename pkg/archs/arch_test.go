@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats"
 )
 
 func params(layers, interval float64) formats.Params {

@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/audio"
-	"github.com/nickheyer/nebu/pkg/ort"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	"github.com/lotekrelay/nebu/pkg/ort"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 

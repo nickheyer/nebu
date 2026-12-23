@@ -6,9 +6,9 @@ import (
 	"maps"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer/scrape"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/triage"
+	"github.com/lotekrelay/nebu/pkg/datalayer/scrape"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/triage"
 )
 
 // BaseRuntime provides default implementations for optional and single-rank Runtime methods.

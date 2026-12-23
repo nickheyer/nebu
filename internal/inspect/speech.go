@@ -7,13 +7,13 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/blueprint"
-	"github.com/nickheyer/nebu/pkg/formats"
-	"github.com/nickheyer/nebu/pkg/formats/diffusion"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/sources"
-	"github.com/nickheyer/nebu/pkg/speech"
+	"github.com/lotekrelay/nebu/pkg/blueprint"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusion"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/speech"
 )
 
 // The directory a group's weights sit in, empty for the repository's root.

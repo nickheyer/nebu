@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/auth"
 )
 
 const (

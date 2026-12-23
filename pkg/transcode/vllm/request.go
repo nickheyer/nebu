@@ -11,8 +11,8 @@ import (
 
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/nickheyer/nebu/pkg/transcode"
-	vllmpb "github.com/nickheyer/nebu/pkg/transcode/gen/vllm"
+	"github.com/lotekrelay/nebu/pkg/transcode"
+	vllmpb "github.com/lotekrelay/nebu/pkg/transcode/gen/vllm"
 )
 
 // Host decided request id, priority, session, LoRA adapter, tool parser and detokenizer for one request

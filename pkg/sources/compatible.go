@@ -1,6 +1,6 @@
 package sources
 
-import v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+import v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 
 // Any server speaking the OpenAI API, local or remote, config naming its endpoint with the version path
 var compatible = func() *Catalog {

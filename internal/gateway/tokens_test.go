@@ -10,14 +10,14 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/pkg/jinja"
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/pkg/chattemplate"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/stub"
-	"github.com/nickheyer/nebu/pkg/tokenizer"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/pkg/jinja"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/pkg/chattemplate"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/stub"
+	"github.com/lotekrelay/nebu/pkg/tokenizer"
 )
 
 // Tokenizer package fixtures, encoding and decoding as the Python tokenizers package does

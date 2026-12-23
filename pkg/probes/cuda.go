@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/host"
+	"github.com/lotekrelay/nebu/pkg/host"
 )
 
 var (

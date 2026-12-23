@@ -7,7 +7,7 @@ import "google/protobuf/timestamp.proto";
 import "nebu/v1/meta.proto";
 import "nebu/v1/runtime.proto";
 
-option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+option go_package = "github.com/lotekrelay/nebu/pkg/proto/nebu/v1;nebuv1";
 
 // Protocol used between the gateway and pool endpoints.
 enum AppProtocol {

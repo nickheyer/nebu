@@ -3,7 +3,7 @@ package archs
 import (
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats"
 )
 
 // Multi head latent attention, which stores one compressed latent plus the rope part per layer

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/sources"
 )
 
 // Serves ranges in paced pieces, the first request for the range at lagAt handled by lag instead

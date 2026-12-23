@@ -12,9 +12,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Maximum tool-call rounds allowed in one gateway request before aborting to prevent infinite loops.

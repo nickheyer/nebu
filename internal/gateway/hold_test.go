@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/pkg/audio"
-	"github.com/nickheyer/nebu/pkg/speech"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	"github.com/lotekrelay/nebu/pkg/speech"
 )
 
 func TestHolds(t *testing.T) {

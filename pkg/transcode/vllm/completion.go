@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/transcode"
-	vllmpb "github.com/nickheyer/nebu/pkg/transcode/gen/vllm"
+	"github.com/lotekrelay/nebu/pkg/transcode"
+	vllmpb "github.com/lotekrelay/nebu/pkg/transcode/gen/vllm"
 )
 
 // The OpenAI and vLLM max_tokens when a completions request omits it

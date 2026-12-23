@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/chat"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // A body the cap cut short closes into JSON holding everything whole before the cut and a cut string's text

@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/formats/diffusion"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusion"
 )
 
 // Family defines a model pipeline, its component slots, and source repositories.

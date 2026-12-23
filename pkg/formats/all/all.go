@@ -2,15 +2,15 @@
 package all
 
 import (
-	"github.com/nickheyer/nebu/pkg/formats"
-	"github.com/nickheyer/nebu/pkg/formats/diffusers"
-	"github.com/nickheyer/nebu/pkg/formats/diffusion"
-	"github.com/nickheyer/nebu/pkg/formats/gguf"
-	"github.com/nickheyer/nebu/pkg/formats/nemo"
-	"github.com/nickheyer/nebu/pkg/formats/onnx"
-	"github.com/nickheyer/nebu/pkg/formats/peft"
-	"github.com/nickheyer/nebu/pkg/formats/relay"
-	"github.com/nickheyer/nebu/pkg/formats/safetensors"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusers"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusion"
+	"github.com/lotekrelay/nebu/pkg/formats/gguf"
+	"github.com/lotekrelay/nebu/pkg/formats/nemo"
+	"github.com/lotekrelay/nebu/pkg/formats/onnx"
+	"github.com/lotekrelay/nebu/pkg/formats/peft"
+	"github.com/lotekrelay/nebu/pkg/formats/relay"
+	"github.com/lotekrelay/nebu/pkg/formats/safetensors"
 )
 
 // Every format, the registry ordering them by priority

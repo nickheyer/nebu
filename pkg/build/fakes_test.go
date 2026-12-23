@@ -3,8 +3,8 @@ package build
 import (
 	"time"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/recipes"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/recipes"
 )
 
 // Configurable test recipe.

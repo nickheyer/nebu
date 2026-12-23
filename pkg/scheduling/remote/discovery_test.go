@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/scheduling/internal/schedtest"
-	"github.com/nickheyer/nebu/pkg/scheduling/remote"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/scheduling/internal/schedtest"
+	"github.com/lotekrelay/nebu/pkg/scheduling/remote"
 )
 
 // A configuration naming no URL resolves to the service name on the default port, a bare host takes both

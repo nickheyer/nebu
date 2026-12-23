@@ -1,6 +1,6 @@
 package descriptor
 
-import v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+import v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 
 // Kinds returns every ModelKind a descriptor declares: the repeated kinds list when present, else its primary kind.
 func Kinds(d *v1.Descriptor) []v1.ModelKind {

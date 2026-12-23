@@ -3,8 +3,8 @@ package gateway
 import (
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/prefixcache"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/prefixcache"
 )
 
 // The prefix index is sized from scraped KV blocks, else from the kv-capacity label, in chunks of the configured size

@@ -15,7 +15,7 @@ import (
 
 	"buf.build/go/protovalidate"
 	"github.com/go-viper/mapstructure/v2"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"github.com/spf13/viper"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )

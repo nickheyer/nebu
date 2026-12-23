@@ -7,10 +7,10 @@ import (
 	"encoding/json"
 	"strconv"
 
-	"github.com/nickheyer/nebu/pkg/formats"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/sources"
-	"github.com/nickheyer/nebu/pkg/text"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 // Metadata keys a stored reference's descriptor keeps

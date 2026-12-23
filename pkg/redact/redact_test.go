@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/redact"
+	"github.com/lotekrelay/nebu/pkg/redact"
 )
 
 func TestIsSecretKey(t *testing.T) {

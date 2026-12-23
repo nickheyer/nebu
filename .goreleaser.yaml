@@ -18,8 +18,8 @@ builds:
     ldflags:
       - >-
         -s -w
-        -X github.com/nickheyer/nebu/internal/cli.releaseVersion={{ .Version }}
-        -X github.com/nickheyer/nebu/internal/cli.releaseCommit={{ .FullCommit }}
+        -X github.com/lotekrelay/nebu/internal/cli.releaseVersion={{ .Version }}
+        -X github.com/lotekrelay/nebu/internal/cli.releaseCommit={{ .FullCommit }}
     mod_timestamp: '{{ .CommitTimestamp }}'
   - id: nebu-hear
     main: ./cmd/nebu-hear
@@ -82,17 +82,17 @@ changelog:
 
 release:
   github:
-    owner: nickheyer
+    owner: lotekrelay
     name: nebu
   prerelease: auto
   mode: keep-existing
 
 aurs:
   - name: nebu-bin
-    homepage: https://github.com/nickheyer/nebu
+    homepage: https://github.com/lotekrelay/nebu
     license: MIT
     description: Model storage, inference runtime management, and API gateway
-    maintainers: [nickheyer]
+    maintainers: ["Nicholas Heyer <nick at heyer dot app>"]
     ids: [nebu]
     git_url: ssh://aur@aur.archlinux.org/nebu-bin.git
     private_key: '{{ .Env.AUR_PRIVATE_KEY }}'
@@ -122,15 +122,15 @@ aurs:
         install -Dm644 "$file" "${pkgdir}/usr/share/licenses/nebu/$file"
       done
     commit_author: &aur_author
-      name: nickheyer
-      email: nickheyer@users.noreply.github.com
+      name: lotekrelay
+      email: nick@heyer.app
 
 aur_sources:
   - name: nebu
-    homepage: https://github.com/nickheyer/nebu
+    homepage: https://github.com/lotekrelay/nebu
     license: MIT
     description: Model storage, inference runtime management, and API gateway
-    maintainers: [nickheyer]
+    maintainers: ["Nicholas Heyer <nick at heyer dot app>"]
     git_url: ssh://aur@aur.archlinux.org/nebu.git
     private_key: '{{ .Env.AUR_PRIVATE_KEY }}'
     skip_upload: auto
@@ -149,7 +149,7 @@ aur_sources:
       export CGO_ENABLED=0 GOTOOLCHAIN=local
       npm run build --prefix web/nebu
       go build -trimpath -mod=readonly -buildmode=pie \
-        -ldflags "-X github.com/nickheyer/nebu/internal/cli.releaseVersion=${pkgver}" \
+        -ldflags "-X github.com/lotekrelay/nebu/internal/cli.releaseVersion=${pkgver}" \
         -o nebu ./cmd/nebu
     package: *package_files
     commit_author: *aur_author
@@ -158,7 +158,7 @@ dockers_v2:
   - id: cpu
     dockerfile: Dockerfile
     ids: [nebu]
-    images: [ghcr.io/nickheyer/nebu]
+    images: [ghcr.io/lotekrelay/nebu]
     tags:
       - '{{ .Tag }}'
       - '{{ if not .Prerelease }}latest{{ end }}'
@@ -168,14 +168,14 @@ dockers_v2:
     labels: &image_labels
       org.opencontainers.image.title: nebu
       org.opencontainers.image.description: Model storage, inference runtime management, and API gateway
-      org.opencontainers.image.source: https://github.com/nickheyer/nebu
+      org.opencontainers.image.source: https://github.com/lotekrelay/nebu
       org.opencontainers.image.version: '{{ .Version }}'
       org.opencontainers.image.revision: '{{ .FullCommit }}'
       org.opencontainers.image.created: '{{ .Date }}'
   - id: cuda
     dockerfile: Dockerfile
     ids: [nebu]
-    images: [ghcr.io/nickheyer/nebu]
+    images: [ghcr.io/lotekrelay/nebu]
     tags:
       - '{{ .Tag }}-cuda'
       - '{{ if not .Prerelease }}cuda{{ end }}'
@@ -188,7 +188,7 @@ dockers_v2:
   - id: rocm
     dockerfile: Dockerfile
     ids: [nebu]
-    images: [ghcr.io/nickheyer/nebu]
+    images: [ghcr.io/lotekrelay/nebu]
     tags:
       - '{{ .Tag }}-rocm'
       - '{{ if not .Prerelease }}rocm{{ end }}'

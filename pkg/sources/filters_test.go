@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	mindex "github.com/nickheyer/nebu/pkg/mirror"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	mindex "github.com/lotekrelay/nebu/pkg/mirror"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 func TestKindFilters(t *testing.T) {

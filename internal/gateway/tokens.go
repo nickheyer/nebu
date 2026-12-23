@@ -10,16 +10,16 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/pkg/jinja"
-	"github.com/nickheyer/nebu/pkg/bodyparse"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/tokenizer"
-	"github.com/nickheyer/nebu/pkg/transcode"
-	"github.com/nickheyer/nebu/pkg/transcode/vllm"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/pkg/jinja"
+	"github.com/lotekrelay/nebu/pkg/bodyparse"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/tokenizer"
+	"github.com/lotekrelay/nebu/pkg/transcode"
+	"github.com/lotekrelay/nebu/pkg/transcode/vllm"
 )
 
 // Tokenizers loaded once per tokenizer.json and shared by every instance serving the same model files

@@ -9,10 +9,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nickheyer/nebu/internal/auth"
-	"github.com/nickheyer/nebu/internal/formations"
-	"github.com/nickheyer/nebu/internal/mesh/links"
-	"github.com/nickheyer/nebu/pkg/store"
+	"github.com/lotekrelay/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/formations"
+	"github.com/lotekrelay/nebu/internal/mesh/links"
+	"github.com/lotekrelay/nebu/pkg/store"
 )
 
 const (

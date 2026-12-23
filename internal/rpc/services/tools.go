@@ -10,13 +10,13 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"github.com/nickheyer/nebu/internal/mesh"
-	"github.com/nickheyer/nebu/internal/tools"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/proto/nebu/v1/nebuv1connect"
-	"github.com/nickheyer/nebu/pkg/redact"
-	"github.com/nickheyer/nebu/pkg/telemetry"
-	"github.com/nickheyer/nebu/pkg/text"
+	"github.com/lotekrelay/nebu/internal/mesh"
+	"github.com/lotekrelay/nebu/internal/tools"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/proto/nebu/v1/nebuv1connect"
+	"github.com/lotekrelay/nebu/pkg/redact"
+	"github.com/lotekrelay/nebu/pkg/telemetry"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 const (

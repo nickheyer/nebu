@@ -7,8 +7,8 @@ import (
 	"slices"
 	"syscall"
 
-	"github.com/nickheyer/nebu/pkg/config"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/config"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"google.golang.org/protobuf/proto"
 )
 

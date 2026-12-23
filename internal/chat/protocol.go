@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Reads requests in a client's protocol and writes answers in it

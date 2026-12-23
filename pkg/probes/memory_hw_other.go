@@ -5,7 +5,7 @@ package probes
 import (
 	"context"
 
-	"github.com/nickheyer/nebu/pkg/host"
+	"github.com/lotekrelay/nebu/pkg/host"
 )
 
 type memoryHW struct{}

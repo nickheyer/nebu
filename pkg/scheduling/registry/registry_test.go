@@ -5,14 +5,14 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/scheduling/internal/schedtest"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/assumed"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/filter"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/picker"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/profile"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/scorer"
-	_ "github.com/nickheyer/nebu/pkg/scheduling/plugins/throughput"
-	"github.com/nickheyer/nebu/pkg/scheduling/registry"
+	"github.com/lotekrelay/nebu/pkg/scheduling/internal/schedtest"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/assumed"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/filter"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/picker"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/profile"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/scorer"
+	_ "github.com/lotekrelay/nebu/pkg/scheduling/plugins/throughput"
+	"github.com/lotekrelay/nebu/pkg/scheduling/registry"
 )
 
 func deps() registry.Deps {

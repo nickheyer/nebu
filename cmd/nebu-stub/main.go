@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/stub"
+	"github.com/lotekrelay/nebu/pkg/stub"
 )
 
 func main() {

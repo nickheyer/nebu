@@ -4,10 +4,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/jinja"
-	"github.com/nickheyer/nebu/pkg/chattemplate/source"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/transcode/vllm"
+	"github.com/lotekrelay/nebu/pkg/jinja"
+	"github.com/lotekrelay/nebu/pkg/chattemplate/source"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/transcode/vllm"
 )
 
 // Reasoning effort levels a template is rendered with, lowest first, the levels llama.cpp probes

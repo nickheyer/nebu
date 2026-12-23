@@ -3,7 +3,7 @@ package runtimes
 import (
 	"fmt"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // NeMo serves each replica alone: its framework server has no rank or handoff protocol nebu drives

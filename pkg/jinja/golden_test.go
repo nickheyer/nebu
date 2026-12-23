@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/chattemplate/source"
-	"github.com/nickheyer/nebu/pkg/transcode/vllm"
+	"github.com/lotekrelay/nebu/pkg/chattemplate/source"
+	"github.com/lotekrelay/nebu/pkg/transcode/vllm"
 )
 
 // The clock testdata/generate.py gives strftime_now

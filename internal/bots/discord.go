@@ -79,7 +79,7 @@ func dialDiscord(token string, shard, count int, intents discordgo.Intent, h han
 	s.State.MaxMessageCount = messageCache
 	s.State.TrackVoice = false
 	s.State.TrackPresences = false
-	s.UserAgent = "nebu (https://github.com/nickheyer/nebu)"
+	s.UserAgent = "nebu (https://github.com/lotekrelay/nebu)"
 	// A fresh identify lost whatever happened while the session was down, so the cache starts over
 	s.AddHandler(func(_ *discordgo.Session, r *discordgo.Ready) {
 		forgetMessages(s.State)

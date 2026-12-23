@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Provider of the daemon's own auth.token, which names no account

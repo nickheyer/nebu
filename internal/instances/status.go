@@ -1,8 +1,8 @@
 package instances
 
 import (
-	"github.com/nickheyer/nebu/pkg/conditions"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/conditions"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Condition types an instance reports

@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/nickheyer/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/auth"
 )
 
 // A loopback request naming another host is refused while auth is off, as a DNS rebinding page would send it, and served once auth is on, as a reverse proxy on the same machine sends every request

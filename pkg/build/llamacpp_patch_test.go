@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/recipes"
+	"github.com/lotekrelay/nebu/pkg/recipes"
 )
 
 // A recipe patch by id

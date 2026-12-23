@@ -8,7 +8,7 @@ import "nebu/v1/affinity.proto";
 import "nebu/v1/instance.proto";
 import "nebu/v1/task.proto";
 
-option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+option go_package = "github.com/lotekrelay/nebu/pkg/proto/nebu/v1;nebuv1";
 
 // Execution mode of a benchmark run.
 enum BenchmarkKind {

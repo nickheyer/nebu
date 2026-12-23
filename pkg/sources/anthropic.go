@@ -1,6 +1,6 @@
 package sources
 
-import v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+import v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 
 // Anthropic's Claude models over the Messages API, a key as a bearer token with the API version beside it:
 // https://platform.claude.com/docs/en/api/overview, listed as https://platform.claude.com/docs/en/api/models/list answers.

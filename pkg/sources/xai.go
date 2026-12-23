@@ -1,6 +1,6 @@
 package sources
 
-import v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+import v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 
 // xAI's Grok models, a key as a bearer token: https://docs.x.ai/docs/api-reference, listed as
 // https://docs.x.ai/developers/rest-api-reference/inference/models answers with context_length

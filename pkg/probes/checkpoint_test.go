@@ -7,8 +7,8 @@ import (
 	"runtime"
 	"testing"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/snapshot"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/snapshot"
 )
 
 // The checkpoint probe records criu with its version and cuda-checkpoint when PATH holds them and skips when it holds neither

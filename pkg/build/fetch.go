@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/archive"
-	"github.com/nickheyer/nebu/pkg/sources"
-	"github.com/nickheyer/nebu/pkg/transfer"
+	"github.com/lotekrelay/nebu/pkg/archive"
+	"github.com/lotekrelay/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/transfer"
 )
 
 // Returns the source's default release revision.

@@ -4,7 +4,7 @@ package nebu.v1;
 
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+option go_package = "github.com/lotekrelay/nebu/pkg/proto/nebu/v1;nebuv1";
 
 // Purpose of a file within a model
 enum ArtifactRole {

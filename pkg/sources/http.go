@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 const (
@@ -25,7 +25,7 @@ const (
 	baseBackoff = 500 * time.Millisecond
 	// The longest a Retry-After header stretches one wait between attempts
 	maxRetryAfter = 15 * time.Second
-	userAgent     = "nebu (+https://github.com/nickheyer/nebu)"
+	userAgent     = "nebu (+https://github.com/lotekrelay/nebu)"
 	dialTimeout   = 30 * time.Second
 	headerTimeout = 2 * time.Minute
 )

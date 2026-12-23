@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/sources"
 )
 
 func blobServer(t *testing.T, data []byte, failFirst *int32) (*httptest.Server, *int32) {

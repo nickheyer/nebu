@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/voices"
+	"github.com/lotekrelay/nebu/internal/voices"
 )
 
 // Names the header by which a request says whether the voice it is spoken in is kept for the caller's next one: no

@@ -1,6 +1,6 @@
 package blueprint
 
-import "github.com/nickheyer/nebu/pkg/formats/diffusion"
+import "github.com/lotekrelay/nebu/pkg/formats/diffusion"
 
 // Part identifies the component needed for a slot.
 type Part struct {

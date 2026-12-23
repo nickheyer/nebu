@@ -3,10 +3,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/nickheyer/nebu/releases/latest"><img src="https://img.shields.io/github/v/release/nickheyer/nebu?style=flat-square&label=release&labelColor=15171c&color=7fd9df" alt="Release"></a>
+  <a href="https://github.com/lotekrelay/nebu/releases/latest"><img src="https://img.shields.io/github/v/release/lotekrelay/nebu?style=flat-square&label=release&labelColor=15171c&color=7fd9df" alt="Release"></a>
   <a href="https://aur.archlinux.org/packages/nebu-bin"><img src="https://img.shields.io/aur/version/nebu-bin?style=flat-square&label=aur&labelColor=15171c&color=7fd9df" alt="AUR"></a>
-  <a href="https://github.com/nickheyer/nebu/pkgs/container/nebu"><img src="https://img.shields.io/badge/ghcr-latest%20%7C%20cuda%20%7C%20rocm-7fd9df?style=flat-square&labelColor=15171c" alt="Images"></a>
-  <a href="LICENSE-MIT"><img src="https://img.shields.io/github/license/nickheyer/nebu?style=flat-square&labelColor=15171c&color=7fd9df" alt="License"></a>
+  <a href="https://github.com/lotekrelay/nebu/pkgs/container/nebu"><img src="https://img.shields.io/badge/ghcr-latest%20%7C%20cuda%20%7C%20rocm-7fd9df?style=flat-square&labelColor=15171c" alt="Images"></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/github/license/lotekrelay/nebu?style=flat-square&labelColor=15171c&color=7fd9df" alt="License"></a>
 </p>
 
 <p align="center">Nebu manages model weights and inference runtimes. Named after the Nebuchadnezzar from The Matrix.</p>
@@ -40,17 +40,17 @@ systemctl --user enable --now nebu.service
 ```sh
 docker run -d --name nebu -p 127.0.0.1:8484:8484 \
   -v nebu:/var/lib/nebu -v nebu-cache:/var/cache/nebu \
-  ghcr.io/nickheyer/nebu
+  ghcr.io/lotekrelay/nebu
 
 docker run -d --name nebu -p 127.0.0.1:8484:8484 --gpus all \
   -v nebu:/var/lib/nebu -v nebu-cache:/var/cache/nebu \
-  ghcr.io/nickheyer/nebu:cuda
+  ghcr.io/lotekrelay/nebu:cuda
 ```
 
 ### Docker Compose
 
 ```sh
-git clone https://github.com/nickheyer/nebu && cd nebu
+git clone https://github.com/lotekrelay/nebu && cd nebu
 sudo install -d -o 10001 -g 10001 /srv/nebu /srv/nebu-cache && mkdir -p models
 
 docker compose up -d                                         # CPU
@@ -62,10 +62,10 @@ NEBU_RENDER_GID=$(getent group render | cut -d: -f3) \
 
 ### Binary
 
-Prebuilt binaries available for all platforms at [GitHub Releases](https://github.com/nickheyer/nebu/releases)
+Prebuilt binaries available for all platforms at [GitHub Releases](https://github.com/lotekrelay/nebu/releases)
 
 ```sh
-curl -fsSL https://api.github.com/repos/nickheyer/nebu/releases/latest \
+curl -fsSL https://api.github.com/repos/lotekrelay/nebu/releases/latest \
   | grep -o 'https://[^"]*linux_amd64.tar.gz' | xargs curl -fsSL | tar -xz nebu
 ./nebu serve
 ```

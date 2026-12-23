@@ -3,8 +3,8 @@ package probes
 import (
 	"context"
 
-	"github.com/nickheyer/nebu/pkg/host"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/host"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Unified memory from sysctl on Apple silicon, one pool the CPU and GPU share

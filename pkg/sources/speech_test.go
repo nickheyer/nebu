@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Search hits as the hub lists the models named: a model that answers in audio is speech by its task, its library

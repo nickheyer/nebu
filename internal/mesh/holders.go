@@ -5,8 +5,8 @@ import (
 	"sort"
 
 	"connectrpc.com/connect"
-	"github.com/nickheyer/nebu/internal/pull"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/pull"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // A member holding a model, with the connection to fetch its blobs

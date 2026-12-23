@@ -3,7 +3,7 @@ package chattemplate
 import (
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Endpoint labels carrying how the serving instance's template takes reasoning settings, wherever the endpoint is published or imported

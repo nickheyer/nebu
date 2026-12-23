@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/auth"
-	"github.com/nickheyer/nebu/internal/inspect"
-	"github.com/nickheyer/nebu/pkg/cache"
-	"github.com/nickheyer/nebu/pkg/formats/all"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/inspect"
+	"github.com/lotekrelay/nebu/pkg/cache"
+	"github.com/lotekrelay/nebu/pkg/formats/all"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/sources"
 )
 
 func fileServer(t *testing.T, token string) *httptest.Server {

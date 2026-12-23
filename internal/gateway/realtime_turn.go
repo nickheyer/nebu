@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/pkg/audio"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
 )
 
 // A request the session makes of the gateway as its caller, named so that a search for the session finds every one

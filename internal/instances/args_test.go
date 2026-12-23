@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/instances/fake"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/internal/instances/fake"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 // A slot manager holding one reservation and the runs handed to it to settle on

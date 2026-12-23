@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/internal/voices"
-	"github.com/nickheyer/nebu/pkg/audio"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/internal/voices"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 // Returns an in-process voices.Speech bridge backed directly by this gateway's route tables and caller-scoped client,

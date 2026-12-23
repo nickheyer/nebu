@@ -15,28 +15,28 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/nickheyer/nebu/internal/bench"
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/inspect"
-	"github.com/nickheyer/nebu/internal/installs"
-	"github.com/nickheyer/nebu/internal/instances"
-	"github.com/nickheyer/nebu/internal/instances/fake"
-	"github.com/nickheyer/nebu/internal/rpc/services"
-	"github.com/nickheyer/nebu/internal/slots"
-	"github.com/nickheyer/nebu/internal/tasks"
-	"github.com/nickheyer/nebu/internal/tools"
-	"github.com/nickheyer/nebu/pkg/archs"
-	"github.com/nickheyer/nebu/pkg/build"
-	"github.com/nickheyer/nebu/pkg/cache"
-	"github.com/nickheyer/nebu/pkg/descriptor"
-	"github.com/nickheyer/nebu/pkg/formats/all"
-	"github.com/nickheyer/nebu/pkg/host"
-	"github.com/nickheyer/nebu/pkg/precision"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/recipes"
-	"github.com/nickheyer/nebu/pkg/runtimes"
-	"github.com/nickheyer/nebu/pkg/sources"
-	"github.com/nickheyer/nebu/pkg/store"
+	"github.com/lotekrelay/nebu/internal/bench"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/inspect"
+	"github.com/lotekrelay/nebu/internal/installs"
+	"github.com/lotekrelay/nebu/internal/instances"
+	"github.com/lotekrelay/nebu/internal/instances/fake"
+	"github.com/lotekrelay/nebu/internal/rpc/services"
+	"github.com/lotekrelay/nebu/internal/slots"
+	"github.com/lotekrelay/nebu/internal/tasks"
+	"github.com/lotekrelay/nebu/internal/tools"
+	"github.com/lotekrelay/nebu/pkg/archs"
+	"github.com/lotekrelay/nebu/pkg/build"
+	"github.com/lotekrelay/nebu/pkg/cache"
+	"github.com/lotekrelay/nebu/pkg/descriptor"
+	"github.com/lotekrelay/nebu/pkg/formats/all"
+	"github.com/lotekrelay/nebu/pkg/host"
+	"github.com/lotekrelay/nebu/pkg/precision"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/recipes"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/store"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -1090,7 +1090,7 @@ func TestCallToolAcceptsJSONObjectSchema(t *testing.T) {
 		Arguments: map[string]any{
 			"name": "github__list_issues",
 			"arguments": map[string]any{
-				"owner": "nickheyer",
+				"owner": "lotekrelay",
 				"repo":  "nebu",
 				"limit": 5,
 			},
@@ -1100,7 +1100,7 @@ func TestCallToolAcceptsJSONObjectSchema(t *testing.T) {
 		t.Fatalf("call_tool with JSON object failed: res=%+v err=%v", res, err)
 	}
 	got := res.Content[0].(*mcp.TextContent).Text
-	if got != `{"owner":"nickheyer","repo":"nebu","limit":5}` {
+	if got != `{"owner":"lotekrelay","repo":"nebu","limit":5}` {
 		t.Fatalf("call_tool returned %q, want JSON object echo", got)
 	}
 }

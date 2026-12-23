@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 func TestValidateProfilePath(t *testing.T) {

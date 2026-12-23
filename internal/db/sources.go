@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Inserts or replaces a source with its settings

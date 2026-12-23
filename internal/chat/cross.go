@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Request fields only the anthropic protocol defines, read here and kept from a runtime speaking another protocol

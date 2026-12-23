@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/scheduling/internal/schedtest"
-	"github.com/nickheyer/nebu/pkg/scheduling/plugins/scorer"
-	"github.com/nickheyer/nebu/pkg/scheduling/plugins/throughput"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/scheduling/internal/schedtest"
+	"github.com/lotekrelay/nebu/pkg/scheduling/plugins/scorer"
+	"github.com/lotekrelay/nebu/pkg/scheduling/plugins/throughput"
 )
 
 func TestThroughputMeasuresDecodeRate(t *testing.T) {

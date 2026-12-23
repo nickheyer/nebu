@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Inserts or replaces a task and labels, keeping logs

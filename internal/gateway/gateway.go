@@ -11,27 +11,27 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nickheyer/nebu/internal/auth"
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/pkg/jinja"
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/internal/tools"
-	"github.com/nickheyer/nebu/internal/voices"
-	"github.com/nickheyer/nebu/pkg/cache"
-	"github.com/nickheyer/nebu/pkg/chattemplate"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	"github.com/nickheyer/nebu/pkg/events"
-	"github.com/nickheyer/nebu/pkg/flowcontrol"
-	"github.com/nickheyer/nebu/pkg/health"
-	"github.com/nickheyer/nebu/pkg/latency"
-	"github.com/nickheyer/nebu/pkg/metrics"
-	"github.com/nickheyer/nebu/pkg/outbound"
-	"github.com/nickheyer/nebu/pkg/prefixcache"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/requestcontrol"
-	"github.com/nickheyer/nebu/pkg/scheduling/framework"
-	"github.com/nickheyer/nebu/pkg/sources"
-	"github.com/nickheyer/nebu/pkg/telemetry"
+	"github.com/lotekrelay/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/pkg/jinja"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/internal/tools"
+	"github.com/lotekrelay/nebu/internal/voices"
+	"github.com/lotekrelay/nebu/pkg/cache"
+	"github.com/lotekrelay/nebu/pkg/chattemplate"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/events"
+	"github.com/lotekrelay/nebu/pkg/flowcontrol"
+	"github.com/lotekrelay/nebu/pkg/health"
+	"github.com/lotekrelay/nebu/pkg/latency"
+	"github.com/lotekrelay/nebu/pkg/metrics"
+	"github.com/lotekrelay/nebu/pkg/outbound"
+	"github.com/lotekrelay/nebu/pkg/prefixcache"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/requestcontrol"
+	"github.com/lotekrelay/nebu/pkg/scheduling/framework"
+	"github.com/lotekrelay/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/telemetry"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -347,7 +347,7 @@ func New(deps Deps) (*Gateway, error) {
 		defaults:   deps.VoiceDefaults,
 		holds:      newHolds(clock.Now),
 		metrics:    deps.Metrics,
-		tracer:     deps.Telemetry.Tracer("github.com/nickheyer/nebu/internal/gateway"),
+		tracer:     deps.Telemetry.Tracer("github.com/lotekrelay/nebu/internal/gateway"),
 		health:     deps.Health,
 		log:        deps.Logger,
 		clock:      clock,

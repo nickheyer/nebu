@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     test -s web/nebu/dist/index.html && \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -mod=readonly \
-      -ldflags "-s -w -X github.com/nickheyer/nebu/internal/cli.releaseVersion=$NEBU_VERSION -X github.com/nickheyer/nebu/internal/cli.releaseCommit=$NEBU_COMMIT" \
+      -ldflags "-s -w -X github.com/lotekrelay/nebu/internal/cli.releaseVersion=$NEBU_VERSION -X github.com/lotekrelay/nebu/internal/cli.releaseCommit=$NEBU_COMMIT" \
       -o /out/nebu ./cmd/nebu
 
 FROM docker:28-cli AS docker-cli

@@ -1,6 +1,6 @@
 package scrape
 
-import "github.com/nickheyer/nebu/pkg/datalayer"
+import "github.com/lotekrelay/nebu/pkg/datalayer"
 
 // Runtime names the capabilities table is keyed by
 const (

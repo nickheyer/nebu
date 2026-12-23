@@ -1,7 +1,7 @@
 package runtimes
 
 import (
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // An NVIDIA GPU a seat holds, with the driver index ggml and CUDA name it by

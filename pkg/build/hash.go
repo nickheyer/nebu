@@ -6,9 +6,9 @@ import (
 	"sort"
 	"strings"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/recipes"
-	"github.com/nickheyer/nebu/pkg/text"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/recipes"
+	"github.com/lotekrelay/nebu/pkg/text"
 )
 
 const idLength = 16

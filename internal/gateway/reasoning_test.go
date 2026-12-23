@@ -12,12 +12,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/jinja"
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/pkg/chattemplate"
-	"github.com/nickheyer/nebu/pkg/datalayer"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/transcode/vllm"
+	"github.com/lotekrelay/nebu/pkg/jinja"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/pkg/chattemplate"
+	"github.com/lotekrelay/nebu/pkg/datalayer"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/transcode/vllm"
 )
 
 // The production template, taking xhigh, medium and low with xhigh by default and raising on any other level

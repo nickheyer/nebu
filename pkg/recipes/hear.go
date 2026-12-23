@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 // Compiles nebu's transcription server and fetches ONNX Runtime's shared library
@@ -18,9 +18,9 @@ func (NebuHear) Description() string {
 
 func (NebuHear) Source() Source {
 	return Source{
-		Releases: "nickheyer/nebu",
+		Releases: "lotekrelay/nebu",
 		Archive: func(ref string) string {
-			return "https://github.com/nickheyer/nebu/archive/" + ref + ".tar.gz"
+			return "https://github.com/lotekrelay/nebu/archive/" + ref + ".tar.gz"
 		},
 	}
 }

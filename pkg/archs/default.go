@@ -1,7 +1,7 @@
 package archs
 
 import (
-	"github.com/nickheyer/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats"
 )
 
 // The cache a header describes by itself: full on each attention layer, a sliding window on the layers it marks

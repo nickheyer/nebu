@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/pkg/archs"
-	"github.com/nickheyer/nebu/pkg/estimate"
-	"github.com/nickheyer/nebu/pkg/estimate/mesh"
-	"github.com/nickheyer/nebu/pkg/formats/diffusion"
-	"github.com/nickheyer/nebu/pkg/perf"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/runtimes"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/pkg/archs"
+	"github.com/lotekrelay/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/estimate/mesh"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusion"
+	"github.com/lotekrelay/nebu/pkg/perf"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/runtimes"
 )
 
 const (

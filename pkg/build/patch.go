@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nickheyer/nebu/pkg/archive"
+	"github.com/lotekrelay/nebu/pkg/archive"
 )
 
 // Returned when a hunk matches neither old nor new text

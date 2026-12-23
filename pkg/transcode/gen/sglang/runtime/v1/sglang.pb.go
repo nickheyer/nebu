@@ -3420,8 +3420,8 @@ const file_sglang_runtime_v1_sglang_proto_rawDesc = "" +
 	"\x06Rerank\x12 .sglang.runtime.v1.OpenAIRequest\x1a!.sglang.runtime.v1.OpenAIResponse\x12_\n" +
 	"\fStartProfile\x12&.sglang.runtime.v1.StartProfileRequest\x1a'.sglang.runtime.v1.StartProfileResponse\x12\\\n" +
 	"\vStopProfile\x12%.sglang.runtime.v1.StopProfileRequest\x1a&.sglang.runtime.v1.StopProfileResponse\x12j\n" +
-	"\x15UpdateWeightsFromDisk\x12'.sglang.runtime.v1.UpdateWeightsRequest\x1a(.sglang.runtime.v1.UpdateWeightsResponseB\xd3\x01\n" +
-	"\x15com.sglang.runtime.v1B\vSglangProtoP\x01ZGgithub.com/nickheyer/nebu/pkg/transcode/gen/sglang/runtime/v1;runtimev1\xa2\x02\x03SRX\xaa\x02\x11Sglang.Runtime.V1\xca\x02\x11Sglang\\Runtime\\V1\xe2\x02\x1dSglang\\Runtime\\V1\\GPBMetadata\xea\x02\x13Sglang::Runtime::V1b\x06proto3"
+	"\x15UpdateWeightsFromDisk\x12'.sglang.runtime.v1.UpdateWeightsRequest\x1a(.sglang.runtime.v1.UpdateWeightsResponseB\xd4\x01\n" +
+	"\x15com.sglang.runtime.v1B\vSglangProtoP\x01ZHgithub.com/lotekrelay/nebu/pkg/transcode/gen/sglang/runtime/v1;runtimev1\xa2\x02\x03SRX\xaa\x02\x11Sglang.Runtime.V1\xca\x02\x11Sglang\\Runtime\\V1\xe2\x02\x1dSglang\\Runtime\\V1\\GPBMetadata\xea\x02\x13Sglang::Runtime::V1b\x06proto3"
 
 var (
 	file_sglang_runtime_v1_sglang_proto_rawDescOnce sync.Once

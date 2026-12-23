@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/estimate"
+	"github.com/lotekrelay/nebu/pkg/estimate"
 )
 
 // The help of a fit tool that prints sizes, as far as the flags a projection may pass

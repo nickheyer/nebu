@@ -7,14 +7,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/archs"
-	"github.com/nickheyer/nebu/pkg/descriptor"
-	"github.com/nickheyer/nebu/pkg/formats"
-	"github.com/nickheyer/nebu/pkg/formats/diffusion"
-	"github.com/nickheyer/nebu/pkg/formats/safetensors"
-	"github.com/nickheyer/nebu/pkg/precision"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
-	"github.com/nickheyer/nebu/pkg/sources"
+	"github.com/lotekrelay/nebu/pkg/archs"
+	"github.com/lotekrelay/nebu/pkg/descriptor"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusion"
+	"github.com/lotekrelay/nebu/pkg/formats/safetensors"
+	"github.com/lotekrelay/nebu/pkg/precision"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/sources"
 )
 
 func header(names ...string) []byte {

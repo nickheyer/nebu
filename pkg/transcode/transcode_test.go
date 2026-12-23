@@ -16,7 +16,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	vllmpb "github.com/nickheyer/nebu/pkg/transcode/gen/vllm"
+	vllmpb "github.com/lotekrelay/nebu/pkg/transcode/gen/vllm"
 )
 
 func TestHTTPStatus(t *testing.T) {

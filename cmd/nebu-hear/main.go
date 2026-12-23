@@ -16,10 +16,10 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nickheyer/nebu/pkg/asr"
-	"github.com/nickheyer/nebu/pkg/audio"
-	"github.com/nickheyer/nebu/pkg/hear"
-	"github.com/nickheyer/nebu/pkg/proc"
+	"github.com/lotekrelay/nebu/pkg/asr"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	"github.com/lotekrelay/nebu/pkg/hear"
+	"github.com/lotekrelay/nebu/pkg/proc"
 )
 
 var releaseVersion string

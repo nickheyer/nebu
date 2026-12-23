@@ -4,8 +4,8 @@ package main
 import (
 	"os"
 
-	"github.com/nickheyer/nebu/internal/cli"
-	"github.com/nickheyer/nebu/pkg/proc"
+	"github.com/lotekrelay/nebu/internal/cli"
+	"github.com/lotekrelay/nebu/pkg/proc"
 )
 
 func main() {

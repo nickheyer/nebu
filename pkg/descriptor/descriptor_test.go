@@ -4,12 +4,12 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/nickheyer/nebu/pkg/archs"
-	"github.com/nickheyer/nebu/pkg/formats"
-	"github.com/nickheyer/nebu/pkg/formats/all"
-	"github.com/nickheyer/nebu/pkg/formats/diffusion"
-	"github.com/nickheyer/nebu/pkg/precision"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/pkg/archs"
+	"github.com/lotekrelay/nebu/pkg/formats"
+	"github.com/lotekrelay/nebu/pkg/formats/all"
+	"github.com/lotekrelay/nebu/pkg/formats/diffusion"
+	"github.com/lotekrelay/nebu/pkg/precision"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 )
 
 func builder(t *testing.T) *Builder {

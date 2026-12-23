@@ -7,7 +7,7 @@ import "google/protobuf/timestamp.proto";
 import "nebu/v1/host.proto";
 import "nebu/v1/model.proto";
 
-option go_package = "github.com/nickheyer/nebu/pkg/proto/nebu/v1;nebuv1";
+option go_package = "github.com/lotekrelay/nebu/pkg/proto/nebu/v1;nebuv1";
 
 // Model distribution strategy across mesh nodes.
 enum Shape {

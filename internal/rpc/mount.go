@@ -3,8 +3,8 @@ package rpc
 import (
 	"net/http"
 
-	"github.com/nickheyer/nebu/internal/auth"
-	"github.com/nickheyer/nebu/pkg/store"
+	"github.com/lotekrelay/nebu/internal/auth"
+	"github.com/lotekrelay/nebu/pkg/store"
 )
 
 // Mounts the paths members use between themselves on a mux built outside the daemon's handler:

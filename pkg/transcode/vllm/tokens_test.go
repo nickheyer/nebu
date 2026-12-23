@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	vllmpb "github.com/nickheyer/nebu/pkg/transcode/gen/vllm"
+	vllmpb "github.com/lotekrelay/nebu/pkg/transcode/gen/vllm"
 	"google.golang.org/protobuf/proto"
 )
 

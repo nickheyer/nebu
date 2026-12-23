@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/bwmarrin/discordgo"
-	"github.com/nickheyer/nebu/internal/db"
-	"github.com/nickheyer/nebu/internal/gateway"
-	"github.com/nickheyer/nebu/internal/pools"
-	"github.com/nickheyer/nebu/pkg/events"
-	v1 "github.com/nickheyer/nebu/pkg/proto/nebu/v1"
+	"github.com/lotekrelay/nebu/internal/db"
+	"github.com/lotekrelay/nebu/internal/gateway"
+	"github.com/lotekrelay/nebu/internal/pools"
+	"github.com/lotekrelay/nebu/pkg/events"
+	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
@@ -542,7 +542,7 @@ func probeToken(ctx context.Context, token string) (*v1.ProbeBotTokenResponse, e
 	if err != nil {
 		return nil, err
 	}
-	s.UserAgent = "nebu (https://github.com/nickheyer/nebu)"
+	s.UserAgent = "nebu (https://github.com/lotekrelay/nebu)"
 	user, err := s.User("@me", discordgo.WithContext(ctx))
 	if err != nil {
 		return nil, fmt.Errorf("discord refused the token: %s", describeREST(err))

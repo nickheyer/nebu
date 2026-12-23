@@ -15,9 +15,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nickheyer/nebu/internal/chat"
-	"github.com/nickheyer/nebu/pkg/audio"
-	"github.com/nickheyer/nebu/pkg/proc"
+	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/pkg/audio"
+	"github.com/lotekrelay/nebu/pkg/proc"
 )
 
 // What a request gives a model to make an image or a video from: pictures, videos and sound. A runtime takes a

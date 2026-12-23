@@ -4,10 +4,10 @@ managed:
   override:
     - file_option: go_package
       path: vllm
-      value: github.com/nickheyer/nebu/pkg/transcode/gen/vllm;vllmpb
+      value: github.com/lotekrelay/nebu/pkg/transcode/gen/vllm;vllmpb
     - file_option: go_package
       path: sglang/runtime/v1
-      value: github.com/nickheyer/nebu/pkg/transcode/gen/sglang/runtime/v1;runtimev1
+      value: github.com/lotekrelay/nebu/pkg/transcode/gen/sglang/runtime/v1;runtimev1
 plugins:
   - local: protoc-gen-go
     out: ../../pkg/transcode/gen
