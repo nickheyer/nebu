@@ -1,7 +1,9 @@
 package proc
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"sort"
 )
 
@@ -28,6 +30,12 @@ func ListeningPorts(pid int) ([]int, error) {
 	for _, p := range members {
 		ports, err := listeningPorts(p)
 		if err != nil {
+			// Skip descendants we cannot inspect (e.g., non-dumpable/capability-bearing
+			// subprocesses or a PID reused by another user) while still surfacing errors
+			// on the requested root pid itself.
+			if p != pid && errors.Is(err, os.ErrPermission) {
+				continue
+			}
 			return nil, err
 		}
 		for _, port := range ports {

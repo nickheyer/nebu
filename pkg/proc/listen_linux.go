@@ -4,10 +4,17 @@ package proc
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
+
+func isGone(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ESRCH)
+}
 
 // The TCP listen state in the proc net tables
 const tcpListen = "0A"
@@ -22,7 +29,7 @@ func listeningIn(root string, pid int) ([]int, error) {
 	dir := root + "/" + strconv.Itoa(pid)
 	entries, err := os.ReadDir(dir + "/fd")
 	if err != nil {
-		if os.IsNotExist(err) {
+		if isGone(err) {
 			return nil, nil
 		}
 		return nil, err
@@ -55,7 +62,7 @@ func listeningIn(root string, pid int) ([]int, error) {
 func listeningInTable(path string, inodes map[string]bool) ([]int, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if isGone(err) {
 			return nil, nil
 		}
 		return nil, err
@@ -78,5 +85,8 @@ func listeningInTable(path string, inodes map[string]bool) ([]int, error) {
 		}
 		out = append(out, int(port))
 	}
-	return out, scanner.Err()
+	if err := scanner.Err(); err != nil && !isGone(err) {
+		return nil, err
+	}
+	return out, nil
 }
