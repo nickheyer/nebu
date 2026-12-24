@@ -529,3 +529,26 @@ func TestSlotAffinityPersistsAndValidates(t *testing.T) {
 		t.Fatalf("expected cleared affinity to be nil, got %+v", updated.GetAffinity())
 	}
 }
+
+func TestSlotPreparingStateFromOccupant(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newSlotNode(t, ctx)
+	s, err := n.slots.Create(ctx, &v1.CreateSlotRequest{Name: "custom-prep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.slots.OnInstance(&v1.Instance{
+		Id:             "inst-prep",
+		SlotId:         s.GetId(),
+		State:          v1.InstanceState_INSTANCE_STATE_PREPARING,
+		DesiredRunning: true,
+	})
+	got := n.slot(t, s.GetId())
+	if got.GetState() != v1.SlotState_SLOT_STATE_PREPARING {
+		t.Fatalf("slot state = %v, want SLOT_STATE_PREPARING", got.GetState())
+	}
+	if cond := instances.ConditionOf(got.GetConditions(), CondReady); cond == nil || cond.GetReason() != "OccupantPreparing" {
+		t.Fatalf("slot Ready condition = %+v, want OccupantPreparing", cond)
+	}
+}

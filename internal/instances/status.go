@@ -8,6 +8,7 @@ import (
 // Condition types an instance reports
 const (
 	CondScheduled = "Scheduled"
+	CondPrepared  = "Prepared"
 	CondLaunched  = "Launched"
 	CondReady     = "Ready"
 	CondHealthy   = "Healthy"
@@ -20,6 +21,9 @@ const (
 const (
 	ReasonPlanned        = "Planned"
 	ReasonPlanFailed     = "PlanFailed"
+	ReasonPreparing      = "Preparing"
+	ReasonPrepared       = "Prepared"
+	ReasonPrepareFailed  = "PrepareFailed"
 	ReasonLaunching      = "Launching"
 	ReasonRunning        = "ProcessRunning"
 	ReasonLaunchFailed   = "LaunchFailed"

@@ -1457,7 +1457,7 @@ func slotIsLive(s *v1.Slot, occ *v1.Instance) bool {
 		return true
 	}
 	switch s.GetState() {
-	case v1.SlotState_SLOT_STATE_STARTING, v1.SlotState_SLOT_STATE_READY, v1.SlotState_SLOT_STATE_IDLE, v1.SlotState_SLOT_STATE_SWAPPING, v1.SlotState_SLOT_STATE_DRAINING:
+	case v1.SlotState_SLOT_STATE_PREPARING, v1.SlotState_SLOT_STATE_STARTING, v1.SlotState_SLOT_STATE_READY, v1.SlotState_SLOT_STATE_IDLE, v1.SlotState_SLOT_STATE_SWAPPING, v1.SlotState_SLOT_STATE_DRAINING:
 		return true
 	}
 	return s.GetFormationId() != ""

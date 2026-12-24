@@ -210,3 +210,76 @@ func TestManagerDropInWatchPutDeleteAndJailedFiles(t *testing.T) {
 		t.Fatal("deleted custom runtime still in registry")
 	}
 }
+
+func TestYAMLCodecLifecyclePrepareAndPreview(t *testing.T) {
+	raw := `
+id: flito-runtime
+name: FLiTo Service
+launch:
+  driver: process
+  command: "{{.StateDir}}/.venv/bin/python"
+  args: ["{{.BundleDir}}/server.py", "--port", "{{.Port}}"]
+  model: none
+ports:
+  - name: api
+    protocol: http
+expose:
+  - port: api
+    http_path: /flito
+lifecycle:
+  prepare:
+    command: "{{.BundleDir}}/bootstrap.sh"
+    args: ["--locked"]
+    once: false
+    timeout_ms: 5400000
+    marker: "{{.StateDir}}/.bootstrapped"
+    env:
+      PIXI_HOME: "{{.StateDir}}/.pixi"
+  health:
+    port: api
+    http_path: /health
+    startup_timeout_ms: 120000
+`
+	spec, err := ParseYAML([]byte(raw))
+	if err != nil {
+		t.Fatalf("ParseYAML: %v", err)
+	}
+	prep := spec.GetLifecycle().GetPrepare()
+	if prep == nil || prep.GetCommand() != "{{.BundleDir}}/bootstrap.sh" || prep.GetTimeoutMs() != 5400000 || prep.Once == nil || prep.GetOnce() {
+		t.Fatalf("unexpected prepare spec: %+v", prep)
+	}
+	if h := spec.GetLifecycle().GetHealth(); h == nil || h.GetStartupTimeoutMs() != 120000 || h.GetHttpPath() != "/health" {
+		t.Fatalf("unexpected health spec: %+v", h)
+	}
+	marshaled, err := MarshalYAML(spec)
+	if err != nil {
+		t.Fatalf("MarshalYAML: %v", err)
+	}
+	if !strings.Contains(string(marshaled), "once: false") || !strings.Contains(string(marshaled), "startup_timeout_ms: 120000") {
+		t.Fatalf("unexpected marshaled yaml:\n%s", string(marshaled))
+	}
+
+	reg, err := runtimes.New(runtimes.All())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := &Manager{
+		Dir:      t.TempDir(),
+		StateDir: t.TempDir(),
+		Runtimes: reg,
+		Events:   events.New(),
+	}
+	prev, err := mgr.Preview(context.Background(), &v1.PreviewCustomRuntimeRequest{
+		RawYaml:  raw,
+		SlotName: "flito",
+	})
+	if err != nil || !prev.GetValid() {
+		t.Fatalf("Preview failed: prev=%+v err=%v", prev, err)
+	}
+	if len(prev.GetPrepareCommand()) < 2 || prev.GetPrepareCommand()[1] != "--locked" {
+		t.Fatalf("unexpected prepare preview command: %v", prev.GetPrepareCommand())
+	}
+	if prev.GetPrepareEnv()["NEBU_LIFECYCLE_PHASE"] != "prepare" || !strings.HasSuffix(prev.GetPrepareEnv()["PIXI_HOME"], "/.pixi") {
+		t.Fatalf("unexpected prepare preview env: %+v", prev.GetPrepareEnv())
+	}
+}

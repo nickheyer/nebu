@@ -274,6 +274,8 @@ func (m *Manager) reconcileSlot(ctx context.Context, s *v1.Slot) {
 // The slot state an occupant's state puts the slot in
 func stateOf(in *v1.Instance) v1.SlotState {
 	switch in.GetState() {
+	case v1.InstanceState_INSTANCE_STATE_PREPARING:
+		return v1.SlotState_SLOT_STATE_PREPARING
 	case v1.InstanceState_INSTANCE_STATE_READY:
 		return v1.SlotState_SLOT_STATE_READY
 	case v1.InstanceState_INSTANCE_STATE_IDLE:
@@ -514,6 +516,8 @@ func (m *Manager) statusLocked(s *v1.Slot) {
 		} else {
 			set(CondReady, true, "OldOccupantServing", "")
 		}
+	case v1.SlotState_SLOT_STATE_PREPARING:
+		set(CondReady, false, "OccupantPreparing", "")
 	case v1.SlotState_SLOT_STATE_STARTING:
 		set(CondReady, false, "OccupantStarting", "")
 	case v1.SlotState_SLOT_STATE_IDLE:

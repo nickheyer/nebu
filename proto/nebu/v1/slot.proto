@@ -26,6 +26,8 @@ enum SlotState {
   SLOT_STATE_IDLE = 7;
   // Stopped by request. Keeps launch settings for the next start and does not restart automatically.
   SLOT_STATE_STOPPED = 8;
+  // Occupant is running pre-launch preparation before starting.
+  SLOT_STATE_PREPARING = 9;
 }
 
 // Another public name a slot answers to

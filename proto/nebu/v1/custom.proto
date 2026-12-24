@@ -156,7 +156,31 @@ message CustomProbe {
   uint32 process_ms = 10;
   uint32 interval_ms = 11;
   uint32 slow_after_ms = 12;
+  // Per-attempt probe request or execution timeout in milliseconds (default 2000).
   uint32 timeout_ms = 13;
+  // Overall readiness deadline in milliseconds before failing startup. Zero waits while the process stays alive.
+  uint32 startup_timeout_ms = 14;
+}
+
+// Pre-launch preparation hook executed before starting the runtime server process.
+message CustomPrepare {
+  // Executable path or command template (e.g. "{{.BundleDir}}/bootstrap.sh", "/bin/sh").
+  string command = 1;
+  // Command arguments rendered as Go templates over ArgScope.
+  repeated string args = 2;
+  // Working directory template (defaults to launch.workdir, then state dir, then bundle dir).
+  string workdir = 3;
+  // Additional environment variables merged over launch.env and rendered as Go templates.
+  map<string, string> env = 4;
+  // When true (default when unset), skip subsequent runs once a previous prepare succeeded.
+  optional bool once = 5;
+  // Maximum duration in milliseconds before cancelling preparation (default 3600000 / 1 hour).
+  uint32 timeout_ms = 6;
+  // Optional sentinel file path template checked and written when once is true.
+  // Defaults to "<state_dir>/.nebu-prepared/.prepared".
+  string marker = 7;
+  // Optional execution backend override (process or container). Defaults to launch.driver.
+  CustomLaunchDriver driver = 8;
 }
 
 // Graceful shutdown method before falling back to process termination.
@@ -198,6 +222,11 @@ message CustomLifecycle {
   string metrics_port = 8;
   // Optional memory reservation hint in bytes for co-resident slot planning.
   uint64 reserve_bytes = 9;
+  // Optional pre-launch preparation phase executed before starting the server process.
+  CustomPrepare prepare = 10;
+  // Optional overall readiness deadline in milliseconds before failing startup.
+  // Zero waits while the process stays alive.
+  uint32 startup_timeout_ms = 11;
 }
 
 // One declarative callable operation exposed as a tool and in the UI runner.
@@ -353,6 +382,8 @@ message PreviewCustomRuntimeResponse {
   map<string, string> env = 5;
   map<string, uint32> ports = 6;
   CustomRuntimeSpec resolved = 7;
+  repeated string prepare_command = 8;
+  map<string, string> prepare_env = 9;
 }
 
 message ListRuntimeFilesRequest {

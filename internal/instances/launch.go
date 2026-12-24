@@ -139,7 +139,7 @@ func (m *Manager) Preview(ctx context.Context, req *v1.RunRequest) ([]string, ma
 			input.Port = input.Ports[firstPortName(spec)]
 		}
 	}
-	if p.stored != nil && p.rt.Prepares(p.stored.GetFormatId()) && input.Artifacts["prepared_dir"] != "" {
+	if p.stored != nil && !runtimes.IsOpaque(p.rt) && p.rt.Prepares(p.stored.GetFormatId()) && input.Artifacts["prepared_dir"] != "" {
 		launchArtifacts := maps.Clone(input.Artifacts)
 		launchArtifacts["weights_dir"] = input.Artifacts["prepared_dir"]
 		input.Artifacts = launchArtifacts
@@ -480,32 +480,64 @@ func (m *Manager) hostRSS(rec *v1.Instance, handle launch.Handle) uint64 {
 	return total
 }
 
+type prepareOptions struct {
+	once     bool
+	marker   string
+	cleanDir string
+	timeout  time.Duration
+}
+
 // Runs the runtime's preparation command, its output becoming the instance log until the runtime starts
 func (m *Manager) runPrepare(ctx context.Context, h *tasks.Handle, in *instance, prep *runtimes.Command, dir, prepDir string, timeout time.Duration) error {
-	marker := filepath.Join(prepDir, ".prepared")
-	if _, err := os.Stat(marker); err == nil {
-		h.Logf("prepared earlier at %s", prepDir)
-		return nil
+	return m.runPrepareStep(ctx, h, in, prep, dir, prepareOptions{
+		once:     true,
+		marker:   filepath.Join(prepDir, ".prepared"),
+		cleanDir: prepDir,
+		timeout:  timeout,
+	})
+}
+
+func (m *Manager) runPrepareStep(ctx context.Context, h *tasks.Handle, in *instance, prep *runtimes.Command, dir string, opts prepareOptions) error {
+	gen := in.snapshot().GetGeneration()
+	if opts.once && opts.marker != "" {
+		if _, err := os.Stat(opts.marker); err == nil {
+			h.Logf("prepare: already completed (%s)", opts.marker)
+			in.update(func(r *v1.Instance) {
+				r.Conditions = SetCondition(r.Conditions, CondPrepared, true, ReasonPrepared, "cached", gen)
+			})
+			return nil
+		}
 	}
-	if err := os.RemoveAll(prepDir); err != nil {
-		return err
+	if opts.cleanDir != "" {
+		if err := os.RemoveAll(opts.cleanDir); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(opts.cleanDir, 0o755); err != nil {
+			return err
+		}
 	}
-	if err := os.MkdirAll(prepDir, 0o755); err != nil {
-		return err
-	}
+	timeout := opts.timeout
 	if timeout <= 0 {
 		timeout = defaultPrepareTimeout
 	}
+	in.update(func(r *v1.Instance) {
+		r.State = v1.InstanceState_INSTANCE_STATE_PREPARING
+		r.Conditions = SetCondition(r.Conditions, CondPrepared, false, ReasonPreparing, "", gen)
+		r.Conditions = SetCondition(r.Conditions, CondLaunched, false, ReasonPreparing, "", gen)
+		r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonPreparing, "", gen)
+	})
 	h.Progress(0, 0, "preparing")
-	h.Logf("prepare: %s %s", prep.Command, strings.Join(redact.Args(prep.Args), " "))
+	if len(prep.Args) > 0 {
+		h.Logf("prepare: %s %s", prep.Command, strings.Join(redact.Args(prep.Args), " "))
+	} else {
+		h.Logf("prepare: %s", prep.Command)
+	}
+	start := time.Now()
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(pctx, prep.Command, prep.Args...)
 	cmd.Dir = dir
-	cmd.Env = proc.Environ()
-	for k, v := range prep.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = mergeEnv(proc.Environ(), prep.Env)
 	if err := os.MkdirAll(filepath.Dir(m.logPath(in.id())), 0o755); err != nil {
 		return err
 	}
@@ -541,12 +573,69 @@ func (m *Manager) runPrepare(ctx context.Context, h *tasks.Handle, in *instance,
 	}
 	log.Close()
 	if err != nil {
-		os.RemoveAll(prepDir)
+		if opts.cleanDir != "" {
+			os.RemoveAll(opts.cleanDir)
+		}
+		if ctx.Err() != nil {
+			h.Logf("stop requested during prepare")
+			return errStopped
+		}
+		if pctx.Err() == context.DeadlineExceeded {
+			err = fmt.Errorf("timed out after %s: %w", timeout, err)
+		}
+		in.update(func(r *v1.Instance) {
+			r.Conditions = SetCondition(r.Conditions, CondPrepared, false, ReasonPrepareFailed, err.Error(), gen)
+		})
 		err = m.launchError(in, fmt.Errorf("prepare: %w", err))
 		logHits(h, in)
 		return err
 	}
-	return os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644)
+	if opts.once && opts.marker != "" {
+		if _, statErr := os.Stat(opts.marker); errors.Is(statErr, os.ErrNotExist) {
+			if mkErr := os.MkdirAll(filepath.Dir(opts.marker), 0o755); mkErr != nil {
+				return fmt.Errorf("create prepare marker dir: %w", mkErr)
+			}
+			if wErr := os.WriteFile(opts.marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o644); wErr != nil {
+				return fmt.Errorf("write prepare marker: %w", wErr)
+			}
+		}
+	}
+	elapsed := time.Since(start).Round(time.Millisecond)
+	h.Logf("prepare completed in %s", elapsed)
+	in.mu.Lock()
+	in.ended = fmt.Sprintf("prepare completed (%s)", elapsed)
+	in.mu.Unlock()
+	in.update(func(r *v1.Instance) {
+		r.State = v1.InstanceState_INSTANCE_STATE_STARTING
+		r.Conditions = SetCondition(r.Conditions, CondPrepared, true, ReasonPrepared, fmt.Sprintf("completed in %s", elapsed), gen)
+		r.Conditions = SetCondition(r.Conditions, CondLaunched, false, ReasonLaunching, "", gen)
+		r.Conditions = SetCondition(r.Conditions, CondReady, false, ReasonStarting, "", gen)
+	})
+	return nil
+}
+
+func mergeEnv(base []string, overrides map[string]string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, kv := range base {
+		if name, _, ok := strings.Cut(kv, "="); ok {
+			if _, replaced := overrides[name]; replaced {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	keys := make([]string, 0, len(overrides))
+	for k := range overrides {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+overrides[k])
+	}
+	return out
 }
 
 // Polls every rank's health while the processes live, warning when slow, and stops them when the attempt is cancelled
@@ -1046,7 +1135,8 @@ func (m *Manager) adopt(ctx context.Context, in *instance) {
 			}
 			hosts[pb.GetName()] = h
 		}
-		in.setCustomRuntime(spec, ports, hosts, rec.GetInventory().GetCustom().GetStateDir(), nil)
+		workDir := rec.GetInventory().GetCustom().GetStateDir()
+		in.setCustomRuntime(spec, ports, hosts, workDir, nil)
 		in.setHealth(customRoleHealth(spec))
 		if rec.GetState() == v1.InstanceState_INSTANCE_STATE_READY && in.customProbeOnce() {
 			if err := m.publish(ctx, in); err == nil {
@@ -1065,6 +1155,48 @@ func (m *Manager) adopt(ctx context.Context, in *instance) {
 				return
 			}
 		}
+		in.update(func(r *v1.Instance) {
+			r.State, r.ReadyAt = v1.InstanceState_INSTANCE_STATE_STARTING, nil
+		})
+		m.Log.Info("adopted custom instance still starting", "name", rec.GetName(), "pid", rec.GetPid())
+		bundleDir := rec.GetInventory().GetCustom().GetBundleDir()
+		adoptInput := runtimes.Launch{
+			Name:       rec.GetName(),
+			InstanceID: rec.GetId(),
+			SlotID:     rec.GetSlotId(),
+			BundleDir:  bundleDir,
+			StateDir:   workDir,
+			Ports:      maps.Clone(ports),
+		}
+		ephemeralPort := ""
+		for _, cp := range spec.GetPorts() {
+			if cp.GetBind() == v1.CustomBindMode_CUSTOM_BIND_MODE_EPHEMERAL && ports[cp.GetName()] == 0 {
+				ephemeralPort = cp.GetName()
+				break
+			}
+		}
+		first := in.startAttempt("adopt "+rec.GetName(), func(ctx context.Context, h *tasks.Handle) error {
+			h.Logf("adopted pid %d left running by the previous daemon", rec.GetPid())
+			if err := m.waitCustomReady(ctx, h, in, handle, spec, ports, hosts, ephemeralPort, adoptInput, workDir, nil); err != nil {
+				if !errors.Is(err, errStopped) {
+					err = m.launchError(in, err)
+					logHits(h, in)
+				}
+				return err
+			}
+			handle.Sync()
+			tpl, err := m.readTemplate(ctx, h.Logf, in)
+			if err != nil {
+				return m.abandon(h, in, handle, err)
+			}
+			if err := m.publish(ctx, in); err != nil {
+				return m.abandon(h, in, handle, err)
+			}
+			m.ready(h, in, rec.GetGeneration(), in.rt.Measure(handle.Log().Tail(0)), tpl)
+			return nil
+		})
+		in.startLoop(first, false)
+		return
 	}
 	in.setHealth(runtimes.RoleHealth{Kind: runtimes.HealthHTTP, Path: in.rt.Health().Path, Interval: in.rt.Health().Interval, SlowAfter: in.rt.Health().SlowAfter})
 	if rec.GetState() == v1.InstanceState_INSTANCE_STATE_READY && everyRankHealthy(rec, in.rt.Health().Path) {

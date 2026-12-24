@@ -77,12 +77,12 @@
 
 	function slotPhase(s: Slot): Phase | undefined {
 		if (s.state === SlotState.READY || s.state === SlotState.SWAPPING || s.state === SlotState.DRAINING) return 'running';
-		if (s.state === SlotState.STARTING) return 'pending';
+		if (s.state === SlotState.STARTING || s.state === SlotState.PREPARING) return 'pending';
 		return s.state === SlotState.FAILED ? 'failed' : undefined;
 	}
 
 	function instancePhase(i: Instance): Phase | undefined {
-		if (i.state === InstanceState.STARTING) return 'pending';
+		if (i.state === InstanceState.STARTING || i.state === InstanceState.PREPARING) return 'pending';
 		if (i.state === InstanceState.FAILED) return 'failed';
 		return i.state === InstanceState.STOPPED ? undefined : 'running';
 	}

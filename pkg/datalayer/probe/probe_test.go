@@ -208,3 +208,54 @@ func TestNoHealthPathTurnsUnhealthy(t *testing.T) {
 		t.Fatalf("message %q", health(store).Message)
 	}
 }
+
+func TestSkipOmitsEndpointFromProbing(t *testing.T) {
+	store := datalayer.NewStore()
+	store.PutPool(datalayer.Pool{ID: "p"})
+	store.UpsertEndpoint(datalayer.EndpointSpec{ID: "e", Pool: "p", Address: datalayer.Address{Host: "127.0.0.1", Port: 1}, Labels: map[string]string{"managed": "1"}, Ready: true})
+	store.UpsertEndpoint(datalayer.EndpointSpec{ID: "unmanaged", Pool: "p", Address: datalayer.Address{Host: "127.0.0.1", Port: 2}, Ready: true})
+
+	skipManaged := func(ep datalayer.Endpoint) bool { return ep.Labels()["managed"] == "1" }
+	src := New(store, StoreResolver(store), Options{Interval: 5 * time.Millisecond, Skip: skipManaged})
+	if err := src.Subscribe(NewCollector(2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.UpdateEndpoints([]datalayer.EndpointID{"e", "unmanaged"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer src.Stop()
+
+	// The non-skipped endpoint without a health path turns unhealthy, while the skipped endpoint
+	// stays selectable with no health attribute written.
+	eventually(t, "unmanaged unhealthy", func() bool {
+		ep, ok := store.Endpoint("unmanaged")
+		if !ok {
+			return false
+		}
+		h, ok := datalayer.Attribute[*datalayer.HealthState](ep, datalayer.CollectorHealth)
+		return ok && !h.Healthy
+	})
+	if h := health(store); h != nil {
+		t.Fatalf("skipped endpoint got health state %+v", h)
+	}
+	ep, _ := store.Endpoint("e")
+	if !datalayer.ReadyAndHealthy(ep) {
+		t.Fatal("skipped endpoint was not ready and healthy")
+	}
+
+	// Marking the previously unhealthy endpoint as skipped stops probing it and clears its stale health state.
+	store.UpsertEndpoint(datalayer.EndpointSpec{ID: "unmanaged", Pool: "p", Address: datalayer.Address{Host: "127.0.0.1", Port: 2}, Labels: map[string]string{"managed": "1"}, Ready: true})
+	if err := src.UpdateEndpoints([]datalayer.EndpointID{"e", "unmanaged"}); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := store.Endpoint("unmanaged")
+	if h, ok := datalayer.Attribute[*datalayer.HealthState](u, datalayer.CollectorHealth); ok {
+		t.Fatalf("newly skipped endpoint retained stale health %+v", h)
+	}
+	if !datalayer.ReadyAndHealthy(u) {
+		t.Fatal("newly skipped endpoint did not recover ReadyAndHealthy")
+	}
+}

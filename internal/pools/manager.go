@@ -259,7 +259,7 @@ func (m *Manager) sources(opts Options) (datalayer.Sources, error) {
 		col datalayer.Collector
 	}{
 		{m.metrics, scrape.Collector{}},
-		{probe.New(m.store, m.healthURL, probe.Options{Interval: opts.ProbeInterval, Dial: opts.Dial}), probe.NewCollector(probe.DefaultThreshold)},
+		{probe.New(m.store, m.healthURL, probe.Options{Interval: opts.ProbeInterval, Dial: opts.Dial, Skip: m.skipProbe}), probe.NewCollector(probe.DefaultThreshold)},
 		{catalog.New(m.store, catalog.StoreResolver(m.store), catalog.Options{Interval: opts.CatalogInterval, Dial: opts.Dial}), catalog.Collector{}},
 	} {
 		if err := reg.src.Subscribe(reg.col); err != nil {

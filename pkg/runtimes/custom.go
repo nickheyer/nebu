@@ -81,7 +81,162 @@ func NeedsInstall(rt Runtime, params map[string]string) bool {
 			return true
 		}
 	}
+	if prep := EffectiveCustomPrepare(spec); prep != nil {
+		if strings.Contains(prep.GetCommand(), ".Install.") {
+			return true
+		}
+		for _, a := range prep.GetArgs() {
+			if strings.Contains(a, ".Install.") {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// CustomHTTPHealthProbe returns the named port and normalized HTTP path for spec's
+// health probe, falling back to its readiness probe when lifecycle.health names no
+// probe target. It reports false when no HTTP health path is declared.
+func CustomHTTPHealthProbe(spec *v1.CustomRuntimeSpec) (portName, path string, ok bool) {
+	if spec == nil {
+		return "", "", false
+	}
+	lc := spec.GetLifecycle()
+	if lc == nil {
+		return "", "", false
+	}
+	probe := lc.GetHealth()
+	if !customProbeHasTarget(probe) {
+		probe = lc.GetReady()
+	}
+	hp := strings.TrimSpace(probe.GetHttpPath())
+	if hp == "" {
+		return "", "", false
+	}
+	if !strings.HasPrefix(hp, "/") {
+		hp = "/" + hp
+	}
+	return strings.TrimSpace(probe.GetPort()), hp, true
+}
+
+func customProbeHasTarget(p *v1.CustomProbe) bool {
+	if p == nil {
+		return false
+	}
+	return strings.TrimSpace(p.GetHttpPath()) != "" || p.GetTcp() || p.GetUdp() || p.GetGrpc() ||
+		p.GetLogMatch() != "" || len(p.GetExec()) > 0 || p.GetFile() != "" || p.GetProcessMs() > 0
+}
+
+// EffectiveCustomPrepare returns the resolved preparation hook for spec, preferring
+// lifecycle.prepare over the legacy launch.prepare_command fields, or nil when unset.
+func EffectiveCustomPrepare(spec *v1.CustomRuntimeSpec) *v1.CustomPrepare {
+	if spec == nil {
+		return nil
+	}
+	if prep := spec.GetLifecycle().GetPrepare(); prep != nil && strings.TrimSpace(prep.GetCommand()) != "" {
+		return proto.Clone(prep).(*v1.CustomPrepare)
+	}
+	if strings.TrimSpace(spec.GetLaunch().GetPrepareCommand()) != "" {
+		once := true
+		return &v1.CustomPrepare{
+			Command:   spec.GetLaunch().GetPrepareCommand(),
+			Args:      slices.Clone(spec.GetLaunch().GetPrepareArgs()),
+			TimeoutMs: spec.GetLaunch().GetPrepareTimeoutMs(),
+			Once:      &once,
+		}
+	}
+	return nil
+}
+
+// CustomPrepareOnce reports whether prep caches completion and skips subsequent runs.
+// Omitting once defaults to true.
+func CustomPrepareOnce(prep *v1.CustomPrepare) bool {
+	if prep == nil {
+		return false
+	}
+	if prep.Once == nil {
+		return true
+	}
+	return prep.GetOnce()
+}
+
+// RenderCustomPrepare renders the effective prepare hook for spec with full NEBU_*
+// environment variables, device pinning, launch/prepare env merging, and container support.
+// When once is enabled, it also returns the resolved sentinel marker path.
+func RenderCustomPrepare(spec *v1.CustomRuntimeSpec, declaredParams []*v1.Param, bundleDir string, in Launch) (*Command, string, error) {
+	prep := EffectiveCustomPrepare(spec)
+	if prep == nil {
+		return nil, "", nil
+	}
+	launch := spec.GetLaunch()
+	driver := prep.GetDriver()
+	if driver == v1.CustomLaunchDriver_CUSTOM_LAUNCH_DRIVER_UNSPECIFIED && launch != nil {
+		driver = launch.GetDriver()
+	}
+	mergedEnv := map[string]string{}
+	if launch != nil {
+		maps.Copy(mergedEnv, launch.GetEnv())
+	}
+	maps.Copy(mergedEnv, prep.GetEnv())
+	workDirTpl := strings.TrimSpace(prep.GetWorkdir())
+	if workDirTpl == "" && launch != nil {
+		workDirTpl = strings.TrimSpace(launch.GetWorkdir())
+	}
+	prepLaunch := &v1.CustomLaunchSpec{
+		Driver:  driver,
+		Command: prep.GetCommand(),
+		Args:    prep.GetArgs(),
+		Workdir: workDirTpl,
+		Env:     mergedEnv,
+	}
+	if launch != nil {
+		prepLaunch.Image = launch.GetImage()
+		prepLaunch.ContainerArgs = launch.GetContainerArgs()
+		prepLaunch.Mounts = launch.GetMounts()
+		prepLaunch.Gpu = launch.Gpu
+	}
+	prepSpec := &v1.CustomRuntimeSpec{
+		Id:     spec.GetId(),
+		Launch: prepLaunch,
+		Params: spec.GetParams(),
+	}
+	inCopy := in
+	inCopy.RuntimeEnv = maps.Clone(in.RuntimeEnv)
+	if inCopy.RuntimeEnv == nil {
+		inCopy.RuntimeEnv = map[string]string{}
+	}
+	inCopy.RuntimeEnv["NEBU_LIFECYCLE_PHASE"] = "prepare"
+	cmd, err := launchCustomSpecMode(prepSpec, declaredParams, bundleDir, inCopy, true)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := Extend(inCopy, cmd, ""); err != nil {
+		return nil, "", err
+	}
+
+	var markerPath string
+	if CustomPrepareOnce(prep) {
+		if rawMarker := strings.TrimSpace(prep.GetMarker()); rawMarker != "" {
+			inScope := inCopy
+			inScope.BundleDir = cmp.Or(bundleDir, in.BundleDir)
+			scope := ScopeOf(inScope, cmd)
+			rendered, err := RenderTemplate(rawMarker, scope)
+			if err != nil {
+				return nil, "", fmt.Errorf("%w: lifecycle.prepare.marker: %v", ErrParam, err)
+			}
+			markerPath = strings.TrimSpace(rendered)
+			if markerPath != "" && !filepath.IsAbs(markerPath) {
+				if base := cmp.Or(in.StateDir, cmd.WorkDir); base != "" {
+					markerPath = filepath.Join(base, markerPath)
+				}
+			}
+		} else if in.StateDir != "" {
+			markerPath = filepath.Join(in.StateDir, ".nebu-prepared", ".prepared")
+		} else if pd := in.Artifacts["prepared_dir"]; pd != "" {
+			markerPath = filepath.Join(pd, ".prepared")
+		}
+	}
+	return cmd, markerPath, nil
 }
 
 // Custom is the built-in ad-hoc black-box runtime configurable directly through slot params.
@@ -358,30 +513,16 @@ func (r *CustomSpecRuntime) Params() []*v1.Param {
 }
 
 func (r *CustomSpecRuntime) Prepares(_ string) bool {
-	return strings.TrimSpace(r.spec.GetLaunch().GetPrepareCommand()) != ""
+	return EffectiveCustomPrepare(r.spec) != nil
 }
 
 func (r *CustomSpecRuntime) Prepare(in Launch) (*Command, error) {
-	launch := r.spec.GetLaunch()
-	if strings.TrimSpace(launch.GetPrepareCommand()) == "" {
-		return nil, nil
-	}
-	prepSpec := &v1.CustomRuntimeSpec{
-		Id: r.spec.GetId(),
-		Launch: &v1.CustomLaunchSpec{
-			Driver:  v1.CustomLaunchDriver_CUSTOM_LAUNCH_DRIVER_PROCESS,
-			Command: launch.GetPrepareCommand(),
-			Args:    launch.GetPrepareArgs(),
-			Workdir: launch.GetWorkdir(),
-			Env:     launch.GetEnv(),
-		},
-		Params: r.spec.GetParams(),
-	}
-	return launchCustomSpec(prepSpec, r.Params(), r.bundleDir, in)
+	cmd, _, err := RenderCustomPrepare(r.spec, r.Params(), r.bundleDir, in)
+	return cmd, err
 }
 
 func (r *CustomSpecRuntime) PrepareTimeout() time.Duration {
-	if ms := r.spec.GetLaunch().GetPrepareTimeoutMs(); ms > 0 {
+	if ms := EffectiveCustomPrepare(r.spec).GetTimeoutMs(); ms > 0 {
 		return time.Duration(ms) * time.Millisecond
 	}
 	return time.Hour
@@ -415,10 +556,19 @@ func (r *CustomSpecRuntime) StopGrace() time.Duration {
 }
 
 func (r *CustomSpecRuntime) Metrics() *v1.MetricNames {
+	var out *v1.MetricNames
 	if m := r.spec.GetLifecycle().GetMetrics(); m != nil {
-		return proto.Clone(m).(*v1.MetricNames)
+		out = proto.Clone(m).(*v1.MetricNames)
 	}
-	return nil
+	if out.GetHealthPath() == "" {
+		if _, hp, ok := CustomHTTPHealthProbe(r.spec); ok {
+			if out == nil {
+				out = &v1.MetricNames{}
+			}
+			out.HealthPath = hp
+		}
+	}
+	return out
 }
 
 func (r *CustomSpecRuntime) AppProtocol(_ map[string]string) v1.AppProtocol {
@@ -515,6 +665,16 @@ func ValidateCustomSpec(spec *v1.CustomRuntimeSpec) (errs []string, warnings []s
 				errs = append(errs, fmt.Sprintf("launch.env.%s: %v", k, err))
 			}
 		}
+		if launch.GetPrepareCommand() != "" {
+			if _, err := argTemplate(launch.GetPrepareCommand()); err != nil {
+				errs = append(errs, fmt.Sprintf("launch.prepare_command: %v", err))
+			}
+		}
+		for i, a := range launch.GetPrepareArgs() {
+			if _, err := argTemplate(a); err != nil {
+				errs = append(errs, fmt.Sprintf("launch.prepare_args[%d]: %v", i, err))
+			}
+		}
 	}
 
 	portByName := map[string]*v1.CustomPort{}
@@ -570,7 +730,7 @@ func ValidateCustomSpec(spec *v1.CustomRuntimeSpec) (errs []string, warnings []s
 		}
 	}
 
-	checkProbe := func(label string, pr *v1.CustomProbe) {
+	checkProbe := func(label string, pr *v1.CustomProbe, lifecycleStartupMs uint32) {
 		if pr == nil {
 			return
 		}
@@ -587,10 +747,56 @@ func ValidateCustomSpec(spec *v1.CustomRuntimeSpec) (errs []string, warnings []s
 				errs = append(errs, fmt.Sprintf("%s.file: %v", label, err))
 			}
 		}
+		for i, part := range pr.GetExec() {
+			if _, err := argTemplate(part); err != nil {
+				errs = append(errs, fmt.Sprintf("%s.exec[%d]: %v", label, i, err))
+			}
+		}
+		if pr.GetTimeoutMs() > 0 && pr.GetStartupTimeoutMs() == 0 && lifecycleStartupMs == 0 {
+			hasIO := pr.GetHttpPath() != "" || pr.GetTcp() || pr.GetGrpc() || len(pr.GetExec()) > 0
+			if !hasIO && (pr.GetLogMatch() != "" || pr.GetFile() != "" || pr.GetProcessMs() > 0) {
+				warnings = append(warnings, fmt.Sprintf("%s.timeout_ms acts as startup_timeout_ms for non-network probes; prefer startup_timeout_ms", label))
+			} else if pr.GetTimeoutMs() > 30000 {
+				warnings = append(warnings, fmt.Sprintf("%s.timeout_ms (%dms) is a per-probe check timeout; set startup_timeout_ms (or lifecycle.prepare.timeout_ms for first-launch setup) to bound overall startup time", label, pr.GetTimeoutMs()))
+			}
+		}
 	}
 	if lc := spec.GetLifecycle(); lc != nil {
-		checkProbe("lifecycle.ready", lc.GetReady())
-		checkProbe("lifecycle.health", lc.GetHealth())
+		if prep := lc.GetPrepare(); prep != nil {
+			if strings.TrimSpace(prep.GetCommand()) == "" {
+				errs = append(errs, "lifecycle.prepare.command is required")
+			} else if _, err := argTemplate(prep.GetCommand()); err != nil {
+				errs = append(errs, fmt.Sprintf("lifecycle.prepare.command: %v", err))
+			}
+			for i, a := range prep.GetArgs() {
+				if _, err := argTemplate(a); err != nil {
+					errs = append(errs, fmt.Sprintf("lifecycle.prepare.args[%d]: %v", i, err))
+				}
+			}
+			if prep.GetWorkdir() != "" {
+				if _, err := argTemplate(prep.GetWorkdir()); err != nil {
+					errs = append(errs, fmt.Sprintf("lifecycle.prepare.workdir: %v", err))
+				}
+			}
+			if prep.GetMarker() != "" {
+				if _, err := argTemplate(prep.GetMarker()); err != nil {
+					errs = append(errs, fmt.Sprintf("lifecycle.prepare.marker: %v", err))
+				}
+			}
+			for k, v := range prep.GetEnv() {
+				if err := checkEnv(k, v); err != nil {
+					errs = append(errs, fmt.Sprintf("lifecycle.prepare.env.%s: %v", k, err))
+				}
+			}
+			if prep.GetDriver() == v1.CustomLaunchDriver_CUSTOM_LAUNCH_DRIVER_CONTAINER && strings.TrimSpace(launch.GetImage()) == "" {
+				errs = append(errs, "lifecycle.prepare.driver=container requires launch.image")
+			}
+			if strings.TrimSpace(launch.GetPrepareCommand()) != "" {
+				warnings = append(warnings, "both lifecycle.prepare and launch.prepare_command are set; lifecycle.prepare takes precedence")
+			}
+		}
+		checkProbe("lifecycle.ready", lc.GetReady(), lc.GetStartupTimeoutMs())
+		checkProbe("lifecycle.health", lc.GetHealth(), lc.GetStartupTimeoutMs())
 		if stop := lc.GetStop(); stop != nil && stop.GetStdin() != "" && !launch.GetStdin() {
 			warnings = append(warnings, "lifecycle.stop.stdin is set while launch.stdin is false; stdin will be enabled automatically")
 		}
@@ -655,6 +861,10 @@ func ValidateCustomSpec(spec *v1.CustomRuntimeSpec) (errs []string, warnings []s
 }
 
 func launchCustomSpec(spec *v1.CustomRuntimeSpec, declaredParams []*v1.Param, bundleDir string, in Launch) (*Command, error) {
+	return launchCustomSpecMode(spec, declaredParams, bundleDir, in, false)
+}
+
+func launchCustomSpecMode(spec *v1.CustomRuntimeSpec, declaredParams []*v1.Param, bundleDir string, in Launch, prepareMode bool) (*Command, error) {
 	if spec == nil || spec.GetLaunch() == nil {
 		return nil, fmt.Errorf("%w: custom runtime launch spec is missing", ErrParam)
 	}
@@ -817,18 +1027,23 @@ func launchCustomSpec(spec *v1.CustomRuntimeSpec, declaredParams []*v1.Param, bu
 		}
 		renderedArgs = append(renderedArgs, v)
 	}
-	renderedArgs = append(renderedArgs, flagArgs...)
+	if !prepareMode {
+		renderedArgs = append(renderedArgs, flagArgs...)
+	}
 
-	stdinOn := launch.GetStdin() || spec.GetLifecycle().GetStop().GetStdin() != ""
-	for _, op := range spec.GetInterface().GetOperations() {
-		if op.GetStdinTemplate() != "" {
-			stdinOn = true
-			break
+	stdinOn := false
+	if !prepareMode {
+		stdinOn = launch.GetStdin() || spec.GetLifecycle().GetStop().GetStdin() != ""
+		for _, op := range spec.GetInterface().GetOperations() {
+			if op.GetStdinTemplate() != "" {
+				stdinOn = true
+				break
+			}
 		}
 	}
 
 	if launch.GetDriver() == v1.CustomLaunchDriver_CUSTOM_LAUNCH_DRIVER_CONTAINER {
-		return buildContainerCommand(spec, launch, scope, env, renderedArgs, ports, devices, primaryPort, workDir, stdinOn, in)
+		return buildContainerCommand(spec, launch, scope, env, renderedArgs, ports, devices, primaryPort, workDir, stdinOn, prepareMode, in)
 	}
 
 	cmdText := strings.TrimSpace(launch.GetCommand())
@@ -862,7 +1077,7 @@ func launchCustomSpec(spec *v1.CustomRuntimeSpec, declaredParams []*v1.Param, bu
 	}, nil
 }
 
-func buildContainerCommand(spec *v1.CustomRuntimeSpec, launch *v1.CustomLaunchSpec, scope ArgScope, env map[string]string, args []string, ports map[string]int, devices []*v1.Device, primaryPort int, workDir string, stdinOn bool, in Launch) (*Command, error) {
+func buildContainerCommand(spec *v1.CustomRuntimeSpec, launch *v1.CustomLaunchSpec, scope ArgScope, env map[string]string, args []string, ports map[string]int, devices []*v1.Device, primaryPort int, workDir string, stdinOn, prepareMode bool, in Launch) (*Command, error) {
 	cli := findContainerCLI()
 	if cli == "" {
 		return nil, fmt.Errorf("%w: container driver requires podman, docker, or nerdctl on PATH", ErrParam)
@@ -876,7 +1091,11 @@ func buildContainerCommand(spec *v1.CustomRuntimeSpec, launch *v1.CustomLaunchSp
 		runArgs = append(runArgs, "-i")
 	}
 	if in.InstanceID != "" {
-		runArgs = append(runArgs, "--name", "nebu-"+in.InstanceID)
+		name := "nebu-" + in.InstanceID
+		if prepareMode {
+			name += "-prep"
+		}
+		runArgs = append(runArgs, "--name", name)
 	}
 	wantGPU := true
 	if launch.Gpu != nil {
@@ -893,24 +1112,26 @@ func buildContainerCommand(spec *v1.CustomRuntimeSpec, launch *v1.CustomLaunchSp
 		}
 	}
 	// Bind ports onto loopback so nebu's gateway/proxy controls exposure.
-	for _, p := range spec.GetPorts() {
-		hostPort := ports[p.GetName()]
-		if hostPort <= 0 {
-			continue
+	if !prepareMode {
+		for _, p := range spec.GetPorts() {
+			hostPort := ports[p.GetName()]
+			if hostPort <= 0 {
+				continue
+			}
+			containerPort := int(p.GetPort())
+			if containerPort <= 0 {
+				containerPort = hostPort
+			}
+			protoSuffix := ""
+			if p.GetProtocol() == v1.CustomPortProtocol_CUSTOM_PORT_PROTOCOL_UDP {
+				protoSuffix = "/udp"
+			}
+			bindIP := cmp.Or(in.Host, "127.0.0.1")
+			if p.GetBind() == v1.CustomBindMode_CUSTOM_BIND_MODE_HOST {
+				bindIP = "0.0.0.0"
+			}
+			runArgs = append(runArgs, "-p", fmt.Sprintf("%s:%d:%d%s", bindIP, hostPort, containerPort, protoSuffix))
 		}
-		containerPort := int(p.GetPort())
-		if containerPort <= 0 {
-			containerPort = hostPort
-		}
-		protoSuffix := ""
-		if p.GetProtocol() == v1.CustomPortProtocol_CUSTOM_PORT_PROTOCOL_UDP {
-			protoSuffix = "/udp"
-		}
-		bindIP := cmp.Or(in.Host, "127.0.0.1")
-		if p.GetBind() == v1.CustomBindMode_CUSTOM_BIND_MODE_HOST {
-			bindIP = "0.0.0.0"
-		}
-		runArgs = append(runArgs, "-p", fmt.Sprintf("%s:%d:%d%s", bindIP, hostPort, containerPort, protoSuffix))
 	}
 	// Standard read-only & writable mounts.
 	if wd := in.Artifacts["weights_dir"]; wd != "" {

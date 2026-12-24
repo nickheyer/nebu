@@ -43,6 +43,7 @@ export function instanceLamp(s: InstanceState): Lamp {
 	switch (s) {
 		case InstanceState.READY:
 			return 'success';
+		case InstanceState.PREPARING:
 		case InstanceState.STARTING:
 			return 'warning';
 		case InstanceState.STOPPING:
@@ -56,7 +57,7 @@ export function instanceLamp(s: InstanceState): Lamp {
 }
 
 export function instanceShape(s: InstanceState): DotShape {
-	if (s === InstanceState.STARTING) return 'half';
+	if (s === InstanceState.STARTING || s === InstanceState.PREPARING) return 'half';
 	if (s === InstanceState.IDLE || s === InstanceState.STOPPED || s === InstanceState.UNSPECIFIED) return 'hollow';
 	return 'filled';
 }
@@ -65,6 +66,7 @@ export function slotLamp(s: SlotState): Lamp {
 	switch (s) {
 		case SlotState.READY:
 			return 'success';
+		case SlotState.PREPARING:
 		case SlotState.STARTING:
 		case SlotState.SWAPPING:
 			return 'warning';
@@ -78,7 +80,7 @@ export function slotLamp(s: SlotState): Lamp {
 }
 
 export function slotShape(s: SlotState): DotShape {
-	if (s === SlotState.STARTING || s === SlotState.SWAPPING) return 'half';
+	if (s === SlotState.STARTING || s === SlotState.PREPARING || s === SlotState.SWAPPING) return 'half';
 	if (s === SlotState.EMPTY || s === SlotState.IDLE || s === SlotState.STOPPED || s === SlotState.UNSPECIFIED) return 'hollow';
 	return 'filled';
 }

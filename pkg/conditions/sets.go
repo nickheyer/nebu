@@ -26,6 +26,7 @@ const (
 	Ready        = "Ready"
 	Exported     = "Exported"
 	Scheduled    = "Scheduled"
+	Prepared     = "Prepared"
 	Launched     = "Launched"
 	Healthy      = "Healthy"
 	Draining     = "Draining"
@@ -59,8 +60,9 @@ var sets = map[string]map[string][]string{
 	},
 	ResourceInstance: {
 		Scheduled:   {"Planned", "PlanFailed"},
-		Launched:    {"Launching", "ProcessRunning", "LaunchFailed", "Crashed", "CrashedWhileDraining", "Stopped", "Completed", "IdleUnloaded", "TooManyFailedLaunches", "StopRequested", "RequestChanged", "DaemonClosing"},
-		Ready:       {"Published", "Starting", "LaunchFailed", "Crashed", "Stopped", "Completed", "IdleUnloaded", "Asleep", "StopRequested", "RequestChanged", "DaemonClosing", "Serving", "ProbeFailed"},
+		Prepared:    {"Preparing", "Prepared", "PrepareFailed"},
+		Launched:    {"Preparing", "Launching", "ProcessRunning", "LaunchFailed", "Crashed", "CrashedWhileDraining", "Stopped", "Completed", "IdleUnloaded", "TooManyFailedLaunches", "StopRequested", "RequestChanged", "DaemonClosing"},
+		Ready:       {"Published", "Preparing", "Starting", "LaunchFailed", "Crashed", "Stopped", "Completed", "IdleUnloaded", "Asleep", "StopRequested", "RequestChanged", "DaemonClosing", "Serving", "ProbeFailed"},
 		Healthy:     {"ProbeSucceeded", "ProbeFailed", "Crashed", "Completed"},
 		Draining:    {"Starting", "Serving", "StopRequested", "RequestChanged", "DaemonClosing", "IdleUnloaded", "Asleep", "Crashed", "Stopped", "LaunchFailed"},
 		Snapshotted: {"Snapshotted", "SnapshotFailed", "RestoredFromSnapshot", "RestoreFailed"},
@@ -69,7 +71,7 @@ var sets = map[string]map[string][]string{
 	ResourceSlot: {
 		Accepted: {"Valid"},
 		Occupied: {"Instance", "Formation", "Empty", "Stopped"},
-		Ready:    {"OccupantReady", "SwapDraining", "OldOccupantServing", "OccupantStarting", "OccupantIdle", "OccupantDraining", "OccupantFailed", "Stopped", "Empty"},
+		Ready:    {"OccupantReady", "SwapDraining", "OldOccupantServing", "OccupantPreparing", "OccupantStarting", "OccupantIdle", "OccupantDraining", "OccupantFailed", "Stopped", "Empty"},
 		Swapping: {"BlueGreen", "DrainFirst", "Canary", "Settled"},
 		Canary:   {"Launching", "Shifting", "Promoting", "Promoted", "RollingBack", "RolledBack", "Abandoned"},
 	},

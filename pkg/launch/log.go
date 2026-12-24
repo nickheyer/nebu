@@ -133,6 +133,18 @@ func (l *Log) FollowFrom(ctx context.Context, cursor int, send func([]string) er
 		}
 		select {
 		case <-ctx.Done():
+			l.mu.Lock()
+			from := max(cursor-l.dropped, 0)
+			var batch []string
+			if from < len(l.lines) {
+				batch = append([]string(nil), l.lines[from:]...)
+			}
+			l.mu.Unlock()
+			if len(batch) > 0 {
+				if err := send(batch); err != nil {
+					return err
+				}
+			}
 			return ctx.Err()
 		case <-notify:
 		}

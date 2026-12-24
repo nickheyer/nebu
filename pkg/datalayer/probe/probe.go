@@ -42,6 +42,10 @@ type Options struct {
 	Observer Observer
 	// Opens the probe connections, the plain dialer when nil
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Skip reports endpoints omitted from active HTTP probing, leaving their
+	// health attribute unset (for example, local managed instances whose
+	// reconciler already monitors health).
+	Skip func(datalayer.Endpoint) bool
 }
 
 // The outcome of one probe
@@ -55,6 +59,7 @@ type Result struct {
 type Source struct {
 	store    datalayer.Store
 	resolve  Resolver
+	skip     func(datalayer.Endpoint) bool
 	observer Observer
 	client   *http.Client
 	cols     poll.Collectors
@@ -74,6 +79,7 @@ func New(store datalayer.Store, resolve Resolver, opts Options) *Source {
 	s := &Source{
 		store:    store,
 		resolve:  resolve,
+		skip:     opts.Skip,
 		observer: opts.Observer,
 		client:   &http.Client{Transport: t, Timeout: opts.Interval},
 	}
@@ -85,10 +91,27 @@ func (s *Source) Type() string                                     { return Type
 func (s *Source) Start(ctx context.Context) error                  { return s.group.Start(ctx) }
 func (s *Source) Stop() error                                      { return s.group.Stop() }
 func (s *Source) Subscribe(c datalayer.Collector) error            { return s.cols.Subscribe(c) }
-func (s *Source) UpdateEndpoints(ids []datalayer.EndpointID) error { return s.group.Update(ids) }
+func (s *Source) UpdateEndpoints(ids []datalayer.EndpointID) error {
+	if s.skip != nil {
+		filtered := make([]datalayer.EndpointID, 0, len(ids))
+		for _, id := range ids {
+			if ep, ok := s.store.Endpoint(id); ok && s.skip(ep) {
+				continue
+			}
+			filtered = append(filtered, id)
+		}
+		ids = filtered
+	}
+	return s.group.Update(ids)
+}
 
 // Checks one endpoint of any pool, one whose pool names no health path failing, and hands the result to every collector
 func (s *Source) probe(ctx context.Context, id datalayer.EndpointID) {
+	if s.skip != nil {
+		if ep, ok := s.store.Endpoint(id); ok && s.skip(ep) {
+			return
+		}
+	}
 	start := time.Now()
 	var err error
 	if url, ok := s.resolve(id); !ok {

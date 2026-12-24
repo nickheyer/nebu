@@ -81,7 +81,7 @@ func MembershipOf(rt runtimes.Runtime, rec *v1.Instance, schedulerConfig, accele
 		Accelerator:     accelerator,
 		Protocol:        protocol,
 		Concurrency:     rt.Capacity(params),
-		Metrics:         metricsOf(rt),
+		Metrics:         metricsOf(rt, rec),
 		KVCapacity:      kv,
 		SchedulerConfig: schedulerConfig,
 		Inventory:       rec.GetInventory(),
@@ -155,12 +155,21 @@ func RouteNames(rec *v1.Instance) []string {
 	return out
 }
 
-// A copy of the metric names the runtime emits, nil when it emits none
-func metricsOf(rt runtimes.Runtime) *v1.MetricNames {
+// A copy of the metric names the runtime emits, filling in any HTTP health path from an opaque custom spec
+func metricsOf(rt runtimes.Runtime, rec *v1.Instance) *v1.MetricNames {
+	var out *v1.MetricNames
 	if mn := rt.Metrics(); mn != nil {
-		return proto.Clone(mn).(*v1.MetricNames)
+		out = proto.Clone(mn).(*v1.MetricNames)
 	}
-	return nil
+	if spec := customRuntimeSpec(rt, rec); spec != nil && out.GetHealthPath() == "" {
+		if _, hp, ok := runtimes.CustomHTTPHealthProbe(spec); ok {
+			if out == nil {
+				out = &v1.MetricNames{}
+			}
+			out.HealthPath = hp
+		}
+	}
+	return out
 }
 
 // The host and port of an endpoint URL
@@ -223,6 +232,22 @@ func (m *Manager) endpoints(ctx context.Context, in *instance) ([]pools.Publishe
 		base, err := ServingEndpoint(in.rt, rec.GetParams(), rec.GetId(), http)
 		if err != nil {
 			return nil, err
+		}
+		if runtimes.IsOpaque(in.rt) {
+			spec, ports, _ := in.customRuntimeInfo()
+			if spec == nil {
+				spec = customRuntimeSpec(in.rt, rec)
+			}
+			if portName, _, ok := runtimes.CustomHTTPHealthProbe(spec); ok && portName != "" {
+				if pnum := ports[portName]; pnum > 0 {
+					base.HealthPort = uint32(pnum)
+				}
+			}
+			if portName := strings.TrimSpace(spec.GetLifecycle().GetMetricsPort()); portName != "" {
+				if pnum := ports[portName]; pnum > 0 {
+					base.MetricsPort = uint32(pnum)
+				}
+			}
 		}
 		base.Rank = PublishedRank(rec.GetSeat(), len(refs), ref.rank)
 		base.Ready = !in.rankDown(ref.rank)

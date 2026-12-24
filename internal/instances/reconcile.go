@@ -349,6 +349,9 @@ func (in *instance) startAttempt(title string, body func(ctx context.Context, h 
 	in.mu.Unlock()
 	a.task = in.mgr.Tasks.Start(kindRun, title, labels, func(tctx context.Context, h *tasks.Handle) (err error) {
 		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("panic: %v", r)
+			}
 			if err != nil && !seat && in.cancelledByTask(tctx, actx) {
 				h.Logf("launch task cancelled, %s stays stopped", in.snapshot().GetName())
 				in.update(func(r *v1.Instance) { r.DesiredRunning = false })

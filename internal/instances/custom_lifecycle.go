@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lotekrelay/nebu/internal/tasks"
@@ -361,20 +363,22 @@ func (m *Manager) launchCustom(ctx context.Context, h *tasks.Handle, in *instanc
 	input.CacheDir = cacheDir
 	input.TmpDir = tmpDir
 
-	// Optional custom prepare hook (cached in stateDir or prepared_dir).
-	if prepCmd := strings.TrimSpace(spec.GetLaunch().GetPrepareCommand()); prepCmd != "" {
-		prepDir := artifacts["prepared_dir"]
-		if prepDir == "" {
-			prepDir = filepath.Join(stateDir, ".nebu-prepared")
-		}
-		prepRendered, err := renderCustomPrepare(spec, input)
+	// Optional custom prepare phase (lifecycle.prepare or legacy launch.prepare_command).
+	if prep := runtimes.EffectiveCustomPrepare(spec); prep != nil {
+		prepRendered, markerPath, err := runtimes.RenderCustomPrepare(spec, rt.Params(), bundleDir, input)
 		if err != nil {
 			return err
 		}
-		prepTimeout := time.Duration(spec.GetLaunch().GetPrepareTimeoutMs()) * time.Millisecond
-		workDir := cmp.Or(stateDir, bundleDir, install.GetDir())
-		if err := m.runPrepare(ctx, h, in, prepRendered, workDir, prepDir, prepTimeout); err != nil {
-			return err
+		if prepRendered != nil {
+			prepTimeout := time.Duration(prep.GetTimeoutMs()) * time.Millisecond
+			workDir := cmp.Or(prepRendered.WorkDir, stateDir, bundleDir, install.GetDir())
+			if err := m.runPrepareStep(ctx, h, in, prepRendered, workDir, prepareOptions{
+				once:    runtimes.CustomPrepareOnce(prep),
+				marker:  markerPath,
+				timeout: prepTimeout,
+			}); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -473,21 +477,120 @@ func (m *Manager) launchCustom(ctx context.Context, h *tasks.Handle, in *instanc
 	return m.becomeReady(ctx, h, in, p, handle, "", false)
 }
 
-func renderCustomPrepare(spec *v1.CustomRuntimeSpec, in runtimes.Launch) (*runtimes.Command, error) {
-	scope := runtimes.ScopeOf(in, &runtimes.Command{Params: stringParams(in.Params)})
-	cmd, err := runtimes.RenderTemplate(spec.GetLaunch().GetPrepareCommand(), scope)
-	if err != nil {
-		return nil, fmt.Errorf("prepare_command: %w", err)
+func effectiveReadyProbe(spec *v1.CustomRuntimeSpec) *v1.CustomProbe {
+	lc := spec.GetLifecycle()
+	if lc == nil {
+		return nil
 	}
-	args := make([]string, 0, len(spec.GetLaunch().GetPrepareArgs()))
-	for i, a := range spec.GetLaunch().GetPrepareArgs() {
-		v, err := runtimes.RenderTemplate(a, scope)
-		if err != nil {
-			return nil, fmt.Errorf("prepare_args[%d]: %w", i, err)
+	ready := lc.GetReady()
+	health := lc.GetHealth()
+	if hasExplicitProbe(ready) {
+		return ready
+	}
+	if hasExplicitProbe(health) {
+		if ready == nil {
+			return health
 		}
-		args = append(args, v)
+		merged := proto.Clone(health).(*v1.CustomProbe)
+		if ready.GetIntervalMs() > 0 {
+			merged.IntervalMs = ready.GetIntervalMs()
+		}
+		if ready.GetSlowAfterMs() > 0 {
+			merged.SlowAfterMs = ready.GetSlowAfterMs()
+		}
+		if ready.GetTimeoutMs() > 0 {
+			merged.TimeoutMs = ready.GetTimeoutMs()
+		}
+		if ready.GetStartupTimeoutMs() > 0 {
+			merged.StartupTimeoutMs = ready.GetStartupTimeoutMs()
+		}
+		return merged
 	}
-	return &runtimes.Command{Command: cmd, Args: args, Env: maps.Clone(in.RuntimeEnv)}, nil
+	return ready
+}
+
+func hasIOProbe(p *v1.CustomProbe) bool {
+	if p == nil {
+		return false
+	}
+	return p.GetHttpPath() != "" || p.GetTcp() || p.GetGrpc() || len(p.GetExec()) > 0
+}
+
+func describeCustomProbe(probe *v1.CustomProbe, targetPortName string, ports map[string]int, implicitTCP bool, implicitProcessMs time.Duration) string {
+	var parts []string
+	if path := probe.GetHttpPath(); path != "" {
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		if pnum := ports[targetPortName]; pnum > 0 {
+			parts = append(parts, fmt.Sprintf("http://%s%s", hostPort(bindHost, pnum), path))
+		} else {
+			parts = append(parts, "HTTP "+path)
+		}
+	}
+	if probe.GetTcp() || probe.GetGrpc() || implicitTCP {
+		if pnum := ports[targetPortName]; pnum > 0 {
+			parts = append(parts, fmt.Sprintf("TCP %s", hostPort(bindHost, pnum)))
+		} else {
+			parts = append(parts, "TCP port "+targetPortName)
+		}
+	}
+	if probe.GetLogMatch() != "" {
+		parts = append(parts, "log match")
+	}
+	if probe.GetFile() != "" {
+		parts = append(parts, "sentinel file")
+	}
+	if len(probe.GetExec()) > 0 {
+		parts = append(parts, "exec probe")
+	}
+	if probe.GetUdp() {
+		parts = append(parts, "UDP socket")
+	}
+	if len(parts) == 0 {
+		if implicitProcessMs > 0 {
+			return "process startup"
+		}
+		return "readiness"
+	}
+	return strings.Join(parts, " + ")
+}
+
+func streamHandleLogToTask(ctx context.Context, handle launch.Handle, h *tasks.Handle, lastOutput *atomic.Int64) func(waitForClose bool) {
+	log := handle.Log()
+	if log == nil || h == nil {
+		return func(bool) {}
+	}
+	sctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var prev string
+		_ = log.FollowFrom(sctx, 0, func(lines []string) error {
+			now := time.Now().UnixNano()
+			for _, line := range lines {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" || trimmed == prev {
+					continue
+				}
+				prev = trimmed
+				lastOutput.Store(now)
+				h.Logf("%s", line)
+			}
+			return nil
+		})
+	}()
+	var once sync.Once
+	return func(waitForClose bool) {
+		once.Do(func() {
+			if !waitForClose {
+				handle.Sync()
+				cancel()
+			}
+			<-done
+			cancel()
+		})
+	}
 }
 
 func customRoleHealth(spec *v1.CustomRuntimeSpec) runtimes.RoleHealth {
@@ -548,7 +651,7 @@ func buildCustomInventory(spec *v1.CustomRuntimeSpec, ports map[string]int, host
 }
 
 func (m *Manager) waitCustomReady(ctx context.Context, h *tasks.Handle, in *instance, handle launch.Handle, spec *v1.CustomRuntimeSpec, ports map[string]int, hosts map[string]string, ephemeralPort string, input runtimes.Launch, workDir string, env map[string]string) error {
-	probe := spec.GetLifecycle().GetReady()
+	probe := effectiveReadyProbe(spec)
 	rec := in.snapshot()
 
 	interval := defaultCustomProbeInterval
@@ -562,6 +665,17 @@ func (m *Manager) waitCustomReady(ctx context.Context, h *tasks.Handle, in *inst
 	slowAfter := defaultCustomProbeSlowAfter
 	if ms := probe.GetSlowAfterMs(); ms > 0 {
 		slowAfter = time.Duration(ms) * time.Millisecond
+	}
+	var startupTimeout time.Duration
+	if ms := probe.GetStartupTimeoutMs(); ms > 0 {
+		startupTimeout = time.Duration(ms) * time.Millisecond
+	} else if ms := spec.GetLifecycle().GetStartupTimeoutMs(); ms > 0 {
+		startupTimeout = time.Duration(ms) * time.Millisecond
+	} else if !hasIOProbe(probe) && probe.GetTimeoutMs() > 0 {
+		startupTimeout = time.Duration(probe.GetTimeoutMs()) * time.Millisecond
+	}
+	if startupTimeout > 0 && timeout > startupTimeout {
+		timeout = startupTimeout
 	}
 
 	var logRe *regexp.Regexp
@@ -613,12 +727,24 @@ func (m *Manager) waitCustomReady(ctx context.Context, h *tasks.Handle, in *inst
 	}
 
 	targetPortName := probePortName(spec, probe)
-	h.Message("waiting for " + rec.GetName() + " readiness")
+	probeDesc := describeCustomProbe(probe, targetPortName, ports, implicitTCP, implicitProcessMs)
+	h.Message("starting: waiting for " + probeDesc)
+
+	var lastOutput atomic.Int64
+	stopStream := streamHandleLogToTask(ctx, handle, h, &lastOutput)
+	defer stopStream(false)
+
 	start := time.Now()
 	warn := time.NewTicker(slowAfter)
 	defer warn.Stop()
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
+	var deadlineCh <-chan time.Time
+	if startupTimeout > 0 {
+		deadline := time.NewTimer(startupTimeout)
+		defer deadline.Stop()
+		deadlineCh = deadline.C
+	}
 
 	client := &http.Client{Timeout: timeout}
 	for {
@@ -641,6 +767,8 @@ func (m *Manager) waitCustomReady(ctx context.Context, h *tasks.Handle, in *inst
 					}
 				})
 				h.Logf("%s bound ephemeral port %s=%d", rec.GetName(), ephemeralPort, bound[0])
+				probeDesc = describeCustomProbe(probe, targetPortName, ports, implicitTCP, implicitProcessMs)
+				h.Message("starting: waiting for " + probeDesc)
 			}
 		}
 
@@ -683,21 +811,36 @@ func (m *Manager) waitCustomReady(ctx context.Context, h *tasks.Handle, in *inst
 		}
 
 		if ready && !exitedNow(handle) {
+			stopStream(false)
 			return nil
 		}
 
 		select {
 		case <-ctx.Done():
+			stopStream(false)
 			h.Logf("stop requested before custom runtime was ready")
 			in.stopProcess(handle, watchExit(handle), ReasonStopRequested)
 			return errStopped
 		case <-handle.Done():
+			stopStream(true)
 			return fmt.Errorf("process exited before becoming ready: %v", exitDetail(handle.Err()))
+		case <-deadlineCh:
+			stopStream(false)
+			h.Logf("%s did not become ready within %s (waiting for %s)", rec.GetName(), startupTimeout, probeDesc)
+			in.stopProcess(handle, watchExit(handle), ReasonLaunchFailed)
+			return fmt.Errorf("timed out after %s waiting for readiness (%s)", startupTimeout, probeDesc)
 		case <-warn.C:
 			waited := time.Since(start).Round(time.Second)
-			h.Logf("%s not ready after %s, waiting while process stays alive", rec.GetName(), waited)
+			if ts := lastOutput.Load(); ts > 0 && time.Since(time.Unix(0, ts)) < slowAfter {
+				h.Logf("%s still starting after %s (waiting for %s; process alive and producing output)", rec.GetName(), waited, probeDesc)
+			} else if ts > 0 {
+				silentFor := time.Since(time.Unix(0, ts)).Round(time.Second)
+				h.Logf("%s still starting after %s (waiting for %s; process alive, no output for %s)", rec.GetName(), waited, probeDesc, silentFor)
+			} else {
+				h.Logf("%s still starting after %s (waiting for %s; process alive)", rec.GetName(), waited, probeDesc)
+			}
 			if m.Log != nil {
-				m.Log.Warn("custom instance slow to become ready", "name", rec.GetName(), "waited", waited)
+				m.Log.Warn("custom instance still starting", "name", rec.GetName(), "waited", waited, "probe", probeDesc)
 			}
 		case <-tick.C:
 		}

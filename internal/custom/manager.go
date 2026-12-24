@@ -304,13 +304,27 @@ func (m *Manager) Preview(_ context.Context, req *v1.PreviewCustomRuntimeRequest
 			return &v1.PreviewCustomRuntimeResponse{Valid: false, Errors: []string{err.Error()}, Warnings: warnings, Resolved: spec}, nil
 		}
 	}
+	var prepArgs []string
+	var prepEnv map[string]string
+	if runtimes.EffectiveCustomPrepare(spec) != nil {
+		prepCmd, _, err := runtimes.RenderCustomPrepare(spec, rt.Params(), bundleDir, in)
+		if err != nil {
+			return &v1.PreviewCustomRuntimeResponse{Valid: false, Errors: []string{err.Error()}, Warnings: warnings, Resolved: spec}, nil
+		}
+		if prepCmd != nil {
+			prepArgs = redact.Args(append([]string{prepCmd.Command}, prepCmd.Args...))
+			prepEnv = redact.Env(prepCmd.Env)
+		}
+	}
 	return &v1.PreviewCustomRuntimeResponse{
-		Valid:    true,
-		Warnings: warnings,
-		Command:  redact.Args(append([]string{cmd.Command}, cmd.Args...)),
-		Env:      redact.Env(cmd.Env),
-		Ports:    portOut,
-		Resolved: spec,
+		Valid:          true,
+		Warnings:       warnings,
+		Command:        redact.Args(append([]string{cmd.Command}, cmd.Args...)),
+		Env:            redact.Env(cmd.Env),
+		Ports:          portOut,
+		Resolved:       spec,
+		PrepareCommand: prepArgs,
+		PrepareEnv:     prepEnv,
 	}, nil
 }
 

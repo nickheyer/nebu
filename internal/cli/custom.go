@@ -180,6 +180,9 @@ func runCustomPreview(ctx context.Context, e *env, args []string) error {
 		for _, warn := range resp.Msg.GetWarnings() {
 			fmt.Fprintf(w, "warning: %s\n", warn)
 		}
+		if len(resp.Msg.GetPrepareCommand()) > 0 {
+			fmt.Fprintf(w, "prepare: %s\n", strings.Join(resp.Msg.GetPrepareCommand(), " "))
+		}
 		if len(resp.Msg.GetCommand()) > 0 {
 			fmt.Fprintf(w, "command: %s\n", strings.Join(resp.Msg.GetCommand(), " "))
 		}

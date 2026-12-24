@@ -24,6 +24,8 @@ enum InstanceState {
   INSTANCE_STATE_DRAINING = 6;
   // Unloaded after the idle timeout. Restarts on the next request using the saved launch settings.
   INSTANCE_STATE_IDLE = 7;
+  // Running pre-launch preparation before starting the server process.
+  INSTANCE_STATE_PREPARING = 8;
 }
 
 // One matched triage rule with its hint

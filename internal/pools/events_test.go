@@ -2,10 +2,15 @@ package pools
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/lotekrelay/nebu/internal/db"
 	"github.com/lotekrelay/nebu/pkg/datalayer"
+	"github.com/lotekrelay/nebu/pkg/datalayer/scrape"
+	"github.com/lotekrelay/nebu/pkg/events"
+	"github.com/lotekrelay/nebu/pkg/prefixcache"
 	v1 "github.com/lotekrelay/nebu/pkg/proto/nebu/v1"
 	"github.com/lotekrelay/nebu/pkg/scheduling/config"
 )
@@ -152,5 +157,100 @@ func TestSourcesSampleThroughPorts(t *testing.T) {
 	})
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSkipManagedProbeKeepsLocalInstancesReadyAndStillProbesRemoteAndStatic(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(filepath.Join(t.TempDir(), "nebu.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	m, err := New(ctx, Options{
+		DB:               d,
+		Events:           events.New(),
+		NodeID:           node,
+		Scrape:           scrape.Pace{Deciding: 20 * time.Millisecond, Working: 20 * time.Millisecond, Idle: 20 * time.Millisecond},
+		ProbeInterval:    15 * time.Millisecond,
+		CatalogInterval:  time.Hour,
+		SkipManagedProbe: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetIndexer(prefixcache.New(prefixcache.Config{}), prefixcache.Config{})
+	t.Cleanup(func() {
+		if err := m.Close(); err != nil {
+			t.Errorf("close: %v", err)
+		}
+	})
+	if err := m.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Local standalone custom instance (empty NodeID, no HealthPath) and local formation seat
+	// (NodeID == node, no HealthPath) must not be poisoned by the pool HTTP probe source.
+	noHealthMem := Membership{Model: llama, Runtime: "basalt", Protocol: datalayer.AppProtocolHTTP}
+	localStandalone := Published{InstanceID: "i-local", Address: datalayer.Address{Host: "127.0.0.1", Port: 1}, Ready: true}
+	localSeat := Published{InstanceID: "i-seat", NodeID: node, Address: datalayer.Address{Host: "127.0.0.1", Port: 2}, Ready: true}
+	remoteEp := Published{InstanceID: "i-remote", NodeID: "n2", Address: datalayer.Address{Host: "127.0.0.1", Port: 3}, Ready: true}
+
+	if err := m.Publish(ctx, OwnerRef{Kind: OwnerInstance, ID: "i-local"}, noHealthMem, []Published{localStandalone}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Publish(ctx, OwnerRef{Kind: OwnerFormation, ID: "f1"}, noHealthMem, []Published{localSeat}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Publish(ctx, OwnerRef{Kind: OwnerNode, ID: "n2/basalt"}, noHealthMem, []Published{remoteEp}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.NameRoute(ctx, OwnerRef{Kind: OwnerInstance, ID: "i-local"}, "deepseek-unbound", RouteSpec{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Static user endpoint without a working health endpoint is still probed and turns unhealthy.
+	if _, err := m.PutPool(ctx, "static-pool", &v1.PoolSpec{
+		Model:           llama.String(),
+		RuntimeId:       "custom",
+		TargetPorts:     []uint32{4},
+		Metrics:         &v1.MetricNames{HealthPath: "/health"},
+		StaticEndpoints: []*v1.StaticEndpoint{{Address: "127.0.0.1:4"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait until remote and static endpoints both fail probing so we know multiple probe cycles elapsed.
+	waitUntil(t, "remote and static endpoints marked unhealthy", func() bool {
+		rEp, ok1 := m.Store().Endpoint("i-remote/3")
+		sEp, ok2 := m.Store().Endpoint("static-pool/127.0.0.1:4")
+		if !ok1 || !ok2 {
+			return false
+		}
+		rh, ok1 := datalayer.Attribute[*datalayer.HealthState](rEp, datalayer.CollectorHealth)
+		sh, ok2 := datalayer.Attribute[*datalayer.HealthState](sEp, datalayer.CollectorHealth)
+		return ok1 && !rh.Healthy && ok2 && !sh.Healthy
+	})
+
+	poolID := PoolIDOf(llama, "basalt", "")
+	p, ok := m.Pool(string(poolID))
+	if !ok {
+		t.Fatalf("pool %s missing", poolID)
+	}
+	if p.GetStatus().GetReadyEndpoints() != 2 {
+		t.Fatalf("ready endpoints = %d, want 2 (local standalone + local seat); status=%+v", p.GetStatus().GetReadyEndpoints(), p.GetStatus())
+	}
+	if rt, ok := m.Route("deepseek-unbound"); !ok || rt.GetStatus().GetState() != v1.RouteState_ROUTE_STATE_READY {
+		t.Fatalf("route state = %v, want READY", rt.GetStatus())
+	}
+
+	// Reconciler readiness transitions still govern the skipped local endpoint.
+	m.SetReady(ctx, "i-local", false)
+	if rt, _ := m.Route("deepseek-unbound"); rt.GetStatus().GetState() != v1.RouteState_ROUTE_STATE_PENDING {
+		t.Fatalf("route state after SetReady(false) = %v, want PENDING", rt.GetStatus().GetState())
+	}
+	m.SetReady(ctx, "i-local", true)
+	if rt, _ := m.Route("deepseek-unbound"); rt.GetStatus().GetState() != v1.RouteState_ROUTE_STATE_READY {
+		t.Fatalf("route state after SetReady(true) = %v, want READY", rt.GetStatus().GetState())
 	}
 }

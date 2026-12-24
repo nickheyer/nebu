@@ -115,6 +115,7 @@
 			case SlotState.EMPTY:
 				items.push({ label: launchEntry(live).label, href: launchEntry(live, `?slot=${slot.id}`).href });
 				break;
+			case SlotState.PREPARING:
 			case SlotState.STARTING:
 				items.push(stopItem);
 				break;

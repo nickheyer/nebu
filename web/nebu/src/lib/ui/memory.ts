@@ -115,7 +115,7 @@ export function poolBars(profile: HostProfile | undefined, instances: Iterable<I
 		if (other + unaccounted > 0) segments.push({ kind: 'other', label: 'other', bytes: other + unaccounted });
 		let reserved = 0;
 		for (const slot of held) {
-			const occupied = slot.instanceId !== '' && (slot.state === SlotState.READY || slot.state === SlotState.STARTING || slot.state === SlotState.SWAPPING || slot.state === SlotState.DRAINING);
+			const occupied = slot.instanceId !== '' && (slot.state === SlotState.READY || slot.state === SlotState.PREPARING || slot.state === SlotState.STARTING || slot.state === SlotState.SWAPPING || slot.state === SlotState.DRAINING);
 			if (occupied || slot.memoryBytes === 0n || slot.deviceIds.length === 0) continue;
 			const share = slot.deviceIds.filter((id) => deviceIds.has(id)).length;
 			if (share === 0) continue;

@@ -132,7 +132,7 @@ expose:
 lifecycle:
   ready:
     log_match: "ready"
-    timeout_ms: 60000
+    startup_timeout_ms: 60000
   health:
     port: main
     tcp: true
@@ -189,6 +189,43 @@ inject:
   tools: true
   blobs: true
   launch_manifest: true
+`
+		},
+		{
+			id: 'bootstrap-api',
+			label: 'Prepare + HTTP API',
+			yaml: `id: bootstrapped-service
+name: Bootstrapped HTTP Service
+description: Runs one-time environment setup (Preparing) before launching the HTTP server (Starting -> Ready)
+launch:
+  driver: process
+  command: "{{.StateDir}}/.venv/bin/python"
+  args:
+    - "{{.BundleDir}}/server.py"
+    - "--port"
+    - "{{.Port}}"
+  workdir: "{{.StateDir}}"
+  model: optional
+ports:
+  - name: api
+    protocol: http
+    bind: loopback
+expose:
+  - port: api
+    http_path: /bootstrapped
+    strip_prefix: true
+    model_route: true
+    auth: gateway
+lifecycle:
+  prepare:
+    command: "{{.BundleDir}}/bootstrap.sh"
+    once: true
+    timeout_ms: 5400000
+  health:
+    port: api
+    http_path: /health
+    startup_timeout_ms: 120000
+  restart_policy: on_failure
 `
 		},
 		{
@@ -436,7 +473,12 @@ lifecycle:
 								{#each preview.warnings as w (w)}<li>{w}</li>{/each}
 							</ul>
 						{/if}
+						{#if preview.prepareCommand.length}
+							<span class="secondary">Prepare command</span>
+							<Screen><code class="cmd">{preview.prepareCommand.join(' ')}</code></Screen>
+						{/if}
 						{#if preview.command.length}
+							{#if preview.prepareCommand.length}<span class="secondary">Launch command</span>{/if}
 							<Screen><code class="cmd">{preview.command.join(' ')}</code></Screen>
 						{/if}
 						{#if portEntries.length}

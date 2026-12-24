@@ -43,13 +43,23 @@ func (m *Manager) metricsTarget(id datalayer.EndpointID) (datalayer.MetricCapabi
 	return p.Metrics, addr, true
 }
 
+// Whether the endpoint belongs to a local managed instance whose reconciler already monitors health
+func (m *Manager) skipProbe(ep datalayer.Endpoint) bool {
+	if !m.skipManagedProbe {
+		return false
+	}
+	labels := ep.Labels()
+	if labels[datalayer.LabelInstance] == "" {
+		return false
+	}
+	node := labels[datalayer.LabelNode]
+	return node == "" || node == m.nodeID
+}
+
 // The health URL of an endpoint, its pool's health path on the endpoint's health port
 func (m *Manager) healthURL(id datalayer.EndpointID) (string, bool) {
 	ep, ok := m.store.Endpoint(id)
 	if !ok {
-		return "", false
-	}
-	if m.skipManagedProbe && ep.Labels()[datalayer.LabelNode] == m.nodeID && ep.Labels()[datalayer.LabelInstance] != "" {
 		return "", false
 	}
 	p, ok := m.store.Pool(ep.Pool())
