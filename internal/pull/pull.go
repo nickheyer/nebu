@@ -2,6 +2,7 @@
 package pull
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -118,6 +119,9 @@ func (p *Puller) roomBytes(need, floor uint64) error {
 // Pull downloads a group with the blueprint parts its header names, the group alone when the
 // header is unreadable, a part cannot be placed or alone is set
 func (p *Puller) Pull(ctx context.Context, req *v1.PullRequest) (*v1.Task, error) {
+	if req.GetRaw() {
+		return p.pullRaw(ctx, req)
+	}
 	if len(req.GetPaths()) > 0 {
 		return p.pullFiles(ctx, req)
 	}
@@ -138,6 +142,11 @@ func (p *Puller) Pull(ctx context.Context, req *v1.PullRequest) (*v1.Task, error
 	}
 	g, err := p.Inspector.Group(ctx, src, model, req.GetGroup())
 	if err != nil {
+		// If the repository contains no recognized weight groups at all, fall back to a raw verbatim pull
+		// so arbitrary artifacts (custom checkpoints, ONNX, archives, binaries) remain usable without classification.
+		if len(p.Inspector.Formats.Groups(model)) == 0 && len(model.GetArtifacts()) > 0 {
+			return p.pullRawResolved(ctx, src, model, req)
+		}
 		return nil, err
 	}
 	own := &landing{src: src, model: model, g: g}
@@ -275,6 +284,67 @@ func (p *Puller) pullFiles(ctx context.Context, req *v1.PullRequest) (*v1.Task, 
 			return p.runMesh(ctx, h, fromMesh, fromNet)
 		}
 		return p.run(ctx, h, fromNet)
+	}), nil
+}
+
+// pullRaw downloads a repository's files verbatim under format_id="raw" with zero format or header parsing.
+func (p *Puller) pullRaw(ctx context.Context, req *v1.PullRequest) (*v1.Task, error) {
+	src, model, err := p.Inspector.Resolve(ctx, req.GetSourceId(), req.GetRepo(), req.GetRevision())
+	if err != nil {
+		return nil, err
+	}
+	return p.pullRawResolved(ctx, src, model, req)
+}
+
+func (p *Puller) pullRawResolved(_ context.Context, src sources.Source, model *v1.Model, req *v1.PullRequest) (*v1.Task, error) {
+	var files []*v1.Artifact
+	if len(req.GetPaths()) > 0 {
+		seen := map[string]bool{}
+		for _, path := range req.GetPaths() {
+			if seen[path] {
+				continue
+			}
+			a := fileOf(model, path)
+			if a == nil {
+				return nil, fmt.Errorf("%s has no file %s at %s", model.GetRepo(), path, model.GetRevision())
+			}
+			seen[path] = true
+			files = append(files, a)
+		}
+	} else {
+		files = append(files, model.GetArtifacts()...)
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("%s has no downloadable artifacts at %s", model.GetRepo(), model.GetRevision())
+	}
+	groupName := cmp.Or(strings.TrimSpace(req.GetGroup()), looseGroup)
+	g := &formats.Group{
+		FormatID: "raw",
+		Name:     groupName,
+		Files:    map[v1.ArtifactRole][]*v1.Artifact{},
+	}
+	own := &landing{
+		src:   src,
+		model: model,
+		g:     g,
+		files: files,
+		merge: len(req.GetPaths()) > 0,
+	}
+	landings := []*landing{own}
+	if err := p.room(landings); err != nil {
+		return nil, err
+	}
+	labels := map[string]string{
+		"source": model.GetSourceId(),
+		"repo":   model.GetRepo(),
+		"group":  groupName,
+		"format": "raw",
+		"files":  strconv.Itoa(len(files)),
+	}
+	title := fmt.Sprintf("pull %s %s (raw)", model.GetRepo(), groupName)
+	return p.Tasks.Start(kindPull, title, labels, func(ctx context.Context, h *tasks.Handle) error {
+		h.Logf("%s %s: storing %d file(s) verbatim as raw artifacts", model.GetRepo(), groupName, len(files))
+		return p.run(ctx, h, landings)
 	}), nil
 }
 
@@ -502,8 +572,10 @@ func (p *Puller) land(ctx context.Context, h *tasks.Handle, l *landing) error {
 		if have, err := p.Store.ReadManifest(model.GetSourceId(), model.GetRepo(), g.Name); err == nil {
 			joinStored(stored, have)
 		}
-		if all := inspect.GroupArtifacts(g); !p.settle(stored, l.descriptor, all) && len(all) > 0 {
-			h.Logf("%s %s holds %d of %d files, kept as a component until the rest land", model.GetRepo(), g.Name, heldOf(stored, all), len(all))
+		if g.FormatID != "raw" {
+			if all := inspect.GroupArtifacts(g); !p.settle(stored, l.descriptor, all) && len(all) > 0 {
+				h.Logf("%s %s holds %d of %d files, kept as a component until the rest land", model.GetRepo(), g.Name, heldOf(stored, all), len(all))
+			}
 		}
 	}
 	dir, err := p.Store.GroupDir(model.GetSourceId(), model.GetRepo(), g.Name)

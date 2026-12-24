@@ -9,6 +9,7 @@
 	import { voice } from '#lib/pages/chat/voice.svelte.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 
+	import { NeoPill } from '#lib/neo/pill/index.js';
 	import Bar from '#lib/ui/Bar.svelte';
 	import Collapse from '#lib/ui/Collapse.svelte';
 	import Conditions from '#lib/ui/Conditions.svelte';
@@ -33,6 +34,9 @@
 	import { deviceLabel, planBreakdown } from '#lib/ui/memory.js';
 	import { instanceLamp, instanceShape } from '#lib/ui/status.js';
 	import { installLabel, modelPhrase, startable, terminal } from '#lib/pages/serve/serve.js';
+	import CustomConsole from '#lib/pages/serve/CustomConsole.svelte';
+	import CustomRunner from '#lib/pages/serve/CustomRunner.svelte';
+	import CustomWorkspace from '#lib/pages/serve/CustomWorkspace.svelte';
 	import ListenBox from '#lib/pages/serve/ListenBox.svelte';
 	import SpeakBox from '#lib/pages/serve/SpeakBox.svelte';
 
@@ -61,9 +65,41 @@
 		if (!voice.loaded) void voice.load();
 	});
 
-	// Errors lead when any, then adapters for a running launch that switches them, processes and the formation
+	// The runtime the launch runs on, read once for its name and what it declares of each parameter
+	let runtime = $state<Runtime | undefined>(undefined);
+	let runtimeError = $state('');
+	const runtimeOf = $derived(inst.runtimeId);
+	$effect(() => {
+		const runtimeId = runtimeOf;
+		runtime = undefined;
+		runtimeError = '';
+		rpc.runtimes
+			.listRuntimes({})
+			.then((res) => (runtime = res.runtimes.find((r) => r.runtime?.id === runtimeId)?.runtime))
+			.catch((err) => (runtimeError = reason(err)));
+	});
+
+	const customInv = $derived(inv?.custom);
+	const isCustom = $derived(customInv !== undefined || runtime?.custom === true);
+	const workspaceKey = $derived(inst.slotId || inst.name || inst.id);
+	const canRunCustom = $derived(
+		!done &&
+			isCustom &&
+			((customInv?.operations.length ?? 0) > 0 ||
+				(customInv?.ports ?? []).some((p) => {
+					const proto = p.protocol.toLowerCase();
+					return proto !== 'tcp' && proto !== 'udp';
+				}) ||
+				routeName !== '')
+	);
+
+	// Errors lead when any, then custom console/runner/workspace, adapters, processes and the formation
 	const tabs = $derived.by(() => {
-		const list = [{ id: 'overview', label: 'Overview' }, { id: 'logs', label: 'Logs' }];
+		const list = [{ id: 'overview', label: 'Overview' }];
+		if (!done && customInv?.stdin) list.push({ id: 'console', label: 'Console' });
+		if (canRunCustom) list.push({ id: 'runner', label: 'Runner' });
+		if (isCustom && workspaceKey) list.push({ id: 'workspace', label: 'Workspace' });
+		list.push({ id: 'logs', label: 'Logs' });
 		if (!done && inst.adapters) list.push({ id: 'adapters', label: 'Adapters' });
 		if (inst.ranks.length > 1) list.push({ id: 'ranks', label: 'Processes' });
 		if (inst.seat) list.push({ id: 'seat', label: 'Formation' });
@@ -219,20 +255,6 @@
 		});
 	});
 
-	// The runtime the launch runs on, read once for its name and what it declares of each parameter
-	let runtime = $state<Runtime | undefined>(undefined);
-	let runtimeError = $state('');
-	const runtimeOf = $derived(inst.runtimeId);
-	$effect(() => {
-		const runtimeId = runtimeOf;
-		runtime = undefined;
-		runtimeError = '';
-		rpc.runtimes
-			.listRuntimes({})
-			.then((res) => (runtime = res.runtimes.find((r) => r.runtime?.id === runtimeId)?.runtime))
-			.catch((err) => (runtimeError = reason(err)));
-	});
-
 	// What the launch set and what the runtime picked for the rest, in the runtime's order and names
 	const paramRows = $derived.by((): KeyRow[] => {
 		const known = runtime?.params ?? [];
@@ -340,6 +362,55 @@
 	{#if active === 'overview'}
 		<Stack gap={16}>
 			<KeyRows {rows} />
+			{#if customInv}
+				<Section title="Custom runtime" level={3}>
+					<Stack gap={12}>
+						<KeyRows
+							dense
+							rows={[
+								{ label: 'tool server', value: customInv.toolServer, mono: true, copy: customInv.toolServer !== '' },
+								{ label: 'console stdin', value: customInv.stdin ? 'enabled' : '' },
+								{ label: 'bundle dir', value: customInv.bundleDir, mono: true, copy: customInv.bundleDir !== '' },
+								{ label: 'state dir', value: customInv.stateDir, mono: true, copy: customInv.stateDir !== '' }
+							]}
+						/>
+						{#if customInv.ports.length}
+							<List head={{ primary: 'Port', facts: ['Protocol', 'Binding'] }}>
+								{#each customInv.ports as p (p.name)}
+									<ListRow
+										primary={p.name}
+										facts={[
+											{ value: p.protocol, mono: true },
+											{ value: `${p.address || '127.0.0.1'}:${p.port}`, mono: true }
+										]}
+									/>
+								{/each}
+							</List>
+						{/if}
+						{#if customInv.exposures.length}
+							<List head={{ primary: 'Exposure', secondary: 'Target', facts: ['Auth'] }}>
+								{#each customInv.exposures as ex, i (`${ex.kind}:${ex.target}:${i}`)}
+									<ListRow
+										primary={ex.url || ex.target || ex.kind}
+										primaryKind={ex.url.startsWith('http://') || ex.url.startsWith('https://') || ex.url.startsWith('/') ? 'path' : 'text'}
+										secondary={[ex.kind, ex.port ? `port ${ex.port}` : ''].filter(Boolean).join(' · ')}
+										facts={[{ value: ex.auth || 'gateway' }]}
+									>
+										{#snippet badges()}
+											{#if ex.stripPrefix}<NeoPill size="small" tinted label="strip prefix" />{/if}
+										{/snippet}
+										{#snippet action()}
+											{#if ex.url.startsWith('http://') || ex.url.startsWith('https://') || ex.url.startsWith('/')}
+												<a class="ext-link" href={ex.url} target="_blank" rel="noreferrer">Open</a>
+											{/if}
+										{/snippet}
+									</ListRow>
+								{/each}
+							</List>
+						{/if}
+					</Stack>
+				</Section>
+			{/if}
 			{#if speaks}
 				<Section title="Speech" level={3}>
 					<SpeakBox route={speaks} />
@@ -428,6 +499,12 @@
 				</Section>
 			{/if}
 		</Stack>
+	{:else if active === 'console' && !done && customInv?.stdin}
+		<CustomConsole instanceId={inst.id} name={inst.name} logsSource={logs} />
+	{:else if active === 'runner' && canRunCustom}
+		<CustomRunner routeName={routeName || inst.name} operations={customInv?.operations ?? []} ports={customInv?.ports ?? []} toolServer={customInv?.toolServer ?? ''} />
+	{:else if active === 'workspace' && isCustom && workspaceKey}
+		<CustomWorkspace kind="slot" targetId={workspaceKey} />
 	{:else if active === 'logs'}
 		<LogView source={logs} name={inst.name} />
 	{:else if active === 'adapters'}
@@ -524,5 +601,13 @@
 	.failure {
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
+	}
+	.ext-link {
+		font-size: var(--nebu-text-xs);
+		color: var(--nebu-primary);
+		text-decoration: none;
+	}
+	.ext-link:hover {
+		text-decoration: underline;
 	}
 </style>

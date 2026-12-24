@@ -447,6 +447,12 @@ func TestRuntimeBits(t *testing.T) {
 	seen := map[uint32]bool{}
 	for _, rt := range r.List() {
 		bit := r.Bit(rt.ID())
+		if IsOpaque(rt) {
+			if bit != 0 {
+				t.Fatalf("opaque runtime %s should have bit 0, got %d", rt.ID(), bit)
+			}
+			continue
+		}
 		if bit == 0 || seen[bit] {
 			t.Fatalf("%s bit %d", rt.ID(), bit)
 		}

@@ -24,8 +24,10 @@ import (
 )
 
 const (
-	// Bytes of each request, upstream request and response body a trace keeps
-	traceBodyCap = 1 << 20
+	// Default bytes of each request, upstream request, response, and reasoning body a trace keeps
+	traceBodyCap = 128 << 10
+	// Maximum bytes kept for each tool call's arguments or result inside a persisted trace record
+	toolCallPayloadCap = 32 << 10
 	// Finished traces waiting for the store before a finishing request waits for room
 	persistQueue = 4096
 	// Time between prunes of traces past their retention
@@ -38,6 +40,20 @@ const (
 	// How long a deleted trace id tombstone is kept to block queued or in-flight writes from resurrecting it
 	deleteTombstoneTTL = 5 * time.Minute
 )
+
+// Optional maintenance methods implemented by *db.DB for body pruning, byte budgets, and space reclamation.
+type traceMaintenanceStore interface {
+	PruneTraceBodies(ctx context.Context, before time.Time) (int64, error)
+	EnforceTraceBudget(ctx context.Context, maxBytes uint64) (stripped int64, deleted int64, err error)
+	Reclaim(ctx context.Context, maxPages int) (uint64, error)
+}
+
+type tracePolicy struct {
+	retention     time.Duration
+	bodyRetention time.Duration
+	maxBytes      uint64
+	bodyCap       int
+}
 
 // Where traces are kept, the database in the daemon
 type traceStore interface {
@@ -152,6 +168,7 @@ type Recorder struct {
 	stopped bool
 	delMu   sync.Mutex
 	deleted map[string]*tombstone
+	policy  tracePolicy
 }
 
 func newRecorder(store traceStore, bus *events.Bus, log *slog.Logger, clock Clock, size int) *Recorder {
@@ -163,7 +180,26 @@ func newRecorder(store traceStore, bus *events.Bus, log *slog.Logger, clock Cloc
 		ring:    make([]atomic.Pointer[record], size),
 		queue:   make(chan persisted, persistQueue),
 		deleted: map[string]*tombstone{},
+		policy:  tracePolicy{bodyCap: traceBodyCap},
 	}
+}
+
+func (r *Recorder) setPolicy(p tracePolicy) {
+	if p.bodyCap <= 0 {
+		p.bodyCap = traceBodyCap
+	}
+	r.policy = p
+}
+
+func (r *Recorder) keepBodies() bool {
+	return r.policy.bodyRetention >= 0
+}
+
+func (r *Recorder) bodyCap() int {
+	if r.policy.bodyCap > 0 {
+		return r.policy.bodyCap
+	}
+	return traceBodyCap
 }
 
 // Writes finished traces to the store and prunes the ones past retention until ctx ends, draining what is queued
@@ -286,13 +322,41 @@ func (r *Recorder) persist(ctx context.Context, p persisted) {
 }
 
 func (r *Recorder) prune(retention time.Duration) {
-	n, err := r.db.PruneTraces(context.Background(), time.Now().Add(-retention))
-	if err != nil {
+	ctx := context.Background()
+	now := r.clock.Now()
+	var changed int64
+	if n, err := r.db.PruneTraces(ctx, now.Add(-retention)); err != nil {
 		r.log.Error("traces past retention not pruned", "err", err)
+	} else if n > 0 {
+		changed += n
+		r.log.Debug("traces past retention pruned", "count", n)
+	}
+	maint, ok := r.db.(traceMaintenanceStore)
+	if !ok {
 		return
 	}
-	if n > 0 {
-		r.log.Debug("traces past retention pruned", "count", n)
+	if r.policy.bodyRetention > 0 && r.policy.bodyRetention < retention {
+		if n, err := maint.PruneTraceBodies(ctx, now.Add(-r.policy.bodyRetention)); err != nil {
+			r.log.Error("trace bodies past retention not pruned", "err", err)
+		} else if n > 0 {
+			changed += n
+			r.log.Debug("trace bodies past retention stripped", "count", n)
+		}
+	}
+	if r.policy.maxBytes > 0 {
+		if stripped, deleted, err := maint.EnforceTraceBudget(ctx, r.policy.maxBytes); err != nil {
+			r.log.Error("trace storage budget not enforced", "err", err)
+		} else if stripped > 0 || deleted > 0 {
+			changed += stripped + deleted
+			r.log.Info("trace storage budget enforced", "bodies_stripped", stripped, "traces_deleted", deleted, "max_bytes", r.policy.maxBytes)
+		}
+	}
+	if changed > 0 {
+		if pages, err := maint.Reclaim(ctx, 0); err != nil {
+			r.log.Warn("database space reclaim after trace prune failed", "err", err)
+		} else if pages > 0 {
+			r.log.Debug("database pages reclaimed after trace prune", "pages", pages)
+		}
 	}
 }
 
@@ -316,6 +380,35 @@ func (r *Recorder) finish(t *v1.Trace, owner string, slot uint64) {
 	}
 	t.Owner = owner
 	snap := sanitizeTrace(t)
+	if !r.keepBodies() {
+		snap.Request, snap.UpstreamRequest, snap.Response, snap.Reasoning = "", "", "", ""
+		for _, c := range snap.ToolCalls {
+			c.Arguments, c.Result = "", ""
+		}
+	} else {
+		capBytes := r.bodyCap()
+		toolCap := min(capBytes, toolCallPayloadCap)
+		if snap.Request != "" {
+			snap.Request = cappedStringCap(stripTraceBlobsString(snap.Request), capBytes)
+		}
+		if snap.UpstreamRequest != "" {
+			snap.UpstreamRequest = cappedStringCap(stripTraceBlobsString(snap.UpstreamRequest), capBytes)
+		}
+		if snap.Response != "" {
+			snap.Response = cappedStringCap(stripTraceBlobsString(snap.Response), capBytes)
+		}
+		if snap.Reasoning != "" {
+			snap.Reasoning = cappedStringCap(snap.Reasoning, capBytes)
+		}
+		for _, c := range snap.ToolCalls {
+			if c.Arguments != "" {
+				c.Arguments = cappedStringCap(stripTraceBlobsString(c.Arguments), toolCap)
+			}
+			if c.Result != "" {
+				c.Result = cappedStringCap(stripTraceBlobsString(c.Result), toolCap)
+			}
+		}
+	}
 	cell := &r.ring[slot%uint64(len(r.ring))]
 	if cur := cell.Load(); cur != nil && cur.t.GetId() == snap.GetId() {
 		cell.CompareAndSwap(cur, &record{t: snap, owner: owner})
@@ -529,11 +622,18 @@ func summary(t *v1.Trace) *v1.Trace {
 
 // A body as a trace keeps it, cut to the trace cap at a character boundary, and one that is not text by its size alone
 func capped(b []byte) string {
-	if len(b) <= traceBodyCap {
+	return cappedCap(b, traceBodyCap)
+}
+
+func cappedCap(b []byte, limit int) string {
+	if limit <= 0 {
+		limit = traceBodyCap
+	}
+	if len(b) <= limit {
 		if utf8.Valid(b) {
 			return string(b)
 		}
-	} else if s := strings.ToValidUTF8(string(b[:traceBodyCap]), ""); traceBodyCap-len(s) < utf8.UTFMax {
+	} else if s := strings.ToValidUTF8(string(b[:limit]), ""); limit-len(s) < utf8.UTFMax {
 		return s
 	}
 	return fmt.Sprintf("(%d bytes, not text)", len(b))
@@ -541,18 +641,27 @@ func capped(b []byte) string {
 
 // Text as a trace keeps it, cut to the trace cap at a character boundary without a byte copy
 func cappedString(s string) string {
-	if len(s) <= traceBodyCap {
+	return cappedStringCap(s, traceBodyCap)
+}
+
+func cappedStringCap(s string, limit int) string {
+	if limit <= 0 {
+		limit = traceBodyCap
+	}
+	if len(s) <= limit {
 		return s
 	}
-	return strings.ToValidUTF8(s[:traceBodyCap], "")
+	return strings.ToValidUTF8(s[:limit], "")
 }
 
 // Records first token timing, response text, tool calls and usage of an answer as its events arrive
 type traceSink struct {
 	t     *v1.Trace
 	clock Clock
-	// Whether the answer's text is kept for the trace, off for a ghost request that leaves none
+	// Whether the answer's text is kept for the trace, off for a ghost request or metadata-only mode
 	keep bool
+	// Maximum bytes kept for response text and reasoning; zero uses traceBodyCap.
+	cap  int
 	text strings.Builder
 	// The reasoning before the answer, kept beside its text
 	thought strings.Builder
@@ -561,6 +670,13 @@ type traceSink struct {
 	res   *chat.Result
 	// The first round's usage, set once it ended, keeping tool rounds out of the trace's prompt tokens
 	prompt *chat.Usage
+}
+
+func (s *traceSink) limit() int {
+	if s.cap > 0 {
+		return s.cap
+	}
+	return traceBodyCap
 }
 
 // Keeps the first round's prompt and cached tokens for the trace
@@ -574,12 +690,12 @@ func (s *traceSink) event(ev chat.Event) {
 	switch ev.Kind {
 	case chat.Said:
 		s.mark()
-		if s.keep && s.text.Len() < traceBodyCap {
+		if s.keep && s.text.Len() < s.limit() {
 			s.text.WriteString(ev.Text)
 		}
 	case chat.Thought:
 		s.mark()
-		if s.keep && s.thought.Len() < traceBodyCap {
+		if s.keep && s.thought.Len() < s.limit() {
 			s.thought.WriteString(ev.Text)
 		}
 	case chat.Called:
@@ -649,18 +765,19 @@ func (s *traceSink) result(res *chat.Result) {
 
 // Keeps the answer's text and reasoning on the trace, capped
 func (s *traceSink) close() {
+	limit := s.limit()
 	if s.text.Len() > 0 {
-		s.t.Response = cappedString(s.text.String())
+		s.t.Response = cappedStringCap(s.text.String(), limit)
 	}
 	if s.thought.Len() > 0 {
-		s.t.Reasoning = cappedString(s.thought.String())
+		s.t.Reasoning = cappedStringCap(s.thought.String(), limit)
 	}
 }
 
 // Keeps the body a runtime refused the request with as the trace's response, capped
 func (s *traceSink) refused(body []byte) {
 	if s.keep && s.text.Len() == 0 && len(body) > 0 {
-		s.t.Response = capped(body)
+		s.t.Response = cappedCap(stripTraceBlobs(body), s.limit())
 	}
 }
 
@@ -682,9 +799,9 @@ func newTap(sink *traceSink, rt chat.Runtime, req *chat.Request) *tap {
 		defer close(t.done)
 		defer io.Copy(io.Discard, t)
 		if req == nil {
-			body, _ := io.ReadAll(io.LimitReader(t, traceBodyCap))
+			body, _ := io.ReadAll(io.LimitReader(t, int64(sink.limit())))
 			if sink.keep {
-				sink.t.Response = capped(body)
+				sink.t.Response = cappedCap(stripTraceBlobs(body), sink.limit())
 			}
 			return
 		}
@@ -757,7 +874,15 @@ func (t *tap) close() {
 
 // A run as a trace records it
 func traceRun(run *chat.Run) *v1.TraceToolCall {
-	return &v1.TraceToolCall{Id: run.Call.ID, Name: run.Call.Name, Arguments: run.Call.Args, Server: run.Server, Result: cappedString(run.Result.Text()), Failed: run.Result.Failed, TookMs: uint32(run.Took.Milliseconds())}
+	return &v1.TraceToolCall{
+		Id:        run.Call.ID,
+		Name:      run.Call.Name,
+		Arguments: cappedStringCap(stripTraceBlobsString(run.Call.Args), toolCallPayloadCap),
+		Server:    run.Server,
+		Result:    cappedStringCap(stripTraceBlobsString(run.Result.Text()), toolCallPayloadCap),
+		Failed:    run.Result.Failed,
+		TookMs:    uint32(run.Took.Milliseconds()),
+	}
 }
 
 // The viewer a caller's credentials make, any daemon credential scoped to its account, nobody when none is valid

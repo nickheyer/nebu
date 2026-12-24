@@ -1,0 +1,487 @@
+syntax = "proto3";
+
+package nebu.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+import "nebu/v1/meta.proto";
+import "nebu/v1/pool.proto";
+import "nebu/v1/runtime.proto";
+
+option go_package = "github.com/lotekrelay/nebu/pkg/proto/nebu/v1;nebuv1";
+
+// Whether a custom runtime requires, optionally uses, or ignores a stored model.
+enum CustomModelMode {
+  CUSTOM_MODEL_MODE_UNSPECIFIED = 0;
+  CUSTOM_MODEL_MODE_OPTIONAL = 1;
+  CUSTOM_MODEL_MODE_REQUIRED = 2;
+  CUSTOM_MODEL_MODE_NONE = 3;
+}
+
+// Network protocol spoken by one port of a custom runtime.
+enum CustomPortProtocol {
+  CUSTOM_PORT_PROTOCOL_UNSPECIFIED = 0;
+  CUSTOM_PORT_PROTOCOL_HTTP = 1;
+  CUSTOM_PORT_PROTOCOL_H2C = 2;
+  CUSTOM_PORT_PROTOCOL_GRPC = 3;
+  CUSTOM_PORT_PROTOCOL_TCP = 4;
+  CUSTOM_PORT_PROTOCOL_UDP = 5;
+}
+
+// How nebu allocates or pins a port for a custom runtime process.
+enum CustomBindMode {
+  CUSTOM_BIND_MODE_UNSPECIFIED = 0;
+  // Reserve a free loopback port and pass it via NEBU_PORT_<NAME> and {{.Ports.<name>}}.
+  CUSTOM_BIND_MODE_LOOPBACK = 1;
+  // Reserve a free port bound on all interfaces.
+  CUSTOM_BIND_MODE_HOST = 2;
+  // Let the process bind port 0 and discover its listening port via the OS socket table.
+  CUSTOM_BIND_MODE_EPHEMERAL = 3;
+  // Use the fixed port number declared on the port spec.
+  CUSTOM_BIND_MODE_FIXED = 4;
+}
+
+// Authentication requirement on a custom exposure.
+enum CustomAuthMode {
+  CUSTOM_AUTH_MODE_UNSPECIFIED = 0;
+  // Require standard gateway credentials (API key, bearer token, or session).
+  CUSTOM_AUTH_MODE_GATEWAY = 1;
+  // Allow unauthenticated traffic (for raw TCP/UDP protocols or public web UIs).
+  CUSTOM_AUTH_MODE_NONE = 2;
+}
+
+// Restart behavior when a custom runtime process exits while desired_running is true.
+enum CustomRestartPolicy {
+  CUSTOM_RESTART_POLICY_UNSPECIFIED = 0;
+  // Restart on non-zero exit; exit 0 completes cleanly.
+  CUSTOM_RESTART_POLICY_ON_FAILURE = 1;
+  // Always restart on any exit while desired_running is true.
+  CUSTOM_RESTART_POLICY_ALWAYS = 2;
+  // Never automatically restart; exit 0 completes cleanly and non-zero fails.
+  CUSTOM_RESTART_POLICY_NEVER = 3;
+}
+
+// Execution backend for a custom runtime.
+enum CustomLaunchDriver {
+  CUSTOM_LAUNCH_DRIVER_UNSPECIFIED = 0;
+  CUSTOM_LAUNCH_DRIVER_PROCESS = 1;
+  CUSTOM_LAUNCH_DRIVER_CONTAINER = 2;
+}
+
+// Process or container launch configuration for a custom runtime.
+message CustomLaunchSpec {
+  CustomLaunchDriver driver = 1;
+  // Executable path or command template (e.g. "{{.BundleDir}}/server", "java", "python3").
+  string command = 2;
+  // Command arguments rendered as Go templates over ArgScope.
+  repeated string args = 3;
+  // Working directory template (defaults to state dir when set, else bundle dir).
+  string workdir = 4;
+  // Additional environment variables rendered as Go templates over ArgScope.
+  map<string, string> env = 5;
+  CustomModelMode model = 6;
+  // Keep process stdin open for console commands, stdin graceful stops, and stdin tool operations.
+  bool stdin = 7;
+  // OCI container image when driver is CONTAINER.
+  string image = 8;
+  // Extra container CLI flags before the image (e.g. "--shm-size=8g").
+  repeated string container_args = 9;
+  // Additional bind mounts (host:container[:ro]) for container launches.
+  repeated string mounts = 10;
+  // Pass slot GPU devices to container launches (defaults true when devices are pinned).
+  optional bool gpu = 11;
+  // Optional one-time preparation command rendered before launch (cached in prepared_dir).
+  string prepare_command = 12;
+  repeated string prepare_args = 13;
+  uint32 prepare_timeout_ms = 14;
+  // Binary names searched on PATH when adopting an install.
+  repeated string install_binaries = 15;
+}
+
+// One named network port a custom runtime listens on.
+message CustomPort {
+  string name = 1;
+  CustomPortProtocol protocol = 2;
+  CustomBindMode bind = 3;
+  // Fixed port number when bind is FIXED, or container port for container launches.
+  uint32 port = 4 [(buf.validate.field).uint32.lte = 65535];
+}
+
+// How one named port of a custom runtime is exposed to callers.
+message CustomExpose {
+  // Named port from CustomRuntimeSpec.ports. Defaults to the first declared port.
+  string port = 1;
+  // Arbitrary HTTP path prefix mounted dynamically on the gateway (e.g. "/map/", "/predict", "/").
+  string http_path = 2;
+  // Strip http_path before forwarding upstream.
+  bool strip_prefix = 3;
+  // Virtual host / subdomain served at exact root "/" on the gateway listener (e.g. "map.localhost").
+  string http_host = 4;
+  // Dedicated host listen address (e.g. "0.0.0.0:25565" or ":8100") for root "/" HTTP or raw L4 TCP/UDP.
+  string listen = 5;
+  // When true on a TCP/UDP listen exposure, let the child bind listen directly instead of proxying.
+  bool direct = 6;
+  // Participate in standard model-name gateway routing (/v1/*, /api/*, /v1/models).
+  bool model_route = 7;
+  // Optional wire codec when model_route is true. Unspecified or OPAQUE passes requests through untouched.
+  ApiFlavor wire_flavor = 8;
+  // Rewrite the JSON "model" field on model_route passthrough when true.
+  bool rewrite_model = 9;
+  CustomAuthMode auth = 10;
+  // Allow HTTP Upgrade: websocket on HTTP exposures (defaults true when unset).
+  optional bool websocket = 11;
+}
+
+// Readiness or liveness probe for a custom runtime.
+message CustomProbe {
+  // Named port to probe. Defaults to the first declared port.
+  string port = 1;
+  // HTTP GET path (e.g. "/health").
+  string http_path = 2;
+  // Accepted HTTP status codes. Empty accepts any 2xx response.
+  repeated uint32 http_statuses = 3;
+  // Dial the named port over TCP.
+  bool tcp = 4;
+  // Verify a UDP socket is bound by the process tree.
+  bool udp = 5;
+  // Check standard gRPC health service on the named port.
+  bool grpc = 6;
+  // Regex matched against stdout/stderr log lines.
+  string log_match = 7;
+  // Command executed in the instance environment; exit status 0 means healthy.
+  repeated string exec = 8;
+  // Template path to a sentinel file whose existence signals readiness.
+  string file = 9;
+  // Consider ready once the process stays alive for this many milliseconds.
+  uint32 process_ms = 10;
+  uint32 interval_ms = 11;
+  uint32 slow_after_ms = 12;
+  uint32 timeout_ms = 13;
+}
+
+// Graceful shutdown method before falling back to process termination.
+message CustomStop {
+  // Signal name such as SIGTERM or SIGINT.
+  string signal = 1;
+  // Text written to stdin to request clean shutdown (e.g. "stop\n").
+  string stdin = 2;
+  // Optional HTTP shutdown hook.
+  string port = 3;
+  string http_method = 4;
+  string http_path = 5;
+  // Optional command run to stop the workload gracefully.
+  repeated string exec = 6;
+  uint32 grace_ms = 7;
+}
+
+// Optional HTTP sleep and wake hooks for idle unloading.
+message CustomSleep {
+  string port = 1;
+  string sleep_method = 2;
+  string sleep_path = 3;
+  string wake_method = 4;
+  string wake_path = 5;
+}
+
+// Readiness, health, shutdown, restart, concurrency, and metrics configuration.
+message CustomLifecycle {
+  CustomProbe ready = 1;
+  CustomProbe health = 2;
+  CustomStop stop = 3;
+  CustomSleep sleep = 4;
+  CustomRestartPolicy restart_policy = 5;
+  // Maximum concurrent requests admitted by flow control (0 leaves uncapped).
+  uint32 concurrency = 6;
+  // Optional Prometheus metric scraping configuration.
+  MetricNames metrics = 7;
+  // Named port serving metrics. Defaults to the first HTTP port.
+  string metrics_port = 8;
+  // Optional memory reservation hint in bytes for co-resident slot planning.
+  uint64 reserve_bytes = 9;
+}
+
+// One declarative callable operation exposed as a tool and in the UI runner.
+message CustomOperation {
+  string name = 1;
+  string description = 2;
+  // JSON Schema string describing the operation's input object.
+  string input_schema = 3;
+  bool read_only = 4;
+  // HTTP action fields.
+  string port = 5;
+  string method = 6;
+  string path = 7;
+  // Request encoding: json (default), multipart, raw, query.
+  string input_encoding = 8;
+  string output_media_type = 9;
+  // Stdin action fields.
+  string stdin_template = 10;
+  string until_regex = 11;
+  uint32 wait_ms = 12;
+  // Exec action fields.
+  repeated string exec = 13;
+  uint32 timeout_ms = 14;
+}
+
+// Optional domain-agnostic self-description for tool bridging and UI runner generation.
+message CustomInterface {
+  // OpenAPI 3.x JSON path probed on readiness (e.g. "/openapi.json").
+  string openapi_path = 1;
+  string openapi_port = 2;
+  // Native MCP Streamable HTTP path probed on readiness (e.g. "/mcp").
+  string mcp_path = 3;
+  string mcp_port = 4;
+  // Explicitly declared operations (HTTP, stdin, or exec).
+  repeated CustomOperation operations = 5;
+  // Expose discovered or declared operations as a virtual tool server ("route:<name>").
+  optional bool expose_as_tool_server = 6;
+}
+
+// Outbound nebu capabilities injected into the runtime process via scoped NEBU_* environment variables.
+message CustomInject {
+  // Inject NEBU_GATEWAY_URL and ephemeral NEBU_RUNTIME_TOKEN to call other nebu routes.
+  bool gateway = 1;
+  // Optional allowlist of route names the runtime may call when gateway is true. Empty allows all.
+  repeated string allowed_routes = 2;
+  // Inject NEBU_TOOLS_MCP_URL and NEBU_TOOLS_URL scoped to the slot's profile.tool_servers.
+  bool tools = 3;
+  // Inject NEBU_BLOBS_URL for temporary binary artifact exchange.
+  bool blobs = 4;
+  // Write a structured launch manifest JSON file and expose its path as NEBU_LAUNCH_FILE.
+  bool launch_manifest = 5;
+}
+
+// Complete declarative specification of a custom runtime.
+message CustomRuntimeSpec {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  CustomLaunchSpec launch = 4;
+  repeated CustomPort ports = 5;
+  repeated CustomExpose expose = 6;
+  CustomLifecycle lifecycle = 7;
+  CustomInterface interface = 8;
+  CustomInject inject = 9;
+  repeated Param params = 10;
+  repeated string requirements = 11;
+}
+
+// One file or directory inside a custom runtime bundle or slot workspace.
+message CustomRuntimeFile {
+  string path = 1;
+  uint64 size_bytes = 2;
+  bool dir = 3;
+  bool executable = 4;
+  google.protobuf.Timestamp modified_at = 5;
+}
+
+// Persisted or file-watched custom runtime definition with live validation status.
+message CustomRuntime {
+  string id = 1;
+  CustomRuntimeSpec spec = 2;
+  // Raw YAML source on disk, preserved even when parsing or validation fails.
+  string raw_yaml = 3;
+  // Origin of this definition: "file", "api", or "builtin".
+  string origin = 4;
+  string bundle_dir = 5;
+  string spec_path = 6;
+  bool read_only = 7;
+  bool valid = 8;
+  string error = 9;
+  repeated Condition conditions = 10;
+  ObjectMeta meta = 11;
+  uint64 observed_generation = 12;
+  repeated CustomRuntimeFile files = 13;
+}
+
+message ListCustomRuntimesRequest {
+  string query = 1 [(buf.validate.field).string.max_len = 256];
+}
+
+message ListCustomRuntimesResponse {
+  repeated CustomRuntime runtimes = 1;
+  // Primary writable drop-in directory watched by this daemon.
+  string custom_dir = 2;
+  // Additional watched directories configured on this daemon.
+  repeated string watch_dirs = 3;
+}
+
+message GetCustomRuntimeRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+}
+
+message GetCustomRuntimeResponse {
+  CustomRuntime runtime = 1;
+}
+
+message PutCustomRuntimeRequest {
+  // Structured spec to serialize and persist. Mutually exclusive with raw_yaml when both are set; raw_yaml takes precedence if non-empty.
+  CustomRuntimeSpec spec = 1;
+  // Raw YAML content written directly to <custom_dir>/<id>/runtime.yaml.
+  string raw_yaml = 2;
+  // Runtime ID override when raw_yaml omits id.
+  string id = 3;
+}
+
+message PutCustomRuntimeResponse {
+  CustomRuntime runtime = 1;
+}
+
+message DeleteCustomRuntimeRequest {
+  string id = 1 [(buf.validate.field).string.min_len = 1];
+  // Remove even if slots reference this runtime.
+  bool force = 2;
+}
+
+message DeleteCustomRuntimeResponse {
+  CustomRuntime runtime = 1;
+}
+
+message PreviewCustomRuntimeRequest {
+  CustomRuntimeSpec spec = 1;
+  string raw_yaml = 2;
+  map<string, string> params = 3;
+  string args = 4;
+  string slot_name = 5;
+}
+
+message PreviewCustomRuntimeResponse {
+  bool valid = 1;
+  repeated string errors = 2;
+  repeated string warnings = 3;
+  repeated string command = 4;
+  map<string, string> env = 5;
+  map<string, uint32> ports = 6;
+  CustomRuntimeSpec resolved = 7;
+}
+
+message ListRuntimeFilesRequest {
+  string runtime_id = 1 [(buf.validate.field).string.min_len = 1];
+  string prefix = 2;
+}
+
+message ListRuntimeFilesResponse {
+  string root = 1;
+  repeated CustomRuntimeFile files = 2;
+}
+
+message ReadRuntimeFileRequest {
+  string runtime_id = 1 [(buf.validate.field).string.min_len = 1];
+  string path = 2 [(buf.validate.field).string.min_len = 1];
+  uint64 max_bytes = 3;
+}
+
+message ReadRuntimeFileResponse {
+  string path = 1;
+  bytes content = 2;
+  uint64 total_bytes = 3;
+  bool truncated = 4;
+  bool executable = 5;
+}
+
+message PutRuntimeFileRequest {
+  string runtime_id = 1 [(buf.validate.field).string.min_len = 1];
+  string path = 2 [(buf.validate.field).string.min_len = 1];
+  bytes content = 3;
+  bool executable = 4;
+}
+
+message PutRuntimeFileResponse {
+  CustomRuntimeFile file = 1;
+}
+
+message DeleteRuntimeFileRequest {
+  string runtime_id = 1 [(buf.validate.field).string.min_len = 1];
+  string path = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+message DeleteRuntimeFileResponse {
+  string path = 1;
+}
+
+message ListSlotFilesRequest {
+  string slot_id = 1 [(buf.validate.field).string.min_len = 1];
+  string prefix = 2;
+}
+
+message ListSlotFilesResponse {
+  string root = 1;
+  repeated CustomRuntimeFile files = 2;
+}
+
+message ReadSlotFileRequest {
+  string slot_id = 1 [(buf.validate.field).string.min_len = 1];
+  string path = 2 [(buf.validate.field).string.min_len = 1];
+  uint64 max_bytes = 3;
+}
+
+message ReadSlotFileResponse {
+  string path = 1;
+  bytes content = 2;
+  uint64 total_bytes = 3;
+  bool truncated = 4;
+  bool executable = 5;
+}
+
+message PutSlotFileRequest {
+  string slot_id = 1 [(buf.validate.field).string.min_len = 1];
+  string path = 2 [(buf.validate.field).string.min_len = 1];
+  bytes content = 3;
+  bool executable = 4;
+}
+
+message PutSlotFileResponse {
+  CustomRuntimeFile file = 1;
+}
+
+message DeleteSlotFileRequest {
+  string slot_id = 1 [(buf.validate.field).string.min_len = 1];
+  string path = 2 [(buf.validate.field).string.min_len = 1];
+}
+
+message DeleteSlotFileResponse {
+  string path = 1;
+}
+
+// Invokes an arbitrary HTTP endpoint on a gateway route (or exposed custom port).
+message InvokeRouteRequest {
+  string route = 1 [(buf.validate.field).string.min_len = 1];
+  // Optional named port when the route exposes multiple ports.
+  string port = 2;
+  string method = 3;
+  string path = 4;
+  string query = 5;
+  map<string, string> headers = 6;
+  bytes body = 7;
+  uint32 timeout_seconds = 8 [(buf.validate.field).uint32.lte = 3600];
+  uint64 max_response_bytes = 9;
+}
+
+message InvokeRouteResponse {
+  uint32 status = 1;
+  string content_type = 2;
+  map<string, string> headers = 3;
+  bytes body = 4;
+  uint64 total_bytes = 5;
+  bool truncated = 6;
+  string trace_id = 7;
+  uint32 duration_ms = 8;
+}
+
+// Manages black-box custom runtimes, bundle files, slot workspaces, and generic route invocation.
+service CustomRuntimeService {
+  rpc ListCustomRuntimes(ListCustomRuntimesRequest) returns (ListCustomRuntimesResponse);
+  rpc GetCustomRuntime(GetCustomRuntimeRequest) returns (GetCustomRuntimeResponse);
+  rpc PutCustomRuntime(PutCustomRuntimeRequest) returns (PutCustomRuntimeResponse);
+  rpc DeleteCustomRuntime(DeleteCustomRuntimeRequest) returns (DeleteCustomRuntimeResponse);
+  rpc PreviewCustomRuntime(PreviewCustomRuntimeRequest) returns (PreviewCustomRuntimeResponse);
+  rpc ListRuntimeFiles(ListRuntimeFilesRequest) returns (ListRuntimeFilesResponse);
+  rpc ReadRuntimeFile(ReadRuntimeFileRequest) returns (ReadRuntimeFileResponse);
+  rpc PutRuntimeFile(PutRuntimeFileRequest) returns (PutRuntimeFileResponse);
+  rpc DeleteRuntimeFile(DeleteRuntimeFileRequest) returns (DeleteRuntimeFileResponse);
+  rpc ListSlotFiles(ListSlotFilesRequest) returns (ListSlotFilesResponse);
+  rpc ReadSlotFile(ReadSlotFileRequest) returns (ReadSlotFileResponse);
+  rpc PutSlotFile(PutSlotFileRequest) returns (PutSlotFileResponse);
+  rpc DeleteSlotFile(DeleteSlotFileRequest) returns (DeleteSlotFileResponse);
+  rpc InvokeRoute(InvokeRouteRequest) returns (InvokeRouteResponse);
+}

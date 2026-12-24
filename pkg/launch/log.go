@@ -95,6 +95,50 @@ func (l *Log) Tail(n int) []string {
 	return append([]string(nil), l.lines[start:]...)
 }
 
+// Cursor returns the total count of lines ever written to l, for reading subsequent lines with FollowFrom.
+func (l *Log) Cursor() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.dropped + len(l.lines)
+}
+
+// FollowFrom delivers lines written at or after cursor until l closes or ctx is cancelled.
+func (l *Log) FollowFrom(ctx context.Context, cursor int, send func([]string) error) error {
+	notify := make(chan struct{}, 1)
+	l.mu.Lock()
+	l.subs[notify] = struct{}{}
+	l.mu.Unlock()
+	defer func() {
+		l.mu.Lock()
+		delete(l.subs, notify)
+		l.mu.Unlock()
+	}()
+	for {
+		l.mu.Lock()
+		from := max(cursor-l.dropped, 0)
+		var batch []string
+		if from < len(l.lines) {
+			batch = append([]string(nil), l.lines[from:]...)
+		}
+		cursor = l.dropped + len(l.lines)
+		closed := l.closed
+		l.mu.Unlock()
+		if len(batch) > 0 {
+			if err := send(batch); err != nil {
+				return err
+			}
+		}
+		if closed {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-notify:
+		}
+	}
+}
+
 // Marks the end of output and releases followers
 func (l *Log) Close() {
 	l.mu.Lock()

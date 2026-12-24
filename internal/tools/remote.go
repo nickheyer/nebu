@@ -89,7 +89,15 @@ func callWith(ctx context.Context, client nebuv1connect.ToolServiceClient, name 
 func FromParts(parts []*v1.ToolPart, failed bool) *Result {
 	out := &Result{Failed: failed}
 	for _, p := range parts {
-		out.Parts = append(out.Parts, Part{Type: p.GetType(), Text: p.GetText(), MediaType: p.GetMediaType(), Data: p.GetData()})
+		out.Parts = append(out.Parts, Part{
+			Type:      p.GetType(),
+			Text:      p.GetText(),
+			MediaType: p.GetMediaType(),
+			Data:      p.GetData(),
+			URI:       p.GetUri(),
+			Name:      p.GetName(),
+			SizeBytes: p.GetSizeBytes(),
+		})
 	}
 	return out
 }
@@ -98,7 +106,15 @@ func FromParts(parts []*v1.ToolPart, failed bool) *Result {
 func ToParts(r *Result) []*v1.ToolPart {
 	out := make([]*v1.ToolPart, 0, len(r.Parts))
 	for _, p := range r.Parts {
-		out = append(out, &v1.ToolPart{Type: p.Type, Text: p.Text, MediaType: p.MediaType, Data: p.Data})
+		out = append(out, &v1.ToolPart{
+			Type:      p.Type,
+			Text:      p.Text,
+			MediaType: p.MediaType,
+			Data:      p.Data,
+			Uri:       p.URI,
+			Name:      p.Name,
+			SizeBytes: p.SizeBytes,
+		})
 	}
 	return out
 }

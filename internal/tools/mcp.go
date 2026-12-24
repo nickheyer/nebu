@@ -337,10 +337,23 @@ func FromMCP(res *mcp.CallToolResult) *Result {
 			case strings.HasPrefix(v.Resource.MIMEType, "audio/"):
 				out.Parts = append(out.Parts, Part{Type: "audio", MediaType: audioFormatOf(v.Resource.MIMEType), Data: base64.StdEncoding.EncodeToString(v.Resource.Blob)})
 			default:
-				out.Parts = append(out.Parts, Part{Type: "text", Text: "[resource " + v.Resource.URI + " of type " + v.Resource.MIMEType + "]"})
+				out.Parts = append(out.Parts, Part{
+					Type:      "resource",
+					Text:      "[resource " + v.Resource.URI + " of type " + v.Resource.MIMEType + "]",
+					MediaType: v.Resource.MIMEType,
+					Data:      base64.StdEncoding.EncodeToString(v.Resource.Blob),
+					URI:       v.Resource.URI,
+					SizeBytes: uint64(len(v.Resource.Blob)),
+				})
 			}
 		case *mcp.ResourceLink:
-			out.Parts = append(out.Parts, Part{Type: "text", Text: "[resource " + v.URI + "] " + strings.TrimSpace(v.Name+" "+v.Description)})
+			out.Parts = append(out.Parts, Part{
+				Type:      "resource",
+				Text:      "[resource " + v.URI + "] " + strings.TrimSpace(v.Name+" "+v.Description),
+				MediaType: v.MIMEType,
+				URI:       v.URI,
+				Name:      v.Name,
+			})
 		}
 	}
 	if len(out.Parts) == 0 && res.StructuredContent != nil {

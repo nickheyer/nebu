@@ -20,6 +20,7 @@ func runPull(ctx context.Context, e *env, args []string) error {
 	source := fs.String("source", "", "source id (default: first configured)")
 	group := fs.String("group", "", "weight group (required if the repo has several)")
 	alone := fs.Bool("alone", false, "download only this group")
+	raw := fs.Bool("raw", false, "download files verbatim as raw artifacts without weight classification")
 	detach := fs.Bool("detach", false, "start the task and return its id")
 	to := fs.String("to", "", "pull onto another mesh member, by name or id")
 	var files multi
@@ -34,7 +35,7 @@ func runPull(ctx context.Context, e *env, args []string) error {
 		}
 	}
 	repo, revision := splitRef(positional[0])
-	resp, err := e.cl.store.Pull(ctx, connect.NewRequest(&v1.PullRequest{SourceId: *source, Repo: repo, Revision: revision, Group: *group, Alone: *alone, NodeId: *to, Paths: files}))
+	resp, err := e.cl.store.Pull(ctx, connect.NewRequest(&v1.PullRequest{SourceId: *source, Repo: repo, Revision: revision, Group: *group, Alone: *alone, Raw: *raw, NodeId: *to, Paths: files}))
 	if err != nil {
 		return err
 	}

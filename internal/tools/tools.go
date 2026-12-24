@@ -44,12 +44,15 @@ type Tool struct {
 	Inner string
 }
 
-// One part of what a tool answered, text or a base64 image
+// One part of what a tool answered: text, image, audio, or a generic resource/artifact
 type Part struct {
 	Type      string
 	Text      string
 	MediaType string
 	Data      string
+	URI       string
+	Name      string
+	SizeBytes uint64
 }
 
 // One page a search turned up
@@ -137,6 +140,7 @@ type Registry struct {
 	mu      sync.Mutex
 	baseCtx context.Context
 	byName  map[string]*entry
+	dynamic map[string]*entry
 	order   []string
 }
 
@@ -144,7 +148,57 @@ func New(log *slog.Logger, bus *events.Bus) *Registry {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Registry{log: log, events: bus, byName: map[string]*entry{}}
+	return &Registry{log: log, events: bus, byName: map[string]*entry{}, dynamic: map[string]*entry{}}
+}
+
+// RegisterDynamic publishes a live programmatic tool server (such as a custom route bridge "route:<name>")
+// without modifying Settings-managed servers.
+func (r *Registry) RegisterDynamic(name string, srv Server) {
+	name = strings.TrimSpace(name)
+	if name == "" || srv == nil {
+		return
+	}
+	spec := &v1.ToolServer{
+		Id:      name,
+		Name:    name,
+		Kind:    srv.Kind(),
+		Enabled: true,
+	}
+	ready := make(chan struct{})
+	close(ready)
+	e := &entry{
+		spec:   spec,
+		state:  v1.ToolServerState_TOOL_SERVER_STATE_READY,
+		server: srv,
+		ready:  ready,
+	}
+	r.mu.Lock()
+	if old, existed := r.dynamic[name]; existed {
+		r.stopLocked(old)
+	}
+	r.dynamic[name] = e
+	st := r.statusLocked(e)
+	r.mu.Unlock()
+	r.publish(name, v1.EventAction_EVENT_ACTION_UPDATED, st)
+}
+
+// UnregisterDynamic removes and closes a previously registered dynamic tool server.
+func (r *Registry) UnregisterDynamic(name string) {
+	name = strings.TrimSpace(name)
+	r.mu.Lock()
+	e, ok := r.dynamic[name]
+	if ok {
+		r.stopLocked(e)
+		delete(r.dynamic, name)
+	}
+	var st *v1.ToolServerStatus
+	if ok {
+		st = r.statusLocked(e)
+	}
+	r.mu.Unlock()
+	if ok {
+		r.publish(name, v1.EventAction_EVENT_ACTION_DELETED, st)
+	}
 }
 
 // Installs the mesh, so servers on other members can be reached
@@ -190,6 +244,10 @@ func (r *Registry) Close() {
 	for name, e := range r.byName {
 		r.stopLocked(e)
 		delete(r.byName, name)
+	}
+	for name, e := range r.dynamic {
+		r.stopLocked(e)
+		delete(r.dynamic, name)
 	}
 	r.order = nil
 }
@@ -290,9 +348,19 @@ func (r *Registry) Wait(ctx context.Context) {
 func (r *Registry) Status() []*v1.ToolServerStatus {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]*v1.ToolServerStatus, 0, len(r.order))
+	out := make([]*v1.ToolServerStatus, 0, len(r.order)+len(r.dynamic))
 	for _, name := range r.order {
 		if e, ok := r.byName[name]; ok {
+			out = append(out, r.statusLocked(e))
+		}
+	}
+	dynNames := make([]string, 0, len(r.dynamic))
+	for name := range r.dynamic {
+		dynNames = append(dynNames, name)
+	}
+	sort.Strings(dynNames)
+	for _, name := range dynNames {
+		if e, ok := r.dynamic[name]; ok {
 			out = append(out, r.statusLocked(e))
 		}
 	}
@@ -547,6 +615,9 @@ func (r *Registry) Server(ctx context.Context, ref string) (Server, error) {
 func (r *Registry) local(name string) (Server, error) {
 	r.mu.Lock()
 	e, ok := r.byName[name]
+	if !ok {
+		e, ok = r.dynamic[name]
+	}
 	r.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("%w %q", ErrUnknownServer, name)
@@ -584,7 +655,10 @@ func (r *Registry) Known(ref string) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, ok := r.byName[name]
+	if _, ok := r.byName[name]; ok {
+		return true
+	}
+	_, ok := r.dynamic[name]
 	return ok
 }
 
@@ -604,6 +678,11 @@ func (r *Registry) Call(ctx context.Context, nodeID, name string, args json.RawM
 	var servers []Server
 	for _, n := range r.order {
 		if e := r.byName[n]; e != nil && e.state == v1.ToolServerState_TOOL_SERVER_STATE_READY {
+			servers = append(servers, e.server)
+		}
+	}
+	for _, e := range r.dynamic {
+		if e != nil && e.state == v1.ToolServerState_TOOL_SERVER_STATE_READY {
 			servers = append(servers, e.server)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -81,6 +82,18 @@ type Launch struct {
 	Draft string
 	// The data parallel rank the command runs, zero for a launch of one rank
 	Rank int
+	// Instance and slot identifiers for runtime environment injection.
+	InstanceID string
+	SlotID     string
+	// Persistent directories provided to black-box custom runtimes.
+	BundleDir string
+	StateDir  string
+	CacheDir  string
+	TmpDir    string
+	// Allocated port numbers keyed by CustomPort.name.
+	Ports map[string]int
+	// Extra daemon-managed environment variables (such as scoped runtime tokens and loopback URLs).
+	RuntimeEnv map[string]string
 }
 
 // Resolved command and parameters.
@@ -93,6 +106,12 @@ type Command struct {
 	Devices []*v1.Device
 	// The port the command serves HTTP on, zero when it serves the launch port
 	Port int
+	// Optional working directory overriding Install.Dir.
+	WorkDir string
+	// Keep stdin open for interactive console, stdin shutdown, and stdin operations.
+	Stdin bool
+	// Named ports resolved for this launch.
+	Ports map[string]int
 }
 
 // Readiness probe of a running instance, SlowAfter the wait that is reported as slow while the process lives
@@ -223,81 +242,90 @@ type Runtime interface {
 
 // Runtimes ordered by id
 type Registry struct {
-	list []Runtime
-	byID map[string]Runtime
+	mu     sync.RWMutex
+	list   []Runtime
+	byID   map[string]Runtime
+	custom map[string]Runtime
 }
 
 // Indexes runtimes and validates parameter definitions.
 func New(list []Runtime) (*Registry, error) {
-	r := &Registry{byID: map[string]Runtime{}}
+	r := &Registry{byID: map[string]Runtime{}, custom: map[string]Runtime{}}
 	for _, rt := range list {
-		if rt.ID() == "" {
-			return nil, fmt.Errorf("runtime without id")
+		if err := validateRuntime(rt); err != nil {
+			return nil, err
 		}
 		if _, dup := r.byID[rt.ID()]; dup {
 			return nil, fmt.Errorf("runtime %s: duplicate id", rt.ID())
-		}
-		seen := map[string]bool{}
-		for _, p := range rt.Params() {
-			if p.GetName() == "" {
-				return nil, fmt.Errorf("runtime %s: param without name", rt.ID())
-			}
-			if seen[p.GetName()] {
-				return nil, fmt.Errorf("runtime %s: duplicate param %s", rt.ID(), p.GetName())
-			}
-			seen[p.GetName()] = true
-			if _, err := convert(p, p.GetDefault()); err != nil {
-				return nil, fmt.Errorf("runtime %s: %w", rt.ID(), err)
-			}
-			if err := checkRule(p); err != nil {
-				return nil, fmt.Errorf("runtime %s: %w", rt.ID(), err)
-			}
-			if err := checkForm(p); err != nil {
-				return nil, fmt.Errorf("runtime %s: %w", rt.ID(), err)
-			}
-		}
-		if err := checkRefs(rt.Params()); err != nil {
-			return nil, fmt.Errorf("runtime %s: %w", rt.ID(), err)
-		}
-		methods := map[string]bool{}
-		for _, m := range rt.Methods() {
-			if m.ID == "" || methods[m.ID] {
-				return nil, fmt.Errorf("runtime %s: every install method needs its own id", rt.ID())
-			}
-			methods[m.ID] = true
-			switch m.Kind {
-			case v1.InstallKind_INSTALL_KIND_ADOPTED:
-				if len(m.Binaries) == 0 {
-					return nil, fmt.Errorf("runtime %s method %s: adopt needs at least one binary name", rt.ID(), m.ID)
-				}
-			case v1.InstallKind_INSTALL_KIND_PREBUILT:
-				if m.Releases == "" || len(m.Rules) == 0 {
-					return nil, fmt.Errorf("runtime %s method %s: prebuilt needs releases and at least one rule", rt.ID(), m.ID)
-				}
-				for _, rule := range m.Rules {
-					if rule.ID == "" || len(rule.Assets) == 0 || rule.Binary == "" || rule.Applies == nil {
-						return nil, fmt.Errorf("runtime %s method %s: every rule needs an id, assets, a binary, and an applies rule", rt.ID(), m.ID)
-					}
-				}
-			case v1.InstallKind_INSTALL_KIND_BUILT:
-				if m.RecipeID == "" {
-					return nil, fmt.Errorf("runtime %s method %s: a built install needs a recipe", rt.ID(), m.ID)
-				}
-			default:
-				return nil, fmt.Errorf("runtime %s method %s: kind required", rt.ID(), m.ID)
-			}
-		}
-		if policy := rt.Policy(); policy != nil && policy.ContextParam != "" && !seen[policy.ContextParam] {
-			return nil, fmt.Errorf("runtime %s: context param %s is not a param", rt.ID(), policy.ContextParam)
-		}
-		if rt.Health().Interval <= 0 {
-			return nil, fmt.Errorf("runtime %s: health declares no probe interval", rt.ID())
 		}
 		r.list = append(r.list, rt)
 		r.byID[rt.ID()] = rt
 	}
 	sort.Slice(r.list, func(i, j int) bool { return r.list[i].ID() < r.list[j].ID() })
 	return r, nil
+}
+
+func validateRuntime(rt Runtime) error {
+	if rt.ID() == "" {
+		return fmt.Errorf("runtime without id")
+	}
+	seen := map[string]bool{}
+	for _, p := range rt.Params() {
+		if p.GetName() == "" {
+			return fmt.Errorf("runtime %s: param without name", rt.ID())
+		}
+		if seen[p.GetName()] {
+			return fmt.Errorf("runtime %s: duplicate param %s", rt.ID(), p.GetName())
+		}
+		seen[p.GetName()] = true
+		if _, err := convert(p, p.GetDefault()); err != nil {
+			return fmt.Errorf("runtime %s: %w", rt.ID(), err)
+		}
+		if err := checkRule(p); err != nil {
+			return fmt.Errorf("runtime %s: %w", rt.ID(), err)
+		}
+		if err := checkForm(p); err != nil {
+			return fmt.Errorf("runtime %s: %w", rt.ID(), err)
+		}
+	}
+	if err := checkRefs(rt.Params()); err != nil {
+		return fmt.Errorf("runtime %s: %w", rt.ID(), err)
+	}
+	methods := map[string]bool{}
+	for _, m := range rt.Methods() {
+		if m.ID == "" || methods[m.ID] {
+			return fmt.Errorf("runtime %s: every install method needs its own id", rt.ID())
+		}
+		methods[m.ID] = true
+		switch m.Kind {
+		case v1.InstallKind_INSTALL_KIND_ADOPTED:
+			if len(m.Binaries) == 0 {
+				return fmt.Errorf("runtime %s method %s: adopt needs at least one binary name", rt.ID(), m.ID)
+			}
+		case v1.InstallKind_INSTALL_KIND_PREBUILT:
+			if m.Releases == "" || len(m.Rules) == 0 {
+				return fmt.Errorf("runtime %s method %s: prebuilt needs releases and at least one rule", rt.ID(), m.ID)
+			}
+			for _, rule := range m.Rules {
+				if rule.ID == "" || len(rule.Assets) == 0 || rule.Binary == "" || rule.Applies == nil {
+					return fmt.Errorf("runtime %s method %s: every rule needs an id, assets, a binary, and an applies rule", rt.ID(), m.ID)
+				}
+			}
+		case v1.InstallKind_INSTALL_KIND_BUILT:
+			if m.RecipeID == "" {
+				return fmt.Errorf("runtime %s method %s: a built install needs a recipe", rt.ID(), m.ID)
+			}
+		default:
+			return fmt.Errorf("runtime %s method %s: kind required", rt.ID(), m.ID)
+		}
+	}
+	if policy := rt.Policy(); policy != nil && policy.ContextParam != "" && !seen[policy.ContextParam] {
+		return fmt.Errorf("runtime %s: context param %s is not a param", rt.ID(), policy.ContextParam)
+	}
+	if rt.Health().Interval <= 0 {
+		return fmt.Errorf("runtime %s: health declares no probe interval", rt.ID())
+	}
+	return nil
 }
 
 // Requires solved parameters to default to auto and define a rule. Unsolved parameters must not
@@ -426,13 +454,63 @@ func checkNames(p *v1.Param, numeric bool) error {
 	return nil
 }
 
-// Lists runtimes by id
-func (r *Registry) List() []Runtime { return r.list }
+// List returns all built-in and registered custom runtimes ordered by ID.
+func (r *Registry) List() []Runtime {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.custom) == 0 {
+		return append([]Runtime(nil), r.list...)
+	}
+	out := make([]Runtime, 0, len(r.list)+len(r.custom))
+	out = append(out, r.list...)
+	for _, rt := range r.custom {
+		out = append(out, rt)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID() < out[j].ID() })
+	return out
+}
 
-// Returns the runtime's bit by registry order, or zero if unknown.
+// IsBuiltIn reports whether id belongs to a compiled built-in runtime.
+func (r *Registry) IsBuiltIn(id string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.byID[id]
+	return ok
+}
+
+// SetCustom registers or updates a dynamic custom runtime in the registry.
+func (r *Registry) SetCustom(rt Runtime) error {
+	if err := validateRuntime(rt); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, builtIn := r.byID[rt.ID()]; builtIn {
+		return fmt.Errorf("%w: runtime id %q is reserved by a built-in runtime", ErrParam, rt.ID())
+	}
+	if r.custom == nil {
+		r.custom = map[string]Runtime{}
+	}
+	r.custom[rt.ID()] = rt
+	return nil
+}
+
+// DeleteCustom removes a dynamic custom runtime from the registry.
+func (r *Registry) DeleteCustom(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.custom, id)
+}
+
+// Returns the runtime's bit by registry order, or zero if unknown or opaque custom.
 func (r *Registry) Bit(id string) uint32 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	for i, rt := range r.list {
 		if rt.ID() == id {
+			if IsOpaque(rt) {
+				return 0
+			}
 			return 1 << uint(i)
 		}
 	}
@@ -441,9 +519,11 @@ func (r *Registry) Bit(id string) uint32 {
 
 // Returns runtimes in the mask, ordered by ID.
 func (r *Registry) Named(mask uint32) []Runtime {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	var out []Runtime
 	for i, rt := range r.list {
-		if mask&(1<<uint(i)) != 0 {
+		if !IsOpaque(rt) && mask&(1<<uint(i)) != 0 {
 			out = append(out, rt)
 		}
 	}
@@ -452,9 +532,11 @@ func (r *Registry) Named(mask uint32) []Runtime {
 
 // Returns runtimes supporting the format and model kind, independent of host support.
 func (r *Registry) Mask(formatID string, kind v1.ModelKind) uint32 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	var mask uint32
 	for i, rt := range r.list {
-		if Accepts(rt, formatID, kind) {
+		if !IsOpaque(rt) && Accepts(rt, formatID, kind) {
 			mask |= 1 << uint(i)
 		}
 	}
@@ -463,9 +545,11 @@ func (r *Registry) Mask(formatID string, kind v1.ModelKind) uint32 {
 
 // Returns runtimes that list themselves for a described model, independent of host support.
 func (r *Registry) MaskFor(formatID string, d *v1.Descriptor) uint32 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	var mask uint32
 	for i, rt := range r.list {
-		if Loads(rt, formatID, d) {
+		if !IsOpaque(rt) && Loads(rt, formatID, d) {
 			mask |= 1 << uint(i)
 		}
 	}
@@ -495,17 +579,21 @@ func (r *Registry) Status(rt Runtime, profile *v1.HostProfile) *v1.RuntimeStatus
 
 // Returns one runtime by id
 func (r *Registry) Get(id string) (Runtime, error) {
-	rt, ok := r.byID[id]
-	if !ok {
-		return nil, fmt.Errorf("%w %q", ErrUnknownRuntime, id)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if rt, ok := r.byID[id]; ok {
+		return rt, nil
 	}
-	return rt, nil
+	if rt, ok := r.custom[id]; ok {
+		return rt, nil
+	}
+	return nil, fmt.Errorf("%w %q", ErrUnknownRuntime, id)
 }
 
 // Returns the server API flavor, defaulting to OpenAI for unknown runtimes.
 func (r *Registry) API(id string) v1.ApiFlavor {
 	if r != nil {
-		if rt, ok := r.byID[id]; ok && rt.API() != v1.ApiFlavor_API_FLAVOR_UNSPECIFIED {
+		if rt, err := r.Get(id); err == nil && rt.API() != v1.ApiFlavor_API_FLAVOR_UNSPECIFIED {
 			return rt.API()
 		}
 	}
@@ -514,7 +602,7 @@ func (r *Registry) API(id string) v1.ApiFlavor {
 
 // Every runtime nebu ships
 func All() []Runtime {
-	return append([]Runtime{LlamaCpp{}, AudioCpp{}, VLLM{}, VLLMOmni{}, SGLang{}, SGLangOmni{}, NeMo{}, SDCpp{}, Hear{}}, relays()...)
+	return append([]Runtime{LlamaCpp{}, AudioCpp{}, VLLM{}, VLLMOmni{}, SGLang{}, SGLangOmni{}, NeMo{}, SDCpp{}, Hear{}, Custom{}}, relays()...)
 }
 
 // A runtime that names the architectures of its own files, as a GGUF header gives them.
@@ -629,6 +717,9 @@ func (r *Registry) LoadsParts(formatID string, d *v1.Descriptor) bool {
 
 // Loads reports whether a runtime lists itself for a described model. It orders and lists runtimes and refuses none.
 func Loads(rt Runtime, formatID string, d *v1.Descriptor) bool {
+	if IsOpaque(rt) {
+		return false
+	}
 	if loader, ok := rt.(DescriptorLoader); ok {
 		return loader.Loads(formatID, d)
 	}
@@ -641,8 +732,20 @@ func Loads(rt Runtime, formatID string, d *v1.Descriptor) bool {
 	return true
 }
 
+// AcceptsFormat reports whether rt can launch a stored model with formatID.
+// Opaque custom runtimes accept every format, including empty and raw.
+func AcceptsFormat(rt Runtime, formatID string) bool {
+	if IsOpaque(rt) || formatID == "" {
+		return true
+	}
+	return slices.Contains(rt.Formats(), formatID)
+}
+
 // Matches the format and a model kind the runtime serves. Standalone components cannot be served.
 func Accepts(rt Runtime, formatID string, kind v1.ModelKind) bool {
+	if IsOpaque(rt) {
+		return false
+	}
 	if !slices.Contains(rt.Formats(), formatID) {
 		return false
 	}
@@ -713,6 +816,7 @@ func Describe(rt Runtime) *v1.Runtime {
 		Requirements: rt.Requirements(),
 		Params:       rt.Params(),
 		Remote:       rt.Remote(),
+		Custom:       IsOpaque(rt),
 	}
 	for _, m := range rt.Methods() {
 		out.Methods = append(out.Methods, &v1.InstallMethod{Id: m.ID, Description: m.Description, Kind: m.Kind, Binaries: m.Binaries, Releases: m.Releases, RecipeId: m.RecipeID})

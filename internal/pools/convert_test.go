@@ -58,6 +58,7 @@ func TestRuntimeNamesMatchScrapeTable(t *testing.T) {
 		{runtimes.Hear{}, false, true},
 		{runtimes.Relay{Speaks: v1.ApiFlavor_API_FLAVOR_OPENAI}, false, true},
 		{runtimes.Relay{Speaks: v1.ApiFlavor_API_FLAVOR_ANTHROPIC}, false, true},
+		{runtimes.Custom{}, false, false},
 	}
 	if len(cases) != len(runtimes.All()) {
 		t.Fatalf("%d runtimes ship, %d checked", len(runtimes.All()), len(cases))

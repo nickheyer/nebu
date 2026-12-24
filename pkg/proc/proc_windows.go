@@ -163,6 +163,23 @@ func Exists(pid int) bool {
 	return code == stillActive
 }
 
+// SignalName interrupts or kills pid on Windows according to a POSIX signal name.
+func SignalName(pid int, name string) bool {
+	if pid <= 0 {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(name), "SIG")) {
+	case "KILL":
+		kill(pid)
+		return true
+	case "INT", "TERM", "QUIT", "HUP":
+		interrupt(pid)
+		return true
+	default:
+		return false
+	}
+}
+
 // Returns the command line of pid as the system recorded it
 func cmdline(pid int) (string, error) {
 	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_Process -Filter 'ProcessId="+strconv.Itoa(pid)+"').CommandLine").Output()

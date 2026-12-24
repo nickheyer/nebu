@@ -1,6 +1,7 @@
 package instances
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -152,7 +153,18 @@ func (m *Manager) startRanks(ctx context.Context, h *tasks.Handle, in *instance,
 		if len(cmds) > 1 {
 			h.Logf("rank %d command: %s", i, commandLine(refs[i].command))
 		}
-		spec := launch.Spec{Command: cmd.Command, Args: cmd.Args, Env: cmd.Env, Dir: dir, LogPath: m.rankLogPath(rec.GetId(), i)}
+		workDir := cmp.Or(cmd.WorkDir, dir)
+		spec := launch.Spec{
+			Command: cmd.Command,
+			Args:    cmd.Args,
+			Env:     cmd.Env,
+			Dir:     workDir,
+			LogPath: m.rankLogPath(rec.GetId(), i),
+			Stdin:   cmd.Stdin && i == 0,
+		}
+		if spec.Stdin && m.Dir != "" {
+			spec.StdinFIFO = m.stdinPath(rec.GetId())
+		}
 		devs := launchAffinityDevices(p, cmd.Devices)
 		effAff := reqAff
 		auto := false

@@ -23,13 +23,22 @@ func registry(t *testing.T) *Registry {
 
 func TestShippedRuntimesAreComplete(t *testing.T) {
 	r := registry(t)
-	if len(r.List()) != 11 {
+	if len(r.List()) != 12 {
 		t.Fatalf("runtimes %d", len(r.List()))
 	}
 	for _, rt := range r.List() {
-		// A relay places nothing and reads no log of an engine
+		// A relay places nothing and reads no log of an engine; an opaque custom
+		// runtime imposes no format, policy, triage, or fixed health path.
 		_, relay := rt.(Relay)
-		if rt.Name() == "" || rt.Description() == "" || len(rt.Formats()) == 0 || len(rt.Methods()) == 0 || rt.Remote() != relay || (rt.Policy() == nil) != relay || (len(rt.Triage()) == 0) != relay || rt.Health().Path == "" {
+		opaque := IsOpaque(rt)
+		if rt.Name() == "" || rt.Description() == "" || len(rt.Methods()) == 0 || rt.Remote() != relay {
+			t.Fatalf("%s is missing something it describes", rt.ID())
+		}
+		if opaque {
+			if len(rt.Formats()) != 0 || rt.Policy() != nil || len(rt.Triage()) != 0 || rt.API() != v1.ApiFlavor_API_FLAVOR_OPAQUE {
+				t.Fatalf("opaque runtime %s should remain unclassified", rt.ID())
+			}
+		} else if len(rt.Formats()) == 0 || (rt.Policy() == nil) != relay || (len(rt.Triage()) == 0) != relay || rt.Health().Path == "" {
 			t.Fatalf("%s is missing something it describes", rt.ID())
 		}
 		if strings.Contains(strings.ToLower(rt.Description()), "launch_server") || strings.Contains(rt.Description(), "{{") {
@@ -44,7 +53,7 @@ func TestShippedRuntimesAreComplete(t *testing.T) {
 			}
 		}
 		d := Describe(rt)
-		if d.GetId() != rt.ID() || len(d.GetMethods()) != len(rt.Methods()) || len(d.GetParams()) != len(rt.Params()) {
+		if d.GetId() != rt.ID() || d.GetCustom() != opaque || len(d.GetMethods()) != len(rt.Methods()) || len(d.GetParams()) != len(rt.Params()) {
 			t.Fatalf("describe %v", d)
 		}
 	}

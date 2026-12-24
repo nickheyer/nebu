@@ -61,7 +61,12 @@ func (g *Gateway) routesMux() http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, heartbeat)
 	})))
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if g.ServeCustom(w, r) {
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // Wraps a handler in a server span, continuing any trace the client's headers carry
@@ -94,6 +99,7 @@ func (g *Gateway) Mount(mux *http.ServeMux) {
 	mux.Handle(chat.OpenAIVideos, traced(g.cors(g.auth(g.videoRoot))))
 	mux.Handle(chat.OpenAIVideos+"/", traced(g.cors(g.auth(g.video))))
 	mux.Handle(sdcppPrefix, traced(g.cors(g.auth(g.serve))))
+	mux.Handle(runtimePrefix, g.RuntimeBridgeHandler())
 }
 
 // Registers liveness, readiness, the gRPC health service and the metrics behind the gateway's credentials

@@ -19,6 +19,7 @@ import (
 	"github.com/lotekrelay/nebu/internal/auth"
 	"github.com/lotekrelay/nebu/internal/bench"
 	"github.com/lotekrelay/nebu/internal/chat"
+	"github.com/lotekrelay/nebu/internal/custom"
 	"github.com/lotekrelay/nebu/internal/doctor"
 	"github.com/lotekrelay/nebu/internal/formations"
 	"github.com/lotekrelay/nebu/internal/gateway"
@@ -53,6 +54,7 @@ type Deps struct {
 	Inspector  *inspect.Inspector
 	Formats    *formats.Registry
 	Runtimes   *runtimes.Registry
+	Custom     *custom.Manager
 	Store      *store.Store
 	Puller     *pull.Puller
 	Tasks      *tasks.Manager
@@ -82,6 +84,7 @@ type nebu struct {
 	host       *services.HostService
 	sources    *services.SourceService
 	runtimes   *services.RuntimeService
+	custom     *services.CustomRuntimeService
 	builds     *services.BuildService
 	store      *services.StoreService
 	instance   *services.InstanceService
@@ -118,6 +121,7 @@ func New(d Deps) *mcp.Server {
 		host:       services.NewHostService(d.Host, d.Doctor, nil, d.Store),
 		sources:    services.NewSourceService(d.Sources, d.Inspector, d.Formats, d.Runtimes),
 		runtimes:   services.NewRuntimeService(d.Runtimes, d.Host, d.Installs, d.Formats),
+		custom:     services.NewCustomRuntimeService(d.Custom, d.Slots, d.Gateway),
 		builds:     services.NewBuildService(d.Installs),
 		store:      services.NewStoreService(d.Store, d.Puller, d.Events, d.Formations.PullTo, d.Runtimes),
 		instance:   services.NewInstanceService(d.Instances),
@@ -237,6 +241,7 @@ type pullModelIn struct {
 	Paths    []string `json:"paths,omitempty" jsonschema:"files of the repository to download on their own, such as a vision projector, each joining the group it belongs to"`
 	Alone    bool     `json:"alone,omitempty" jsonschema:"download the group without the other parts its pipeline needs"`
 	Slot     string   `json:"slot,omitempty" jsonschema:"the part of a pipeline the files fill, such as vae"`
+	Raw      bool     `json:"raw,omitempty" jsonschema:"download repository files verbatim as format_id=raw with no weight classification or header parsing"`
 }
 
 type removeModelIn struct {
@@ -255,7 +260,9 @@ type installRuntimeIn struct {
 }
 
 type runModelIn struct {
-	modelRef
+	SourceID          string            `json:"source_id,omitempty" jsonschema:"model source, such as huggingface (optional for model-less custom runtimes)"`
+	Repo              string            `json:"repo,omitempty" jsonschema:"repository, such as Qwen/Qwen3-8B (optional for model-less custom runtimes)"`
+	Group             string            `json:"group,omitempty" jsonschema:"weight group in the repo"`
 	RuntimeID         string            `json:"runtime_id,omitempty" jsonschema:"runtime to serve with"`
 	InstallID         string            `json:"install_id,omitempty" jsonschema:"install of the runtime to launch, its newest when empty"`
 	Name              string            `json:"name,omitempty" jsonschema:"model name clients send"`
@@ -382,8 +389,8 @@ func (n *nebu) addTools(s *mcp.Server) {
 		r, err := n.estimate.Inspect(ctx, connect.NewRequest(&v1.InspectRequest{SourceId: in.SourceID, Repo: in.Repo, Revision: in.Revision, Groups: in.Groups, RuntimeIds: in.RuntimeIDs, Contexts: in.Contexts, Params: in.Params, SlotId: in.SlotID}))
 		return n.as(in.Full)(msgOf(r, err))
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "pull_model", Description: "Downloads a model and returns its task"}, func(ctx context.Context, _ *mcp.CallToolRequest, in pullModelIn) (*mcp.CallToolResult, any, error) {
-		req, err := checked(&v1.PullRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group, Revision: in.Revision, NodeId: in.NodeID, Paths: in.Paths, Alone: in.Alone, Slot: in.Slot})
+	mcp.AddTool(s, &mcp.Tool{Name: "pull_model", Description: "Downloads a model (or raw repository artifacts when raw=true) and returns its task"}, func(ctx context.Context, _ *mcp.CallToolRequest, in pullModelIn) (*mcp.CallToolResult, any, error) {
+		req, err := checked(&v1.PullRequest{SourceId: in.SourceID, Repo: in.Repo, Group: in.Group, Revision: in.Revision, NodeId: in.NodeID, Paths: in.Paths, Alone: in.Alone, Slot: in.Slot, Raw: in.Raw})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -434,6 +441,7 @@ func (n *nebu) addTools(s *mcp.Server) {
 	n.addBuildTools(s, ro)
 	n.addInstanceTools(s, ro)
 	n.addSpeechTools(s, ro)
+	n.addCustomTools(s, ro)
 	mcp.AddTool(s, &mcp.Tool{Name: "run_model", Description: "Starts a stored model and returns the instance and its startup task"}, func(ctx context.Context, _ *mcp.CallToolRequest, in runModelIn) (*mcp.CallToolResult, any, error) {
 		run, err := in.request()
 		if err != nil {
@@ -808,6 +816,9 @@ func (n *nebu) addResources(s *mcp.Server) {
 	})
 	read("nebu://tools", "tool servers", "The tool servers Settings hold and the tools they offer", func(ctx context.Context) (proto.Message, error) {
 		return msgOf(n.tools.ListToolServers(ctx, connect.NewRequest(&v1.ListToolServersRequest{})))
+	})
+	read("nebu://custom-runtimes", "custom runtimes", "Declarative black-box custom runtimes loaded from the drop-in directory", func(ctx context.Context) (proto.Message, error) {
+		return msgOf(n.custom.ListCustomRuntimes(ctx, connect.NewRequest(&v1.ListCustomRuntimesRequest{})))
 	})
 	n.addPoolResources(s, read)
 	n.template(s, "nebu://traces/{id}", "trace", "One gateway request with its bodies, tool calls and scheduler decision", func(ctx context.Context, req *mcp.ReadResourceRequest, id string) (proto.Message, error) {

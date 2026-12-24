@@ -148,6 +148,12 @@ type Config struct {
 	Retry Retry
 	// How long persisted traces are kept before pruning
 	TraceRetention time.Duration
+	// How long request/response bodies are kept on persisted traces; negative disables storing bodies.
+	TraceBodyRetention time.Duration
+	// Soft storage budget in bytes for persisted traces (0 disables).
+	TraceMaxBytes uint64
+	// Maximum bytes stored per trace body field (0 uses the default cap).
+	TraceBodyCap int
 	// Traces kept in memory for listing
 	TraceRing int
 	// The version the Ollama API reports
@@ -293,6 +299,10 @@ type Gateway struct {
 	// One plugin of each handoff type, the relay calling the one a scheduler profile or runtime names
 	handoffs map[string]requestcontrol.Handoff
 	rounds   *roundStore
+	// Dynamic custom HTTP/host/path and dedicated L4 TCP/UDP exposures
+	custom *customIngress
+	// Outbound /_runtime/ bridge (ephemeral NEBU_RUNTIME_TOKEN, scoped tools/gateway/blobs)
+	bridge *runtimeBridge
 
 	listeners atomic.Pointer[listening]
 	// The keys and default policy a config reload swaps
@@ -362,6 +372,8 @@ func New(deps Deps) (*Gateway, error) {
 		handoffs:   map[string]requestcontrol.Handoff{},
 		rounds:     newRoundStore(),
 	}
+	g.custom = newCustomIngress(g)
+	g.bridge = newRuntimeBridge(g)
 	for _, typ := range requestcontrol.HandoffTypes() {
 		h, err := requestcontrol.NewHandoff(typ)
 		if err != nil {
@@ -373,6 +385,12 @@ func New(deps Deps) (*Gateway, error) {
 	g.Reload(deps.Config.Keys, deps.Config.Policy)
 	g.conns = newConns(deps.Dial)
 	g.traces = newRecorder(deps.DB, deps.Events, deps.Logger, clock, deps.Config.TraceRing)
+	g.traces.setPolicy(tracePolicy{
+		retention:     deps.Config.TraceRetention,
+		bodyRetention: deps.Config.TraceBodyRetention,
+		maxBytes:      deps.Config.TraceMaxBytes,
+		bodyCap:       deps.Config.TraceBodyCap,
+	})
 	var err error
 	if g.flow, err = flowcontrol.NewController(deps.Config.Flow, deps.Metrics); err != nil {
 		return nil, err
@@ -417,6 +435,8 @@ func (g *Gateway) Run(ctx context.Context) {
 	g.manager.SetSchedulerDeps(ctx, g)
 	defer g.closeConversations()
 	defer g.closeSpeechSockets()
+	defer g.custom.close()
+	defer g.bridge.close()
 	defer g.index.Close()
 	defer g.flow.Close()
 	defer g.conns.close()

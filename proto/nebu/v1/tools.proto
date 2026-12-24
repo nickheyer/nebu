@@ -69,12 +69,18 @@ message CallToolRequest {
   string node_id = 3;
 }
 
-// One part of a tool's answer, text or a base64 image
+// One part of a tool's answer: text, base64 media, or a resource/file reference.
 message ToolPart {
   string type = 1;
   string text = 2;
   string media_type = 3;
   string data = 4;
+  // Resource/file URI (such as a nebu blob handle or download path).
+  string uri = 5;
+  // Filename or label for a resource part.
+  string name = 6;
+  // Byte length of a resource part.
+  uint64 size_bytes = 7;
 }
 
 // Returns the tool result.

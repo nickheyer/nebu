@@ -16,6 +16,7 @@ const (
 	ResourceImport          = "Import"
 	ResourceObjective       = "Objective"
 	ResourceInstall         = "Install"
+	ResourceCustomRuntime   = "CustomRuntime"
 )
 
 // Condition types resources report
@@ -36,6 +37,7 @@ const (
 	Snapshotted  = "Snapshotted"
 	Scraped      = "Scraped"
 	Locality     = "Locality"
+	Valid        = "Valid"
 )
 
 // The condition types each resource reports and the reasons each type allows
@@ -57,9 +59,9 @@ var sets = map[string]map[string][]string{
 	},
 	ResourceInstance: {
 		Scheduled:   {"Planned", "PlanFailed"},
-		Launched:    {"Launching", "ProcessRunning", "LaunchFailed", "Crashed", "CrashedWhileDraining", "Stopped", "IdleUnloaded", "TooManyFailedLaunches", "StopRequested", "RequestChanged", "DaemonClosing"},
-		Ready:       {"Published", "Starting", "LaunchFailed", "Crashed", "Stopped", "IdleUnloaded", "Asleep", "StopRequested", "RequestChanged", "DaemonClosing", "Serving", "ProbeFailed"},
-		Healthy:     {"ProbeSucceeded", "ProbeFailed", "Crashed"},
+		Launched:    {"Launching", "ProcessRunning", "LaunchFailed", "Crashed", "CrashedWhileDraining", "Stopped", "Completed", "IdleUnloaded", "TooManyFailedLaunches", "StopRequested", "RequestChanged", "DaemonClosing"},
+		Ready:       {"Published", "Starting", "LaunchFailed", "Crashed", "Stopped", "Completed", "IdleUnloaded", "Asleep", "StopRequested", "RequestChanged", "DaemonClosing", "Serving", "ProbeFailed"},
+		Healthy:     {"ProbeSucceeded", "ProbeFailed", "Crashed", "Completed"},
 		Draining:    {"Starting", "Serving", "StopRequested", "RequestChanged", "DaemonClosing", "IdleUnloaded", "Asleep", "Crashed", "Stopped", "LaunchFailed"},
 		Snapshotted: {"Snapshotted", "SnapshotFailed", "RestoredFromSnapshot", "RestoreFailed"},
 		Locality:    {"LocalityAchieved", "LocalityDegraded"},
@@ -87,6 +89,9 @@ var sets = map[string]map[string][]string{
 	ResourceInstall: {
 		Accepted: {"Accepted", "UnknownRuntime", "RelativePath"},
 		Ready:    {"BinaryPresent", "BinaryMissing", "NotExecutable"},
+	},
+	ResourceCustomRuntime: {
+		Valid: {"Valid", "InvalidSpec", "BuiltInConflict"},
 	},
 }
 

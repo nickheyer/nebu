@@ -11,6 +11,7 @@ import (
 	"github.com/lotekrelay/nebu/internal/auth"
 	"github.com/lotekrelay/nebu/internal/bots"
 	"github.com/lotekrelay/nebu/internal/chats"
+	"github.com/lotekrelay/nebu/internal/custom"
 	"github.com/lotekrelay/nebu/internal/formations"
 	"github.com/lotekrelay/nebu/internal/installs"
 	"github.com/lotekrelay/nebu/internal/instances"
@@ -45,14 +46,16 @@ func wrap(err error) error {
 		errors.Is(err, installs.ErrUnknownBuild), errors.Is(err, build.ErrUnknownRecipe),
 		errors.Is(err, slots.ErrUnknownSlot), errors.Is(err, bots.ErrUnknownBot), errors.Is(err, auth.ErrUnknownUser), errors.Is(err, auth.ErrUnknownToken), errors.Is(err, auth.ErrUnknownCredential),
 		errors.Is(err, chats.ErrUnknownConversation), errors.Is(err, voices.ErrUnknownVoice), errors.Is(err, mesh.ErrUnknownNode), errors.Is(err, formations.ErrUnknownFormation),
-		errors.Is(err, pools.ErrNotFound), errors.Is(err, tools.ErrUnknownServer):
+		errors.Is(err, pools.ErrNotFound), errors.Is(err, tools.ErrUnknownServer), errors.Is(err, custom.ErrUnknownCustomRuntime):
 		return connect.NewError(connect.CodeNotFound, err)
 	case errors.Is(err, pools.ErrConflict):
 		return connect.NewError(connect.CodeAlreadyExists, err)
-	case errors.Is(err, pools.ErrManaged), errors.Is(err, pools.ErrInUse), errors.Is(err, installs.ErrInUse):
+	case errors.Is(err, pools.ErrManaged), errors.Is(err, pools.ErrInUse), errors.Is(err, installs.ErrInUse), errors.Is(err, custom.ErrInUse):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
-	case errors.Is(err, pools.ErrInvalid):
+	case errors.Is(err, pools.ErrInvalid), errors.Is(err, custom.ErrInvalid), errors.Is(err, custom.ErrFileTooLarge):
 		return connect.NewError(connect.CodeInvalidArgument, err)
+	case errors.Is(err, custom.ErrReadOnly), errors.Is(err, custom.ErrPathEscape):
+		return connect.NewError(connect.CodePermissionDenied, err)
 	case errors.Is(err, bots.ErrNotRunning), errors.Is(err, auth.ErrLastUser), errors.Is(err, mesh.ErrNoMesh), errors.Is(err, sources.ErrNoCredential):
 		return connect.NewError(connect.CodeFailedPrecondition, err)
 	case errors.Is(err, mesh.ErrMesh), errors.Is(err, formations.ErrFormation):

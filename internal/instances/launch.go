@@ -1,12 +1,14 @@
 package instances
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -115,7 +117,29 @@ func (m *Manager) Preview(ctx context.Context, req *v1.RunRequest) ([]string, ma
 	}
 	input := p.input()
 	input.Artifacts, input.Host = m.artifacts(p.stored, p.rt), bindHost
-	if p.rt.Prepares(p.stored.GetFormatId()) && input.Artifacts["prepared_dir"] != "" {
+	if runtimes.IsOpaque(p.rt) {
+		if o, ok := p.rt.(runtimes.OpaqueRuntime); ok {
+			input.BundleDir = o.BundleDir()
+		}
+		stateDir := m.stateDirFor(p.req.GetSlotId(), p.name, "preview")
+		input.StateDir = stateDir
+		input.CacheDir = m.cacheDirFor(stateDir, "preview")
+		input.TmpDir = m.tmpDirFor("preview")
+		if spec := runtimes.EffectiveCustomSpec(p.rt, p.layered); spec != nil && len(spec.GetPorts()) > 0 {
+			input.Ports = make(map[string]int, len(spec.GetPorts()))
+			next := 18080
+			for _, cp := range spec.GetPorts() {
+				pn := int(cp.GetPort())
+				if pn == 0 {
+					pn = next
+					next++
+				}
+				input.Ports[cmp.Or(strings.TrimSpace(cp.GetName()), "main")] = pn
+			}
+			input.Port = input.Ports[firstPortName(spec)]
+		}
+	}
+	if p.stored != nil && p.rt.Prepares(p.stored.GetFormatId()) && input.Artifacts["prepared_dir"] != "" {
 		launchArtifacts := maps.Clone(input.Artifacts)
 		launchArtifacts["weights_dir"] = input.Artifacts["prepared_dir"]
 		input.Artifacts = launchArtifacts
@@ -132,6 +156,9 @@ func (m *Manager) Preview(ctx context.Context, req *v1.RunRequest) ([]string, ma
 
 // Renders a solo run, launches it on an ephemeral or reserved port, waits for health, and relaunches on fresh ports when one was taken
 func (m *Manager) launchSolo(ctx context.Context, h *tasks.Handle, in *instance, p *prepared) error {
+	if runtimes.IsOpaque(p.rt) {
+		return m.launchCustom(ctx, h, in, p)
+	}
 	stored, rt, install := p.stored, p.rt, p.install
 	key := store.Key(stored.GetSourceId(), stored.GetRepo(), stored.GetGroup())
 	unlock := m.Store.Lock(key)
@@ -680,6 +707,9 @@ func (m *Manager) remote(runtimeID string) bool {
 // Whether a launch answers no chat, so that no template renders a prompt for it whatever its repository carries
 // beside the weights (e.g. diffusion servers or audio-only speech/transcription models built on an LLM backbone).
 func chatless(rt runtimes.Runtime, rec *v1.Instance) bool {
+	if runtimes.IsOpaque(rt) {
+		return true
+	}
 	if rt.Kind() == v1.ModelKind_MODEL_KIND_DIFFUSION {
 		return true
 	}
@@ -805,8 +835,20 @@ func terminateAll(ctx context.Context, pids []int, grace time.Duration) {
 func (m *Manager) adoptRanks(rec *v1.Instance, grace time.Duration) (launch.Handle, error) {
 	refs := rankRefs(rec)
 	handles := make([]launch.Handle, 0, len(refs))
+	stdinFIFO := ""
+	if rec.GetInventory().GetCustom().GetStdin() && m.Dir != "" {
+		stdinFIFO = m.stdinPath(rec.GetId())
+	}
 	for _, ref := range refs {
-		h, err := launch.Adopt(int(ref.pid), m.rankLogPath(rec.GetId(), ref.rank))
+		var (
+			h   launch.Handle
+			err error
+		)
+		if ref.rank == 0 && stdinFIFO != "" {
+			h, err = launch.AdoptWithStdin(int(ref.pid), m.rankLogPath(rec.GetId(), ref.rank), stdinFIFO)
+		} else {
+			h, err = launch.Adopt(int(ref.pid), m.rankLogPath(rec.GetId(), ref.rank))
+		}
 		if err != nil {
 			if len(refs) > 1 {
 				return nil, fmt.Errorf("rank %d pid %d: %w", ref.rank, ref.pid, err)
@@ -991,6 +1033,38 @@ func (m *Manager) adopt(ctx context.Context, in *instance) {
 	if rec.GetSeat() != nil {
 		m.adoptSeat(in, handle)
 		return
+	}
+	if runtimes.IsOpaque(in.rt) {
+		spec := customRuntimeSpec(in.rt, rec)
+		ports := map[string]int{}
+		hosts := map[string]string{}
+		for _, pb := range rec.GetInventory().GetCustom().GetPorts() {
+			ports[pb.GetName()] = int(pb.GetPort())
+			h := bindHost
+			if hostPart, _, splitErr := net.SplitHostPort(pb.GetAddress()); splitErr == nil && hostPart != "" {
+				h = hostPart
+			}
+			hosts[pb.GetName()] = h
+		}
+		in.setCustomRuntime(spec, ports, hosts, rec.GetInventory().GetCustom().GetStateDir(), nil)
+		in.setHealth(customRoleHealth(spec))
+		if rec.GetState() == v1.InstanceState_INSTANCE_STATE_READY && in.customProbeOnce() {
+			if err := m.publish(ctx, in); err == nil {
+				now := time.Now()
+				in.mu.Lock()
+				in.readyAt, in.healthWritten = now, now
+				in.mu.Unlock()
+				gen := rec.GetGeneration()
+				in.update(func(r *v1.Instance) {
+					r.Healthy, r.LastHealthAt, r.ObservedGeneration = true, timestamppb.New(now), gen
+					r.Conditions = SetCondition(r.Conditions, CondReady, true, ReasonPublished, "adopted after a daemon restart", gen)
+					r.Conditions = SetCondition(r.Conditions, CondHealthy, true, ReasonProbeOK, "", gen)
+				})
+				m.Log.Info("adopted running custom instance", "name", rec.GetName(), "pids", pidsText(rec))
+				in.startLoop(nil, true)
+				return
+			}
+		}
 	}
 	in.setHealth(runtimes.RoleHealth{Kind: runtimes.HealthHTTP, Path: in.rt.Health().Path, Interval: in.rt.Health().Interval, SlowAfter: in.rt.Health().SlowAfter})
 	if rec.GetState() == v1.InstanceState_INSTANCE_STATE_READY && everyRankHealthy(rec, in.rt.Health().Path) {

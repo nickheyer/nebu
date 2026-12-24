@@ -64,7 +64,11 @@ func restartOnlyChanges(cur, next *v1.Config) []string {
 	if !proto.Equal(cgw.GetRealtime(), ngw.GetRealtime()) {
 		out = append(out, "gateway.realtime")
 	}
-	if cgw.GetTraceRetention() != ngw.GetTraceRetention() || cgw.GetTraceRing() != ngw.GetTraceRing() {
+	if cgw.GetTraceRetention() != ngw.GetTraceRetention() ||
+		cgw.GetTraceBodyRetention() != ngw.GetTraceBodyRetention() ||
+		cgw.GetTraceMaxBytes() != ngw.GetTraceMaxBytes() ||
+		cgw.GetTraceBodyCap() != ngw.GetTraceBodyCap() ||
+		cgw.GetTraceRing() != ngw.GetTraceRing() {
 		out = append(out, "gateway.traces")
 	}
 	if cgw.GetRequestChain() != ngw.GetRequestChain() {

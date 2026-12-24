@@ -26,6 +26,9 @@ func defaults(dataDir, cacheDir string) *v1.Config {
 				MetricsStalenessMs: 2000,
 			},
 			TraceRetention:      "168h",
+			TraceBodyRetention:  "24h",
+			TraceMaxBytes:       512 << 20,
+			TraceBodyCap:        128 << 10,
 			TraceRing:           1024,
 			DefaultOutputTokens: 256,
 			Realtime:            &v1.Realtime{},
@@ -42,5 +45,6 @@ func defaults(dataDir, cacheDir string) *v1.Config {
 		Mesh:       &v1.MeshConfig{Announce: proto.Bool(true), Exposure: "guard", Topology: MeshTopologyFull, Sync: MeshSyncPushPull, RoutingMode: RoutingEndpoint},
 		Scheduler:  &v1.Scheduler{},
 		Benchmarks: &v1.BenchmarksConfig{},
+		Custom:     &v1.CustomConfig{MaxFileBytes: 256 << 20},
 	}
 }

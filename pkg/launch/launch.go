@@ -40,11 +40,23 @@ type Spec struct {
 	Env     map[string]string
 	Dir     string
 	LogPath string
+	// Keep stdin open for writing interactive input to the process.
+	Stdin bool
+	// Optional named FIFO path for Unix stdin so adopted processes remain writable after restart.
+	StdinFIFO string
 	// Optional process-level CPU and NUMA memory placement applied before exec.
 	Affinity *affinity.Plan
 	// Optional callback receiving which placement controls applied when the process started.
 	OnAffinity func(affinity.Applied)
 }
+
+// StdinWriter writes raw input bytes to a running process's standard input.
+type StdinWriter interface {
+	WriteStdin(data []byte) error
+}
+
+// ErrNoStdin is returned when writing to a process launched without stdin enabled.
+var ErrNoStdin = errors.New("process does not have an open stdin")
 
 // A runtime process, launched here or found after a restart
 type Handle interface {
@@ -68,14 +80,18 @@ type ProcessLauncher struct {
 
 // A process started by this daemon
 type Process struct {
-	cmd    *exec.Cmd
-	tree   *proc.Tree
-	log    *Log
-	tail   *tailer
-	exited chan struct{}
-	done   chan struct{}
-	once   sync.Once
-	err    error
+	cmd       *exec.Cmd
+	tree      *proc.Tree
+	log       *Log
+	tail      *tailer
+	stdinMu   sync.Mutex
+	stdin     io.WriteCloser
+	stdinKeep *os.File
+	stdinFIFO string
+	exited    chan struct{}
+	done      chan struct{}
+	once      sync.Once
+	err       error
 }
 
 // Starts the process writing the log file, then follows it through file notifications
@@ -102,8 +118,25 @@ func (l *ProcessLauncher) Launch(ctx context.Context, spec Spec) (Handle, error)
 	cmd.Env = launchEnv(proc.Environ(), spec.Env, spec.Dir, spec.Command)
 	cmd.SysProcAttr = proc.Attr()
 	cmd.Stdout, cmd.Stderr = f, f
+	var (
+		stdinChild   *os.File
+		stdinWriter  io.WriteCloser
+		stdinCleanup func()
+	)
+	if spec.Stdin {
+		stdinChild, stdinWriter, stdinCleanup, err = openStdin(spec.StdinFIFO)
+		if err != nil {
+			f.Close()
+			tail.close()
+			return nil, err
+		}
+		cmd.Stdin = stdinChild
+	}
 	applied, err := affinity.Start(cmd, spec.Affinity)
 	if err != nil {
+		if stdinCleanup != nil {
+			stdinCleanup()
+		}
 		f.Close()
 		tail.close()
 		return nil, err
@@ -112,12 +145,34 @@ func (l *ProcessLauncher) Launch(ctx context.Context, spec Spec) (Handle, error)
 		spec.OnAffinity(applied)
 	}
 	f.Close()
-	p := &Process{cmd: cmd, tree: proc.Adopt(cmd), log: log, tail: tail, exited: make(chan struct{}), done: make(chan struct{})}
+	// On anonymous pipes close the child read end in the parent; on FIFOs keep it open until exit
+	// so the reader never observes spurious EOF between writes.
+	var stdinKeep *os.File
+	if stdinChild != nil {
+		if spec.StdinFIFO != "" {
+			stdinKeep = stdinChild
+		} else {
+			stdinChild.Close()
+		}
+	}
+	p := &Process{
+		cmd:       cmd,
+		tree:      proc.Adopt(cmd),
+		log:       log,
+		tail:      tail,
+		stdin:     stdinWriter,
+		stdinKeep: stdinKeep,
+		stdinFIFO: spec.StdinFIFO,
+		exited:    make(chan struct{}),
+		done:      make(chan struct{}),
+	}
 	go func() {
 		p.err = cmd.Wait()
 		// Kills what the root left running in its group
 		p.tree.Kill()
 		p.tree.Close()
+		p.closeStdin()
+		removeStdinFIFO(p.stdinFIFO)
 		close(p.exited)
 	}()
 	go p.tail.follow(p.exited, p.done)
@@ -147,6 +202,30 @@ func (p *Process) Log() *Log { return p.log }
 // Reads everything written so far into the log
 func (p *Process) Sync() { p.tail.drain() }
 
+// WriteStdin writes data to the running process's standard input.
+func (p *Process) WriteStdin(data []byte) error {
+	p.stdinMu.Lock()
+	defer p.stdinMu.Unlock()
+	if p.stdin == nil {
+		return ErrNoStdin
+	}
+	_, err := p.stdin.Write(data)
+	return err
+}
+
+func (p *Process) closeStdin() {
+	p.stdinMu.Lock()
+	defer p.stdinMu.Unlock()
+	if p.stdin != nil {
+		_ = p.stdin.Close()
+		p.stdin = nil
+	}
+	if p.stdinKeep != nil {
+		_ = p.stdinKeep.Close()
+		p.stdinKeep = nil
+	}
+}
+
 // Interrupts the tree, kills it once grace or ctx ends, and waits for output until ctx ends
 func (p *Process) Stop(ctx context.Context, grace time.Duration) error {
 	select {
@@ -165,12 +244,15 @@ func (p *Process) Stop(ctx context.Context, grace time.Duration) error {
 
 // A process found alive after a restart, supervised by pid
 type Adopted struct {
-	pid    int
-	log    *Log
-	tail   *tailer
-	exited chan struct{}
-	done   chan struct{}
-	once   sync.Once
+	pid       int
+	log       *Log
+	tail      *tailer
+	stdinMu   sync.Mutex
+	stdin     io.WriteCloser
+	stdinFIFO string
+	exited    chan struct{}
+	done      chan struct{}
+	once      sync.Once
 	// Whether this daemon asked the process to stop, its exit then expected
 	stopping atomic.Bool
 	err      error
@@ -178,6 +260,11 @@ type Adopted struct {
 
 // Follows a live process this daemon did not start, killing its recorded workers once it is gone
 func Adopt(pid int, logPath string) (Handle, error) {
+	return AdoptWithStdin(pid, logPath, "")
+}
+
+// AdoptWithStdin follows a live process and reattaches its stdin FIFO when present.
+func AdoptWithStdin(pid int, logPath, stdinFIFO string) (Handle, error) {
 	log := NewLog(logCapacity)
 	tail, err := newTailer(logPath, log)
 	if err != nil {
@@ -197,9 +284,18 @@ func Adopt(pid int, logPath string) (Handle, error) {
 		tail.close()
 		return nil, err
 	}
-	a := &Adopted{pid: pid, log: log, tail: tail, exited: make(chan struct{}), done: make(chan struct{})}
+	a := &Adopted{pid: pid, log: log, tail: tail, stdin: attachStdin(stdinFIFO), stdinFIFO: stdinFIFO, exited: make(chan struct{}), done: make(chan struct{})}
 	go func() {
 		defer close(a.exited)
+		defer func() {
+			a.stdinMu.Lock()
+			if a.stdin != nil {
+				_ = a.stdin.Close()
+				a.stdin = nil
+			}
+			a.stdinMu.Unlock()
+			removeStdinFIFO(a.stdinFIFO)
+		}()
 		if err := exit.Wait(context.Background()); err != nil {
 			a.err = errors.Join(ErrUnknownExit, fmt.Errorf("watching pid %d: %w", pid, err))
 			return
@@ -241,6 +337,17 @@ func (a *Adopted) Log() *Log { return a.log }
 
 // Reads everything written so far into the log
 func (a *Adopted) Sync() { a.tail.drain() }
+
+// WriteStdin writes data to an adopted process's stdin FIFO when available.
+func (a *Adopted) WriteStdin(data []byte) error {
+	a.stdinMu.Lock()
+	defer a.stdinMu.Unlock()
+	if a.stdin == nil {
+		return ErrNoStdin
+	}
+	_, err := a.stdin.Write(data)
+	return err
+}
 
 // Signals the group, kills it once grace or ctx ends, and waits for output until ctx ends
 func (a *Adopted) Stop(ctx context.Context, grace time.Duration) error {

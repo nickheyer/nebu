@@ -213,6 +213,11 @@ func (d *Daemon) snapshot(ctx context.Context, kinds []v1.EventKind) ([]*v1.Even
 	for _, st := range d.Tools.Status() {
 		add(v1.EventKind_EVENT_KIND_TOOL_SERVER, st.GetServer().GetName(), st)
 	}
+	if d.Custom != nil {
+		for _, cr := range d.Custom.List() {
+			add(v1.EventKind_EVENT_KIND_CUSTOM_RUNTIME, cr.GetId(), cr)
+		}
+	}
 	for _, s := range d.Sources.List() {
 		add(v1.EventKind_EVENT_KIND_SOURCE, s.GetId(), s)
 	}

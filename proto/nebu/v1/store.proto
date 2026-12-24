@@ -65,6 +65,8 @@ message PullRequest {
   repeated string paths = 7;
   // Blueprint slot filled by these files. The stored group receives the component's descriptor.
   string slot = 8;
+  // Pull repository files verbatim without format classification or header parsing.
+  bool raw = 9;
 }
 
 // Returns the pull task

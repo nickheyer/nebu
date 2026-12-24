@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -236,7 +237,7 @@ func (x *exchange) reset(before *v1.Trace) {
 	proto.Reset(x.t)
 	proto.Merge(x.t, before)
 	x.t.Fallbacks, x.t.RequestBytes = fallbacks, uint64(len(x.body))
-	x.sink = &traceSink{t: x.t, clock: x.g.clock, keep: x.traced}
+	x.sink = &traceSink{t: x.t, clock: x.g.clock, keep: x.traced && x.g.traces.keepBodies(), cap: x.g.traces.bodyCap()}
 	if x.doc != nil {
 		if doc, err := parseDoc(x.r.URL.Path, x.body); err == nil {
 			x.doc = doc
@@ -297,6 +298,15 @@ func (x *exchange) pass(ctx context.Context, read *bool) bool {
 	x.t.UpstreamApi, x.t.FailedOpen, x.t.Profile = x.upstream, dec.FailedOpen, dec.Result.PrimaryProfile
 	if dec.Permit != nil {
 		x.t.QueueWaitMs = uint32(dec.Permit.Waited().Milliseconds())
+	}
+	if x.upstream == v1.ApiFlavor_API_FLAVOR_OPAQUE {
+		if wf := x.route.GetStatus().GetInventory().GetCustom().GetWireFlavor(); wf != v1.ApiFlavor_API_FLAVOR_UNSPECIFIED && wf != v1.ApiFlavor_API_FLAVOR_OPAQUE {
+			x.upstream = wf
+			x.t.UpstreamApi = wf
+		} else {
+			x.passthrough(ctx, nil)
+			return false
+		}
 	}
 	switch x.kind {
 	case chat.Image, chat.Video:
@@ -385,7 +395,8 @@ func (x *exchange) record() {
 		x.slot = x.g.traces.start(x.t, x.who.owner)
 		x.traced = true
 	}
-	x.sink.keep = x.traced
+	x.sink.keep = x.traced && x.g.traces.keepBodies()
+	x.sink.cap = x.g.traces.bodyCap()
 }
 
 // Answers a refusal in the client's protocol and records it on the trace
@@ -473,28 +484,34 @@ func (x *exchange) finish() {
 		}
 	}
 	if x.traced {
-		// A speech request is kept as it arrived, naming its voice, and what went upstream with the clip as its size
-		asked, sent, same := x.body, x.sent, sameBytes(x.sent, x.body)
-		if x.kind == chat.Speech {
-			if x.arrived != nil {
-				asked, same = x.arrived, false
+		if g.traces.keepBodies() {
+			// A speech request is kept as it arrived, naming its voice, and what went upstream with the clip as its size.
+			// All other request kinds also scrub inline base64 media payloads and deduplicate byte-identical bodies.
+			asked, sent := x.body, x.sent
+			if x.kind == chat.Speech {
+				if x.arrived != nil {
+					asked = x.arrived
+				}
+				asked, sent = withoutClips(asked), withoutClips(sent)
 			}
-			asked, sent = withoutClips(asked), withoutClips(sent)
-		}
-		x.t.Request = capped(asked)
-		if !same {
-			x.t.UpstreamRequest = capped(sent)
+			asked = stripTraceBlobs(asked)
+			same := bytes.Equal(sent, x.body) && (x.kind != chat.Speech || x.arrived == nil)
+			bodyCap := g.traces.bodyCap()
+			x.t.Request = cappedCap(asked, bodyCap)
+			if !same && len(sent) > 0 {
+				sent = stripTraceBlobs(sent)
+				if !bytes.Equal(sent, asked) {
+					x.t.UpstreamRequest = cappedCap(sent, bodyCap)
+				}
+			}
 		}
 		g.traces.finish(x.t, x.who.owner, x.slot)
 	}
 }
 
-// Whether two slices are one, the same length over the same first byte, or both empty
+// sameBytes reports whether two request body slices hold identical bytes.
 func sameBytes(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	return len(a) == 0 || &a[0] == &b[0]
+	return bytes.Equal(a, b)
 }
 
 // Notes the endpoint that answered and runs the director's response header hooks onto the client's headers

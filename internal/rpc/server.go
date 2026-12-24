@@ -13,6 +13,7 @@ import (
 	"github.com/lotekrelay/nebu/internal/bench"
 	"github.com/lotekrelay/nebu/internal/bots"
 	"github.com/lotekrelay/nebu/internal/chats"
+	"github.com/lotekrelay/nebu/internal/custom"
 	"github.com/lotekrelay/nebu/internal/doctor"
 	"github.com/lotekrelay/nebu/internal/formations"
 	"github.com/lotekrelay/nebu/internal/gateway"
@@ -54,6 +55,7 @@ type Deps struct {
 	// Formats in priority order for search labels and UI display
 	Formats    *formats.Registry
 	Runtimes   *runtimes.Registry
+	Custom     *custom.Manager
 	Inspector  *inspect.Inspector
 	Store      *store.Store
 	Puller     *pull.Puller
@@ -131,6 +133,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 	mux.Handle(nebuv1connect.NewSettingsServiceHandler(services.NewSettingsService(d.Settings, d.Notifier), opts))
 	mux.Handle(nebuv1connect.NewSourceServiceHandler(services.NewSourceService(d.Sources, d.Inspector, d.Formats, d.Runtimes), opts))
 	mux.Handle(nebuv1connect.NewRuntimeServiceHandler(services.NewRuntimeService(d.Runtimes, d.Host, d.Installs, d.Formats), opts))
+	mux.Handle(nebuv1connect.NewCustomRuntimeServiceHandler(services.NewCustomRuntimeService(d.Custom, d.Slots, d.Gateway), opts))
 	mux.Handle(nebuv1connect.NewInstanceServiceHandler(services.NewInstanceService(d.Instances), opts))
 	mux.Handle(nebuv1connect.NewEstimateServiceHandler(services.NewEstimateService(d.Inspector), opts))
 	mux.Handle(nebuv1connect.NewStoreServiceHandler(services.NewStoreService(d.Store, d.Puller, d.Events, d.Formations.PullTo, d.Runtimes), opts))
@@ -160,6 +163,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 		nebuv1connect.SettingsServiceName,
 		nebuv1connect.SourceServiceName,
 		nebuv1connect.RuntimeServiceName,
+		nebuv1connect.CustomRuntimeServiceName,
 		nebuv1connect.EstimateServiceName,
 		nebuv1connect.StoreServiceName,
 		nebuv1connect.TaskServiceName,
@@ -199,6 +203,7 @@ func NewHandler(d Deps) (http.Handler, error) {
 		d.Gateway.Mount(mux)
 	case d.Gateway != nil:
 		d.Gateway.MountHealth(mux)
+		mux.Handle("/_runtime/", d.Gateway.RuntimeBridgeHandler())
 		fallthrough
 	default:
 		// Prevent gateway paths from reaching the SPA fallback
@@ -210,6 +215,14 @@ func NewHandler(d Deps) (http.Handler, error) {
 	}
 	if d.Web != nil {
 		mux.Handle("/", d.Web)
+	}
+	if d.Gateway != nil && d.GatewayShared {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if d.Gateway.ServeCustom(w, r) {
+				return
+			}
+			mux.ServeHTTP(w, r)
+		}), nil
 	}
 	return mux, nil
 }

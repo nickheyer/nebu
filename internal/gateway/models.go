@@ -72,6 +72,18 @@ func (g *Gateway) routeMediaDefaults(rt *v1.Route, instance, mode string) map[st
 // What a route serves, images and video for media pools by their instances' modes or persisted inventory, a pooled output alone for those launches, chat otherwise with the audio endpoints its instances serve
 func (g *Gateway) capabilities(rt *v1.Route) []string {
 	pool, ok := g.routePool(rt)
+	isOpaque := (ok && g.runtimes.API(pool.Runtime) == v1.ApiFlavor_API_FLAVOR_OPAQUE) || rt.GetStatus().GetInventory().GetCustom() != nil
+	if isOpaque {
+		ci := rt.GetStatus().GetInventory().GetCustom()
+		wf := ci.GetWireFlavor()
+		if wf == v1.ApiFlavor_API_FLAVOR_UNSPECIFIED || wf == v1.ApiFlavor_API_FLAVOR_OPAQUE {
+			out := []string{"custom"}
+			if len(ci.GetOperations()) > 0 || ci.GetToolServer() != "" {
+				out = append(out, "tools")
+			}
+			return out
+		}
+	}
 	isMedia := (ok && g.runtimes.API(pool.Runtime) == v1.ApiFlavor_API_FLAVOR_SDCPP) || rt.GetStatus().GetInventory().GetMedia() != nil
 	if !isMedia {
 		if only := poolingOnly(rt.GetStatus().GetInventory()); only != "" {

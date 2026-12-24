@@ -104,6 +104,7 @@
 		initParams = undefined,
 		// Derived status read back by Launch.svelte
 		remote = $bindable(false),
+		customRuntime = $bindable(false),
 		runtimesLoaded = $bindable(false),
 		runtimeSelected = $bindable(false)
 	}: {
@@ -139,6 +140,7 @@
 		initRuntimeId?: string;
 		initParams?: Record<string, string>;
 		remote?: boolean;
+		customRuntime?: boolean;
 		runtimesLoaded?: boolean;
 		runtimeSelected?: boolean;
 	} = $props();
@@ -203,14 +205,18 @@
 
 	function offered(r: RuntimeStatus): boolean {
 		const rt = r.runtime;
-		if (!rt || !activeModel) return true;
+		if (!rt) return false;
+		if (rt.custom) return true;
+		if (!activeModel) return false;
 		if (activeModel.formatId && !rt.formats.includes(activeModel.formatId)) return false;
 		return kinds.length === 0 || (activeModel.runtimes & rt.bit) !== 0 || rt.kinds.some((k) => kinds.includes(k));
 	}
 
 	function serves(r: RuntimeStatus): boolean {
 		const rt = r.runtime;
-		if (!rt || !activeModel) return true;
+		if (!rt) return false;
+		if (rt.custom) return true;
+		if (!activeModel) return false;
 		if (activeModel.formatId && !rt.formats.includes(activeModel.formatId)) return false;
 		if (activeModel.runtimes !== 0) return (activeModel.runtimes & rt.bit) !== 0;
 		return offered(r);
@@ -219,10 +225,10 @@
 	const compatible = $derived(
 		(runtimes ?? [])
 			.filter((r) => r.runtime && r.compatible && offered(r) && (!r.runtime.remote || serves(r)))
-			.sort((a, b) => Number(serves(b)) - Number(serves(a)))
+			.sort((a, b) => Number(!b.runtime?.custom && serves(b)) - Number(!a.runtime?.custom && serves(a)) || Number(serves(b)) - Number(serves(a)))
 	);
 	const installs = $derived(compatible.flatMap((r) => [...live.installs.values()].filter((i) => i.runtimeId === r.runtime?.id)));
-	const usable = $derived(compatible.filter((r) => installs.some((i) => i.runtimeId === r.runtime?.id)));
+	const usable = $derived(compatible.filter((r) => r.runtime?.custom || installs.some((i) => i.runtimeId === r.runtime?.id)));
 
 	// In slot mode, an empty runtimeId still estimates against the slot's last launched runtime when available
 	const effectiveRuntimeId = $derived(isSlot ? runtimeId || slot?.request?.runtimeId || '' : runtimeId);
@@ -239,9 +245,11 @@
 	);
 	const runtimeParams = $derived(selectedRuntime?.runtime?.params ?? []);
 	const isRemote = $derived(activeRuntime?.runtime?.remote === true);
+	const isCustom = $derived(activeRuntime?.runtime?.custom === true);
 
 	$effect(() => {
 		remote = isRemote;
+		customRuntime = isCustom;
 		runtimesLoaded = runtimes !== undefined;
 		runtimeSelected = activeRuntime !== undefined;
 	});
@@ -558,22 +566,23 @@
 		}
 	}
 
-	// In launch/swap/plan modes, name defaults to slot name or repository leaf until overwritten
+	// In launch/swap/plan modes, name defaults to slot name, repository leaf, or custom runtime id until overwritten
 	$effect(() => {
 		if (isSlot) return;
 		const key = activeModelId;
 		const s = activeSlot;
-		if (!key) return;
+		const customId = isCustom ? (activeRuntime?.runtime?.id ?? '') : '';
+		if (!key && !customId) return;
 		untrack(() => {
-			const next = s?.name ?? activeModel?.repo.split('/').pop() ?? '';
+			const next = s?.name ?? (activeModel ? activeModel.repo.split('/').pop() : customId) ?? '';
 			if (s || name === '' || name === defaultName) name = next;
 			defaultName = next;
 		});
 	});
 
-	// Debounced live memory estimation (for launch/swap/plan AND occupied/saved slots)
+	// Debounced live memory estimation (for launch/swap/plan AND occupied/saved slots; skipped for black-box custom runtimes)
 	$effect(() => {
-		if (!activeModelId || !effectiveRuntimeId || activeRuntime === undefined) {
+		if (!activeModelId || !effectiveRuntimeId || activeRuntime === undefined || isCustom) {
 			planAbort?.abort();
 			untrack(() => {
 				plan = undefined;
@@ -602,7 +611,7 @@
 
 	// Lazy debounced command preview while Command section is open
 	$effect(() => {
-		if (!commandOpen || !activeModelId || !effectiveRuntimeId || activeRuntime === undefined) return;
+		if (!commandOpen || (!activeModelId && !isCustom) || !effectiveRuntimeId || activeRuntime === undefined) return;
 		const run = previewRequest();
 		const abort = new AbortController();
 		const timer = setTimeout(() => {
@@ -872,7 +881,7 @@
 				<div class="area-body">{@render mesh()}</div>
 			</Collapse>
 		{/if}
-		{#if !isPlan && activeModel && activeRuntime}
+		{#if !isPlan && (activeModel || isCustom) && activeRuntime}
 			<Collapse label="Command" heading indent={false} bind:open={commandOpen}>
 				<div class="area-body">
 					{#if previewError}
@@ -905,7 +914,16 @@
 {:else}
 	<div class="serve-form">
 		<div class="identity">
-			<Picker bind:value={modelPick} fetch={fetchModels} label="Model" info={fieldTip('model', 'Stored model weights to launch')} current={pickedModel ? modelPhrase(pickedModel) : undefined} required />
+			<Picker
+				bind:value={modelPick}
+				fetch={fetchModels}
+				label="Model"
+				info={fieldTip('model', 'Stored model weights to launch (optional for custom runtimes)')}
+				current={pickedModel ? modelPhrase(pickedModel) : undefined}
+				clearable
+				required={!isCustom}
+				unset={isCustom ? 'Optional for custom runtime' : undefined}
+			/>
 			{#if parts.length || optionalDrafts.length}
 				<div class="rows">
 					{#each parts as p (p.slot)}
@@ -937,7 +955,7 @@
 					action="Install a runtime"
 					href="/runtimes"
 				/>
-			{:else if pickedModel && activeRuntime}
+			{:else if (pickedModel || isCustom || usable.length > 0) && activeRuntime}
 				<FieldRow>
 					{#if !isSwap && !isPlan}
 						<FieldRow>
@@ -945,17 +963,19 @@
 								<Select bind:value={slotId} options={slotOptions} label="Slot" info={fieldTip('slot_id', 'Assign launch and save settings to slot')} clearable />
 							{/if}
 							{#if !activeSlot}
-								<Text bind:value={name} label="Name" info={fieldTip('name', 'Route name for this model instance')} max={64} required />
+								<Text bind:value={name} label="Name" info={fieldTip('name', 'Route name for this instance')} max={64} required />
 							{/if}
 						</FieldRow>
 					{/if}
 					<RuntimeFields runtimes={usable} bind:runtimeId bind:installId />
 				</FieldRow>
-				{#if isRemote && !(isPlan && inMesh)}{@render served()}{:else}{@render memory()}{/if}
+				{#if pickedModel && !isCustom}
+					{#if isRemote && !(isPlan && inMesh)}{@render served()}{:else}{@render memory()}{/if}
+				{/if}
 				{#if inMesh && isPlan}{@render mesh()}{/if}
 			{/if}
 		</div>
-		{#if pickedModel && activeRuntime}
+		{#if (pickedModel || isCustom) && activeRuntime}
 			{@render areas()}
 		{/if}
 	</div>

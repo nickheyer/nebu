@@ -40,9 +40,16 @@ func runRun(ctx context.Context, e *env, args []string) error {
 	snapshot := fs.Bool("snapshot", false, "snapshot the process with CRIU once ready, later launches restoring it instead of starting cold")
 	preview := fs.Bool("preview", false, "preview the launch command, resolved parameters, and memory plan without starting the model")
 	readRoute := runRouteFlags(fs)
-	positional, err := e.parse(fs, args, 1, 1, "run <repo> [flags] [--preview] [--snapshot] [--max-in-flight N] [--rps R] [--burst N] [--timeout D] [--upstream-timeout D] [--tool-server REF]... [--mutating-tools] [--idle-unload D]")
+	positional, err := e.parse(fs, args, 0, 1, "run [repo] [flags] [--preview] [--snapshot] [--max-in-flight N] [--rps R] [--burst N] [--timeout D] [--upstream-timeout D] [--tool-server REF]... [--mutating-tools] [--idle-unload D]")
 	if err != nil {
 		return err
+	}
+	repoArg := ""
+	if len(positional) > 0 {
+		repoArg = positional[0]
+	}
+	if repoArg == "" && *runtimeID == "" && *slot == "" {
+		return fmt.Errorf("run requires <repo> or --runtime/--slot for a model-less custom runtime")
 	}
 	paramMap, err := pairs(params, "param")
 	if err != nil {
@@ -66,11 +73,14 @@ func runRun(ctx context.Context, e *env, args []string) error {
 		return err
 	}
 	if *span != "" || *shape != "" || *profile != "" {
-		sourceID, groupName, err := e.meshModel(ctx, *source, positional[0], *group)
+		if repoArg == "" {
+			return fmt.Errorf("formations require <repo>")
+		}
+		sourceID, groupName, err := e.meshModel(ctx, *source, repoArg, *group)
 		if err != nil {
 			return err
 		}
-		req := route(&v1.RunRequest{SourceId: sourceID, Repo: positional[0], Group: groupName, RuntimeId: *runtimeID, InstallId: *installID, Name: *name, Params: paramMap, SlotId: *slot, Span: parseSpan(*span), Shape: shapeValue, Profile: profileValue})
+		req := route(&v1.RunRequest{SourceId: sourceID, Repo: repoArg, Group: groupName, RuntimeId: *runtimeID, InstallId: *installID, Name: *name, Params: paramMap, SlotId: *slot, Span: parseSpan(*span), Shape: shapeValue, Profile: profileValue})
 		if *preview {
 			resp, err := e.cl.mesh.PlanFormation(ctx, connect.NewRequest(&v1.PlanFormationRequest{Run: req}))
 			if err != nil {
@@ -90,11 +100,14 @@ func runRun(ctx context.Context, e *env, args []string) error {
 		}
 		return e.runFormation(ctx, req)
 	}
-	sourceID, groupName, err := e.storedModel(ctx, *source, positional[0], *group)
-	if err != nil {
-		return err
+	var sourceID, groupName string
+	if repoArg != "" {
+		sourceID, groupName, err = e.storedModel(ctx, *source, repoArg, *group)
+		if err != nil {
+			return err
+		}
 	}
-	req := route(&v1.RunRequest{SourceId: sourceID, Repo: positional[0], Group: groupName, RuntimeId: *runtimeID, InstallId: *installID, Name: *name, Params: paramMap, SlotId: *slot, Snapshot: *snapshot})
+	req := route(&v1.RunRequest{SourceId: sourceID, Repo: repoArg, Group: groupName, RuntimeId: *runtimeID, InstallId: *installID, Name: *name, Params: paramMap, SlotId: *slot, Snapshot: *snapshot})
 	if *preview {
 		prev, err := e.cl.instances.PreviewRun(ctx, connect.NewRequest(&v1.PreviewRunRequest{Run: req}))
 		if err != nil {

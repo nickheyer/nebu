@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -270,7 +271,7 @@ func TestCappedKeepsBinaryOutOfTraces(t *testing.T) {
 		{"binary", []byte{0xff, 0xfb, 'a', 0xc3}, "(4 bytes, not text)"},
 		{"long text cut at a character", []byte(long), long[:traceBodyCap]},
 		{"text cut before bytes past the cap", append([]byte(long[:traceBodyCap-1]), bytes.Repeat([]byte{0xff}, 64)...), long[:traceBodyCap-2]},
-		{"binary past the cap", bytes.Repeat([]byte{0x80, 'a'}, traceBodyCap), "(2097152 bytes, not text)"},
+		{"binary past the cap", bytes.Repeat([]byte{0x80, 'a'}, traceBodyCap), fmt.Sprintf("(%d bytes, not text)", 2*traceBodyCap)},
 	}
 	for _, c := range cases {
 		got := capped(c.body)

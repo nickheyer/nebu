@@ -21,17 +21,18 @@
 	const newestFirst = (a: Install, b: Install) => Number(b.createdAt?.seconds ?? 0n) - Number(a.createdAt?.seconds ?? 0n);
 	const installs = $derived([...live.installs.values()].filter((i) => i.runtimeId === runtimeId).sort(newestFirst));
 	const installed = $derived(new Set([...live.installs.values()].map((i) => i.runtimeId)));
-	// Every runtime with an install, and the chosen one whatever it has
+	// Every runtime with an install, every custom runtime, and the chosen one whatever it has
 	const runtimeOptions = $derived(
 		(runtimes ?? [])
 			.flatMap((r) => (r.runtime ? [r.runtime] : []))
-			.filter((rt) => installed.has(rt.id) || rt.id === runtimeId)
+			.filter((rt) => rt.custom || installed.has(rt.id) || rt.id === runtimeId)
 			.map((rt) => ({ value: rt.id, label: rt.name || rt.id }))
 	);
 	const installOptions = $derived(installs.map((i) => ({ value: i.id, label: name(i), description: unmet(i) || made(i) })));
 	// The install a launch runs, the pinned one or the newest
 	const running = $derived(installs.find((i) => i.id === installId) ?? installs[0]);
 	const known = $derived(runtimes?.some((r) => r.runtime?.id === runtimeId) === true);
+	const isCustom = $derived(runtimes?.find((r) => r.runtime?.id === runtimeId)?.runtime?.custom === true);
 
 	// An install by its version and the variant it was built as
 	function name(i: Install): string {
@@ -61,7 +62,7 @@
 </script>
 
 <FieldRow>
-	<Select bind:value={() => (runtimes ? runtimeId || undefined : undefined), (v) => setRuntime(v ?? '')} options={runtimeOptions} label="Runtime" info={fieldTip('runtime_id', 'Inference engine used to serve the model')} loading={!runtimes} clearable={optional} unset={optional && runtimes ? 'Auto per model' : undefined} error={known && runtimeId !== '' && installs.length === 0 ? 'Not installed' : undefined} />
+	<Select bind:value={() => (runtimes ? runtimeId || undefined : undefined), (v) => setRuntime(v ?? '')} options={runtimeOptions} label="Runtime" info={fieldTip('runtime_id', 'Inference engine or custom runtime used to serve this workload')} loading={!runtimes} clearable={optional} unset={optional && runtimes ? 'Auto per model' : undefined} error={known && runtimeId !== '' && !isCustom && installs.length === 0 ? 'Not installed' : undefined} />
 	{#if running}
 		<Select bind:value={() => installId || undefined, (v) => (installId = v ?? '')} options={installOptions} label="Install" info={fieldTip('install_id', 'Specific binary build, or newest when unset')} clearable unset={`Latest: ${name(installs[0]!)}`} error={unmet(running) || undefined} />
 	{/if}

@@ -93,6 +93,18 @@ func derive(cfg *v1.Config) {
 	if cfg.Builds.Dir == "" {
 		cfg.Builds.Dir = filepath.Join(cfg.GetDataDir(), "builds")
 	}
+	if cfg.Custom == nil {
+		cfg.Custom = &v1.CustomConfig{}
+	}
+	if cfg.Custom.Dir == "" {
+		cfg.Custom.Dir = filepath.Join(cfg.GetDataDir(), "custom")
+	}
+	if cfg.Custom.StateDir == "" {
+		cfg.Custom.StateDir = filepath.Join(cfg.GetDataDir(), "state")
+	}
+	if cfg.Custom.MaxFileBytes == 0 {
+		cfg.Custom.MaxFileBytes = 256 << 20
+	}
 	if cfg.Auth.Oidc.Name == "" {
 		cfg.Auth.Oidc.Name = issuerHost(cfg.GetAuth().GetOidc().GetIssuer())
 	}

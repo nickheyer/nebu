@@ -1,6 +1,7 @@
 import { SvelteMap } from 'svelte/reactivity';
 import { reason, rpc } from '#lib/api/transport.js';
 import type { Bot, BotActivity } from '#lib/proto/nebu/v1/bot_pb.js';
+import type { CustomRuntime } from '#lib/proto/nebu/v1/custom_pb.js';
 import { EventAction, EventKind, type Event } from '#lib/proto/nebu/v1/event_pb.js';
 import type { Objective, Route, SchedulerConfig, Trace } from '#lib/proto/nebu/v1/gateway_pb.js';
 import type { HostProfile } from '#lib/proto/nebu/v1/host_pb.js';
@@ -52,6 +53,7 @@ type SnapshotBuffer = {
 	nodes: Map<string, Node>;
 	formations: Map<string, Formation>;
 	toolServers: Map<string, ToolServerStatus>;
+	customRuntimes: Map<string, CustomRuntime>;
 	pools: Map<string, Pool>;
 	objectives: Map<string, Objective>;
 	schedulerConfigs: Map<string, SchedulerConfig>;
@@ -78,6 +80,7 @@ function newSnapshot(): SnapshotBuffer {
 		nodes: new Map(),
 		formations: new Map(),
 		toolServers: new Map(),
+		customRuntimes: new Map(),
 		pools: new Map(),
 		objectives: new Map(),
 		schedulerConfigs: new Map(),
@@ -129,6 +132,7 @@ export class Live {
 	nodes = new SvelteMap<string, Node>();
 	formations = new SvelteMap<string, Formation>();
 	toolServers = new SvelteMap<string, ToolServerStatus>();
+	customRuntimes = new SvelteMap<string, CustomRuntime>();
 	pools = new SvelteMap<string, Pool>();
 	objectives = new SvelteMap<string, Objective>();
 	schedulerConfigs = new SvelteMap<string, SchedulerConfig>();
@@ -223,6 +227,7 @@ export class Live {
 		reconcile(this.nodes, snap.nodes);
 		reconcile(this.formations, snap.formations);
 		reconcile(this.toolServers, snap.toolServers);
+		reconcile(this.customRuntimes, snap.customRuntimes);
 		reconcile(this.pools, snap.pools);
 		reconcile(this.objectives, snap.objectives);
 		reconcile(this.schedulerConfigs, snap.schedulerConfigs);
@@ -274,6 +279,9 @@ export class Live {
 				break;
 			case 'toolServer':
 				put(snap.toolServers, ev.id, p.value, gone);
+				break;
+			case 'customRuntime':
+				put(snap.customRuntimes, ev.id, p.value, gone);
 				break;
 			case 'pool':
 				put(snap.pools, ev.id, p.value, gone);
@@ -366,6 +374,9 @@ export class Live {
 				break;
 			case 'toolServer':
 				put(this.toolServers, ev.id, p.value, gone);
+				break;
+			case 'customRuntime':
+				put(this.customRuntimes, ev.id, p.value, gone);
 				break;
 			case 'pool':
 				put(this.pools, ev.id, p.value, gone);

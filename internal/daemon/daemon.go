@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/lotekrelay/nebu/internal/bots"
 	"github.com/lotekrelay/nebu/internal/calibrate"
 	"github.com/lotekrelay/nebu/internal/chats"
+	"github.com/lotekrelay/nebu/internal/custom"
 	"github.com/lotekrelay/nebu/internal/db"
 	"github.com/lotekrelay/nebu/internal/doctor"
 	"github.com/lotekrelay/nebu/internal/formations"
@@ -107,6 +109,7 @@ type Daemon struct {
 	Store      *store.Store
 	Tasks      *tasks.Manager
 	Puller     *pull.Puller
+	Custom     *custom.Manager
 	Installs   *installs.Manager
 	Instances  *instances.Manager
 	Slots      *slots.Manager
@@ -165,7 +168,9 @@ type Daemon struct {
 	drainOnce     sync.Once
 	// The notifier, host watch, descriptor refresh and gateway loops, waited for on close
 	background sync.WaitGroup
-	base       context.Context
+	// Dynamic "route:<name>" virtual tool server names registered per custom instance ID
+	customTools sync.Map
+	base        context.Context
 	addr       string
 	secure     bool
 }
@@ -263,6 +268,19 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 		log.Warn("schema drift, the database and schema.sql disagree, run make migrate-reset", "change", line)
 	}
 	bus := events.New()
+	d.Custom = &custom.Manager{
+		Dir:          cfg.GetCustom().GetDir(),
+		WatchDirs:    cfg.GetCustom().GetWatchDirs(),
+		ReadOnlyDirs: cfg.GetCustom().GetReadOnlyDirs(),
+		StateDir:     cfg.GetCustom().GetStateDir(),
+		MaxFileBytes: cfg.GetCustom().GetMaxFileBytes(),
+		Runtimes:     rts,
+		Events:       bus,
+		Log:          log,
+	}
+	if err = d.Custom.Load(context.Background()); err != nil {
+		return nil, fmt.Errorf("custom runtimes: %w", err)
+	}
 	if err = d.openObservability(); err != nil {
 		return nil, err
 	}
@@ -355,6 +373,7 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	d.Instances = &instances.Manager{
 		DB:           d.DB,
 		Dir:          filepath.Join(cfg.GetDataDir(), "instances"),
+		StateDir:     d.Custom.StateDir,
 		Store:        blobStore,
 		Runtimes:     rts,
 		Installs:     d.Installs,
@@ -370,6 +389,7 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 		Log:          log,
 	}
 	d.Slots = &slots.Manager{DB: d.DB, Instances: d.Instances, Registrar: d.Pools, Routes: d.Pools, Tasks: d.Tasks, Host: prober, Events: bus, Log: log}
+	d.Custom.InUse = d.customRuntimeUsers
 	if err = d.Slots.Load(context.Background()); err != nil {
 		return nil, err
 	}
@@ -414,7 +434,7 @@ func New(cfg *v1.Config, log *slog.Logger, level *slog.LevelVar, recent *launch.
 	}
 	d.Settings.Referenced = d.toolServerUsers
 	d.Chats = &chats.Manager{DB: d.DB, Blobs: blobStore, Log: log}
-	d.Doctor = &doctor.Doctor{Host: prober, Runtimes: rts, Sources: srcs, Store: blobStore, Installs: d.Installs, Tasks: d.Tasks}
+	d.Doctor = &doctor.Doctor{Host: prober, Runtimes: rts, Sources: srcs, Store: blobStore, DB: d.DB, Installs: d.Installs, Tasks: d.Tasks}
 	d.Doctor.MinFree.Store(cfg.GetMinFreeBytes())
 	d.Instances.Probe = reprobe(prober, log)
 	prober.Decorate = d.Instances.Attribute
@@ -571,6 +591,18 @@ func (d *Daemon) openGateway(rts *runtimes.Registry, bus *events.Bus) error {
 	if err != nil || retention <= 0 {
 		return fmt.Errorf("gateway.trace_retention %q must be a positive duration such as 168h", gw.GetTraceRetention())
 	}
+	var bodyRetention time.Duration
+	if raw := strings.TrimSpace(gw.GetTraceBodyRetention()); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < 0 {
+			return fmt.Errorf("gateway.trace_body_retention %q must be a non-negative duration such as 24h or 0s", raw)
+		}
+		if d == 0 {
+			bodyRetention = -1
+		} else {
+			bodyRetention = d
+		}
+	}
 	var chain []byte
 	if path := gw.GetRequestChain(); path != "" {
 		if chain, err = os.ReadFile(path); err != nil {
@@ -615,9 +647,12 @@ func (d *Daemon) openGateway(rts *runtimes.Registry, bus *events.Bus) error {
 				Quota:          quotaOf(fc.GetQuota()),
 				Quotas:         quotasOf(fc.GetQuotas()),
 			},
-			Retry:          gateway.Retry{Shed: retryShed, Unavailable: retryUnavailable},
-			TraceRetention: retention,
-			TraceRing:      int(gw.GetTraceRing()),
+			Retry:              gateway.Retry{Shed: retryShed, Unavailable: retryUnavailable},
+			TraceRetention:     retention,
+			TraceBodyRetention: bodyRetention,
+			TraceMaxBytes:      gw.GetTraceMaxBytes(),
+			TraceBodyCap:       int(gw.GetTraceBodyCap()),
+			TraceRing:          int(gw.GetTraceRing()),
 			Realtime:       realtime,
 			Version:        Version,
 			Interval:       gatewayInterval,
@@ -630,6 +665,9 @@ func (d *Daemon) openGateway(rts *runtimes.Registry, bus *events.Bus) error {
 	}
 	d.Instances.InFlight, d.Instances.Dispatched = d.Gateway.InFlight, d.Gateway.Dispatched
 	d.Instances.Load = instances.ScrapedLoad(d.Pools.Store(), d.Pools.Sampler(), time.Duration(fc.GetMetricsStalenessMs())*time.Millisecond)
+	d.Instances.RuntimeEnv = d.mintCustomRuntimeEnv
+	d.Instances.OnCustomReady = d.onCustomReady
+	d.Instances.OnCustomStop = d.onCustomStop
 	d.Slots.Outcomes = d.Gateway
 	d.Formations.InFlight, d.Formations.Gateway = d.Gateway.InFlight, d.Gateway
 	d.Mesh.InFlight = d.Gateway.InFlight
@@ -650,6 +688,7 @@ func (d *Daemon) openHandlers(fmts *formats.Registry, rts *runtimes.Registry, re
 		Sources:    d.Sources,
 		Formats:    fmts,
 		Runtimes:   rts,
+		Custom:     d.Custom,
 		Inspector:  d.Inspector,
 		Store:      d.Store,
 		Puller:     d.Puller,
@@ -683,7 +722,7 @@ func (d *Daemon) openHandlers(fmts *formats.Registry, rts *runtimes.Registry, re
 		CacheDir:      d.Formations.CacheDir,
 		Tools:         d.Tools,
 	}
-	mcpSrv := mcpserver.New(mcpserver.Deps{Host: d.Host, Doctor: d.Doctor, Sources: d.Sources, Inspector: d.Inspector, Formats: fmts, Runtimes: rts, Store: d.Store, Puller: d.Puller, Tasks: d.Tasks, Installs: d.Installs, Instances: d.Instances, Slots: d.Slots, Benchmarks: d.Benchmarks, Pools: d.Pools, Gateway: d.Gateway, Mesh: d.Mesh, Formations: d.Formations, Perf: d.Perf, Guard: d.Guard, Credentials: d.Credentials, Tools: d.Tools, Voices: d.Voices, Events: bus, Version: Version, Log: d.Log})
+	mcpSrv := mcpserver.New(mcpserver.Deps{Host: d.Host, Doctor: d.Doctor, Sources: d.Sources, Inspector: d.Inspector, Formats: fmts, Runtimes: rts, Custom: d.Custom, Store: d.Store, Puller: d.Puller, Tasks: d.Tasks, Installs: d.Installs, Instances: d.Instances, Slots: d.Slots, Benchmarks: d.Benchmarks, Pools: d.Pools, Gateway: d.Gateway, Mesh: d.Mesh, Formations: d.Formations, Perf: d.Perf, Guard: d.Guard, Credentials: d.Credentials, Tools: d.Tools, Voices: d.Voices, Events: bus, Version: Version, Log: d.Log})
 	deps.MCP = mcpserver.HandlerFor(mcpSrv, d.Guard.Enabled(), d.Log)
 	d.Morpheus = morpheus.New(morpheus.Deps{
 		DB:        d.DB,

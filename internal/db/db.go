@@ -75,13 +75,25 @@ func Open(path string, upgrades ...Upgrade) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
-	sqldb, err := sql.Open("sqlite", dsn)
+	// Enable incremental auto-vacuum on brand new empty databases before journal_mode=WAL
+	// initializes page 1, so deleted pages can always be returned without a full VACUUM.
+	isNew := path == ":memory:" || fileSize(path) == 0
+	baseDSN := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(67108864)&_pragma=cache_size(-32000)"
+	writerDSN := baseDSN
+	if isNew {
+		writerDSN = "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=auto_vacuum(INCREMENTAL)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(67108864)&_pragma=cache_size(-32000)"
+	}
+	sqldb, err := sql.Open("sqlite", writerDSN)
 	if err != nil {
 		return nil, err
 	}
 	sqldb.SetMaxOpenConns(1)
-	reads, err := sql.Open("sqlite", dsn)
+	// Trigger connection open so writerDSN pragmas initialize page 1 before readers open.
+	if err := sqldb.Ping(); err != nil {
+		sqldb.Close()
+		return nil, err
+	}
+	reads, err := sql.Open("sqlite", baseDSN)
 	if err != nil {
 		sqldb.Close()
 		return nil, err
@@ -120,6 +132,34 @@ func ownerOnly(path string) (string, error) {
 	}
 	return strings.Join(exposed, "; "), nil
 }
+
+// OpenRaw opens an existing database without running migrations or creating pre-migrate backups.
+// Intended for offline inspection and compaction commands.
+func OpenRaw(path string) (*DB, error) {
+	if path == "" {
+		return nil, errors.New("database path is required")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=journal_size_limit(67108864)&_pragma=cache_size(-32000)"
+	sqldb, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	sqldb.SetMaxOpenConns(1)
+	reads, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		sqldb.Close()
+		return nil, err
+	}
+	reads.SetMaxOpenConns(readConns)
+	reads.SetMaxIdleConns(readConns)
+	return &DB{sql: sqldb, reads: reads, path: path}, nil
+}
+
+// Path returns the filesystem path of the opened database.
+func (d *DB) Path() string { return d.path }
 
 // Closes the readers and the writer
 func (d *DB) Close() error { return errors.Join(d.reads.Close(), d.sql.Close()) }

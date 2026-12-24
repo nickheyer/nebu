@@ -11,9 +11,7 @@
 	import type { StoredModel } from '#lib/proto/nebu/v1/store_pb.js';
 	import { toast } from '#lib/shell/notify.svelte.js';
 	import Dialog from '#lib/ui/Dialog.svelte';
-	import Empty from '#lib/ui/Empty.svelte';
 	import ServeConfigForm from '#lib/pages/serve/ServeConfigForm.svelte';
-	import CubeIcon from 'phosphor-svelte/lib/CubeIcon';
 
 	export type LaunchStart = {
 		slotId?: string;
@@ -59,18 +57,18 @@
 	let canaryStep = $state(0);
 	let maxRegression = $state(10);
 	let remote = $state(false);
+	let customRuntime = $state(false);
 	let runtimesLoaded = $state(false);
 	let runtimeSelected = $state(false);
 	let running = $state(false);
 	let runError = $state('');
 
 	const title = $derived(swap ? `Swap ${slot?.name ?? ''}`.trim() : planOnly ? 'Plan a formation' : 'Launch');
-	const ready = $derived(model !== undefined && runtimeSelected && (swap || planOnly || name.trim() !== '') && (!swap || canaryPercent === 0 || canarySeconds > 0));
-	const none = $derived(live.ready && live.models.size === 0 && !model);
+	const ready = $derived((model !== undefined || customRuntime) && runtimeSelected && (swap || planOnly || name.trim() !== '') && (!swap || canaryPercent === 0 || canarySeconds > 0));
 	const missing = $derived.by(() => {
-		if (ready || none) return '';
-		if (!model) return 'Pick a model';
+		if (ready) return '';
 		if (!runtimesLoaded) return 'Listing runtimes';
+		if (!model && !customRuntime) return 'Pick a model or custom runtime';
 		if (!runtimeSelected) return 'No installed runtime runs this model';
 		if (!swap && !planOnly && name.trim() === '') return 'Name the launch';
 		return 'Set the canary step duration';
@@ -163,38 +161,35 @@
 	{#if runError}<span class="error-text">{runError}</span>{/if}
 {/snippet}
 
-<Dialog bind:open {title} width={none ? 'narrow' : 'broad'} persistent={!none} confirm={none ? 'Find a model' : planOnly ? undefined : swap ? 'Swap' : 'Launch'} busy={running} needs={none ? '' : missing} footer={failure} onconfirm={none ? () => leave('/discover') : run} onclose={() => leave()}>
-	{#if none}
-		<Empty icon={CubeIcon} text="No models stored" hint="Download a model from Discover before launching it." />
-	{:else}
-		<ServeConfigForm
-			{mode}
-			bind:slotId
-			bind:name
-			bind:model
-			bind:runtimeId
-			bind:installId
-			bind:params
-			bind:args
-			bind:free
-			bind:span
-			bind:shape
-			bind:planProfile
-			bind:policy
-			bind:routeProfile
-			bind:idleUnload
-			bind:snapshot
-			bind:drainFirst
-			bind:canaryPercent
-			bind:canarySeconds
-			bind:canaryStep
-			bind:maxRegression
-			bind:remote
-			bind:runtimesLoaded
-			bind:runtimeSelected
-			initModel={init.model}
-			initRuntimeId={init.runtimeId}
-			initParams={init.params}
-		/>
-	{/if}
+<Dialog bind:open {title} width="broad" persistent confirm={planOnly ? undefined : swap ? 'Swap' : 'Launch'} busy={running} needs={missing} footer={failure} onconfirm={run} onclose={() => leave()}>
+	<ServeConfigForm
+		{mode}
+		bind:slotId
+		bind:name
+		bind:model
+		bind:runtimeId
+		bind:installId
+		bind:params
+		bind:args
+		bind:free
+		bind:span
+		bind:shape
+		bind:planProfile
+		bind:policy
+		bind:routeProfile
+		bind:idleUnload
+		bind:snapshot
+		bind:drainFirst
+		bind:canaryPercent
+		bind:canarySeconds
+		bind:canaryStep
+		bind:maxRegression
+		bind:remote
+		bind:customRuntime
+		bind:runtimesLoaded
+		bind:runtimeSelected
+		initModel={init.model}
+		initRuntimeId={init.runtimeId}
+		initParams={init.params}
+	/>
 </Dialog>

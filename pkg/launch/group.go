@@ -92,6 +92,17 @@ func (g *Group) Sync() {
 	}
 }
 
+// WriteStdin forwards input to rank 0 when it supports stdin.
+func (g *Group) WriteStdin(data []byte) error {
+	if len(g.members) == 0 {
+		return ErrNoStdin
+	}
+	if w, ok := g.members[0].(StdinWriter); ok {
+		return w.WriteStdin(data)
+	}
+	return ErrNoStdin
+}
+
 // Stops every rank at once and waits for all of them until ctx ends
 func (g *Group) Stop(ctx context.Context, grace time.Duration) error {
 	g.stopping.Store(true)

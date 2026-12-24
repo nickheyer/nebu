@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/lotekrelay/nebu/internal/db"
 	"github.com/lotekrelay/nebu/internal/installs"
 	"github.com/lotekrelay/nebu/internal/tasks"
 	"github.com/lotekrelay/nebu/pkg/affinity"
@@ -49,6 +50,7 @@ type Doctor struct {
 	Runtimes *runtimes.Registry
 	Sources  *sources.Registry
 	Store    *store.Store
+	DB       *db.DB
 	Installs *installs.Manager
 	Tasks    *tasks.Manager
 	MinFree  atomic.Uint64
@@ -229,6 +231,25 @@ func (d *Doctor) run(ctx context.Context, h *tasks.Handle) error {
 			add("storage."+st.GetPath(), warn, summary, fmt.Sprintf("below %s, models will not fit", estimate.Human(floor)))
 		} else {
 			add("storage."+st.GetPath(), ok, summary, "")
+		}
+	}
+	if d.DB != nil {
+		if st, err := d.DB.Stats(ctx); err != nil {
+			add("database", warn, err.Error(), "check permissions on nebu.db")
+		} else {
+			summary := fmt.Sprintf("%s (WAL %s, %s reclaimable, auto_vacuum %s)",
+				estimate.Human(st.FileBytes), estimate.Human(st.WALBytes), estimate.Human(st.ReclaimableBytes), st.AutoVacuum)
+			if st.BackupBytes > 0 {
+				summary += fmt.Sprintf(", %d backups holding %s", len(st.Backups), estimate.Human(st.BackupBytes))
+			}
+			switch {
+			case st.ReclaimableBytes >= 256<<20 || (st.AutoVacuum == "none" && st.FileBytes >= 256<<20):
+				add("database", warn, summary, "run nebu db compact")
+			case st.BackupBytes >= 1<<30:
+				add("database", warn, summary, "run nebu db compact --prune-backups")
+			default:
+				add("database", ok, summary, "")
+			}
 		}
 	}
 	if st, err := d.Store.Status(); err != nil {

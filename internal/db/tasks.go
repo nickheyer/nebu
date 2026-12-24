@@ -72,6 +72,40 @@ func (d *DB) PruneTasks(ctx context.Context, keep int) error {
 	return err
 }
 
+// TrimTaskLogs keeps only the newest keep log lines for one task, returning how many lines were removed.
+func (d *DB) TrimTaskLogs(ctx context.Context, taskID string, keep int) (int64, error) {
+	if keep <= 0 || taskID == "" {
+		return 0, nil
+	}
+	res, err := d.sql.ExecContext(ctx,
+		`DELETE FROM task_logs WHERE task_id = ? AND position <= (SELECT position FROM task_logs WHERE task_id = ? ORDER BY position DESC LIMIT 1 OFFSET ?)`,
+		taskID, taskID, keep)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// PruneTaskLogs trims every task holding more than keepPerTask persisted log lines.
+func (d *DB) PruneTaskLogs(ctx context.Context, keepPerTask int) (int64, error) {
+	if keepPerTask <= 0 {
+		return 0, nil
+	}
+	ids, err := d.strings(ctx, `SELECT task_id FROM task_logs GROUP BY task_id HAVING COUNT(*) > ?`, keepPerTask)
+	if err != nil {
+		return 0, err
+	}
+	var removed int64
+	for _, id := range ids {
+		n, err := d.TrimTaskLogs(ctx, id, keepPerTask)
+		if err != nil {
+			return removed, err
+		}
+		removed += n
+	}
+	return removed, nil
+}
+
 func (d *DB) tasks(ctx context.Context, where string, limit int, args ...any) ([]*v1.Task, error) {
 	out, err := list(ctx, d, `SELECT id, kind, title, state, progress_done, progress_total, progress_message, progress_unit, error, created_at, started_at, finished_at FROM tasks `+where+` ORDER BY created_at DESC, id DESC LIMIT ?`, func(rows *sql.Rows) (*v1.Task, error) {
 		t := &v1.Task{Progress: &v1.TaskProgress{}}

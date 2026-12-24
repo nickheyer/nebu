@@ -29,6 +29,8 @@ enum ApiFlavor {
   API_FLAVOR_ANTHROPIC = 2;
   API_FLAVOR_OLLAMA = 3;
   API_FLAVOR_SDCPP = 4;
+  // Black-box passthrough with no model-type assumptions or protocol translation.
+  API_FLAVOR_OPAQUE = 5;
 }
 
 // How an install was obtained
@@ -238,6 +240,49 @@ message ReasoningCapabilities {
   bool toggle = 5;
 }
 
+// One resolved port binding on a running custom instance.
+message CustomPortBinding {
+  string name = 1;
+  string protocol = 2;
+  string address = 3;
+  uint32 port = 4;
+}
+
+// One active external exposure of a custom instance or route.
+message CustomExposureStatus {
+  string port = 1;
+  string kind = 2;
+  string target = 3;
+  string auth = 4;
+  bool strip_prefix = 5;
+  string url = 6;
+}
+
+// Summary of one discovered or declared callable operation on a custom instance.
+message CustomOperationInfo {
+  string name = 1;
+  string description = 2;
+  string input_schema = 3;
+  bool read_only = 4;
+  string transport = 5;
+  string method = 6;
+  string path = 7;
+  string output_media_type = 8;
+}
+
+// Black-box capabilities and bindings reported by a custom runtime launch.
+message CustomInventory {
+  bool stdin = 1;
+  string bundle_dir = 2;
+  string state_dir = 3;
+  repeated CustomPortBinding ports = 4;
+  repeated CustomExposureStatus exposures = 5;
+  repeated CustomOperationInfo operations = 6;
+  string tool_server = 7;
+  bool model_route = 8;
+  ApiFlavor wire_flavor = 9;
+}
+
 // Launch capabilities shown in routes and model listings.
 message RuntimeInventory {
   // Context length including prompt and output tokens. Zero for diffusion models.
@@ -257,6 +302,8 @@ message RuntimeInventory {
   AudioCapabilities audio = 7;
   // Reasoning effort levels captured from the template or relay metadata.
   ReasoningCapabilities reasoning = 8;
+  // Black-box custom runtime ports, exposures, stdin, and discovered operations.
+  CustomInventory custom = 9;
 }
 
 // Runtime definition.
@@ -277,6 +324,8 @@ message Runtime {
   bool remote = 11;
   // Every model kind the runtime serves, kind first.
   repeated ModelKind kinds = 12;
+  // True for user-defined or generic black-box custom runtimes.
+  bool custom = 13;
 }
 
 // Lists formats

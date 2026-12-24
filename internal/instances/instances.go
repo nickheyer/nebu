@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -174,7 +173,19 @@ type Manager struct {
 	Probe func()
 	// Parameter values a runtime's launches start from, under the slot's and the request's own, nil when the daemon keeps none
 	Defaults func(runtimeID string) map[string]string
-	Log      *slog.Logger
+	// Persistent per-slot state root for custom runtimes (defaults to <data_dir>/state).
+	StateDir string
+	// Optional cache root for custom runtimes (defaults to <state_dir>/.nebu-cache).
+	CacheDir string
+	// Mints outbound runtime bridge environment variables (NEBU_RUNTIME_TOKEN, NEBU_GATEWAY_URL, NEBU_TOOLS_*, NEBU_BLOBS_URL)
+	// and returns a revoke callback invoked when the instance stops.
+	RuntimeEnv func(ctx context.Context, rec *v1.Instance, spec *v1.CustomRuntimeSpec) (env map[string]string, revoke func())
+	// Called when a custom runtime instance becomes ready to register dynamic HTTP/L4 exposures and discover
+	// inbound MCP/OpenAPI/declarative operations.
+	OnCustomReady func(ctx context.Context, rec *v1.Instance, spec *v1.CustomRuntimeSpec, ports map[string]int) ([]*v1.CustomExposureStatus, []*v1.CustomOperationInfo, error)
+	// Called when a custom runtime instance stops, fails, or unpublishes so exposures and virtual tools are removed.
+	OnCustomStop func(instanceID string)
+	Log          *slog.Logger
 
 	mu   sync.Mutex
 	list []*instance
@@ -449,6 +460,13 @@ func (m *Manager) prepare(ctx context.Context, req *v1.RunRequest, self string) 
 				}
 			}
 		}
+	} else if spec := runtimes.EffectiveCustomSpec(rt, p.layered); spec != nil && spec.GetLifecycle().GetReserveBytes() > 0 {
+		p.plan = &v1.MemoryPlan{
+			Verdict:      v1.FitVerdict_FIT_VERDICT_FITS,
+			ReserveBytes: spec.GetLifecycle().GetReserveBytes(),
+			Detail:       fmt.Sprintf("custom runtime reserves %s", estimate.Human(spec.GetLifecycle().GetReserveBytes())),
+			AgainstFree:  true,
+		}
 	}
 	return p, nil
 }
@@ -462,11 +480,10 @@ func (m *Manager) prepareInputs(ctx context.Context, req *v1.RunRequest, self st
 	if req.GetIdleUnloadSeconds() > 0 && (m.InFlight == nil || m.Dispatched == nil || m.Load == nil) {
 		return nil, fmt.Errorf("%w: idle unload reads the gateway's in flight and dispatch counters and the scraped load, and this daemon wires none of them", runtimes.ErrParam)
 	}
-	stored, err := m.Store.ReadManifest(req.GetSourceId(), req.GetRepo(), req.GetGroup())
-	if err != nil {
-		return nil, err
-	}
-	var res *Reservation
+	var (
+		res *Reservation
+		err error
+	)
 	if req.GetSlotId() != "" {
 		if res, err = m.reservation(ctx, req.GetSlotId()); err != nil {
 			return nil, err
@@ -479,9 +496,37 @@ func (m *Manager) prepareInputs(ctx context.Context, req *v1.RunRequest, self st
 			req.Name = res.Name
 		}
 	}
-	descriptor, err := m.describe(ctx, stored)
-	if err != nil {
-		return nil, err
+	var rt runtimes.Runtime
+	if req.GetRuntimeId() != "" {
+		if rt, err = m.Runtimes.Get(req.GetRuntimeId()); err != nil {
+			return nil, err
+		}
+	}
+	hasModel := strings.TrimSpace(req.GetRepo()) != "" || strings.TrimSpace(req.GetSourceId()) != ""
+	var (
+		stored     *v1.StoredModel
+		descriptor *v1.Descriptor
+	)
+	if hasModel {
+		stored, err = m.Store.ReadManifest(req.GetSourceId(), req.GetRepo(), req.GetGroup())
+		if err != nil {
+			return nil, err
+		}
+		if rt != nil && runtimes.IsOpaque(rt) {
+			if stored.GetFormatId() != "raw" {
+				descriptor, _ = m.describe(ctx, stored)
+			}
+		} else {
+			descriptor, err = m.describe(ctx, stored)
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else if rt == nil || !runtimes.IsOpaque(rt) {
+		// Preserve standard store error for built-in runtimes that require a stored model.
+		if _, err := m.Store.ReadManifest(req.GetSourceId(), req.GetRepo(), req.GetGroup()); err != nil {
+			return nil, err
+		}
 	}
 	profile, err := m.Host.Profile(ctx, true)
 	if err != nil {
@@ -494,30 +539,25 @@ func (m *Manager) prepareInputs(ctx context.Context, req *v1.RunRequest, self st
 		}
 	}
 	// Use the slot's runtime or the first compatible runtime
-	var rt runtimes.Runtime
-	if req.GetRuntimeId() == "" {
+	if rt == nil {
 		rt, err = m.Inspector.DefaultRuntime(profile, stored.GetFormatId(), descriptor)
-	} else {
-		rt, err = m.Runtimes.Get(req.GetRuntimeId())
+		if err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	if formatID := stored.GetFormatId(); formatID != "" && !slices.Contains(rt.Formats(), formatID) {
-		return nil, fmt.Errorf("%w: %s reads %s, not %s", runtimes.ErrParam, rt.Name(), strings.Join(rt.Formats(), ", "), formatID)
+	if stored != nil {
+		if formatID := stored.GetFormatId(); formatID != "" && !runtimes.AcceptsFormat(rt, formatID) {
+			return nil, fmt.Errorf("%w: %s reads %s, not %s", runtimes.ErrParam, rt.Name(), strings.Join(rt.Formats(), ", "), formatID)
+		}
 	}
 	req.RuntimeId = rt.ID()
-	// A slot's pinned install runs unless the request names its own or carries every setting itself
-	if res != nil && !req.GetExact() && req.GetInstallId() == "" && res.RuntimeID == rt.ID() {
-		req.InstallId = res.InstallID
-	}
-	install, err := m.pinInstall(ctx, req, rt)
-	if err != nil {
-		return nil, err
-	}
 	name := req.GetName()
 	if name == "" {
-		name = path.Base(stored.GetRepo()) + ":" + stored.GetGroup()
+		if stored != nil {
+			name = path.Base(stored.GetRepo()) + ":" + stored.GetGroup()
+		} else {
+			name = rt.ID()
+		}
 	}
 	if m.conflict(name, req.GetSlotId(), self) {
 		return nil, fmt.Errorf("%w: instance %q is already running", runtimes.ErrParam, name)
@@ -533,18 +573,44 @@ func (m *Manager) prepareInputs(ctx context.Context, req *v1.RunRequest, self st
 	if res != nil && !req.GetExact() {
 		slotParams = res.Params
 	}
-	companions, err := m.Inspector.Companions(stored.GetSourceId(), stored.GetRepo(), stored.GetGroup())
-	if err != nil {
-		return nil, err
+	var companions []*v1.StoredModel
+	if stored != nil {
+		companions, err = m.Inspector.Companions(stored.GetSourceId(), stored.GetRepo(), stored.GetGroup())
+		if err != nil {
+			return nil, err
+		}
 	}
 	// Request params override slot params over the runtime's defaults, an exact request leaving the slot's out, and stored groups named by path params resolve to files
-	layered, err := runtimes.ResolveStore(rt, runtimes.Merge(m.defaults(rt.ID()), slotParams, req.GetParams()), append(append([]*v1.StoredModel{}, companions...), stored))
+	resolveModels := append([]*v1.StoredModel{}, companions...)
+	if stored != nil {
+		resolveModels = append(resolveModels, stored)
+	}
+	layered, err := runtimes.ResolveStore(rt, runtimes.Merge(m.defaults(rt.ID()), slotParams, req.GetParams()), resolveModels)
 	if err != nil {
 		return nil, err
 	}
 	params, err := runtimes.Resolve(rt, layered)
 	if err != nil {
 		return nil, err
+	}
+	if spec := runtimes.EffectiveCustomSpec(rt, layered); spec != nil {
+		if stored == nil && spec.GetLaunch().GetModel() == v1.CustomModelMode_CUSTOM_MODEL_MODE_REQUIRED {
+			return nil, fmt.Errorf("%w: custom runtime %s requires a stored model", runtimes.ErrParam, rt.ID())
+		}
+	}
+	// A slot's pinned install runs unless the request names its own or carries every setting itself.
+	// Custom runtimes with an explicit command or container image need no install record unless one is explicitly named.
+	if res != nil && !req.GetExact() && req.GetInstallId() == "" && res.RuntimeID == rt.ID() {
+		req.InstallId = res.InstallID
+	}
+	var install *v1.Install
+	if runtimes.IsOpaque(rt) && req.GetInstallId() == "" && !runtimes.NeedsInstall(rt, layered) {
+		install = &v1.Install{}
+	} else {
+		install, err = m.pinInstall(ctx, req, rt)
+		if err != nil {
+			return nil, err
+		}
 	}
 	p := &prepared{req: req, stored: stored, rt: rt, install: install, name: name, descriptor: descriptor, profile: profile, planned: planProfile, res: res, params: params, layered: layered}
 	p.companions = companions
@@ -823,6 +889,7 @@ func (m *Manager) forget(id string) {
 		os.Remove(path)
 	}
 	os.Remove(m.logPath(id))
+	m.cleanupCustomFiles(id)
 }
 
 func (m *Manager) logPath(id string) string { return filepath.Join(m.Dir, id+".log") }
@@ -863,6 +930,9 @@ func (m *Manager) RefreshDescriptors(ctx context.Context) {
 	for _, stored := range list {
 		if ctx.Err() != nil {
 			return
+		}
+		if stored.GetFormatId() == "raw" {
+			continue
 		}
 		d := stored.GetDescriptor_()
 		if d == nil || d.GetKind() == v1.ModelKind_MODEL_KIND_UNSPECIFIED || diffusion.Undetected(d) || !descriptor.Current(d) {
@@ -922,6 +992,9 @@ func (m *Manager) rebuild(ctx context.Context, stored *v1.StoredModel) (*v1.Desc
 }
 
 func (m *Manager) artifacts(stored *v1.StoredModel, rt runtimes.Runtime) map[string]string {
+	if stored == nil {
+		return map[string]string{}
+	}
 	out := map[string]string{"weights_dir": stored.GetPath()}
 	for _, sa := range stored.GetArtifacts() {
 		key := text.Enum(sa.GetArtifact().GetRole())

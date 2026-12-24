@@ -103,6 +103,15 @@ message Gateway {
   string request_chain = 11;
   // Limits on spoken conversations
   Realtime realtime = 12;
+  // How long full request/response bodies are kept on persisted traces (e.g. "24h").
+  // Older traces keep lightweight metadata until trace_retention. Set "0s" to store metadata only.
+  string trace_body_retention = 13;
+  // Soft storage budget in bytes for persisted traces (0 disables). Excess oldest bodies are
+  // stripped first, then oldest traces evicted.
+  uint64 trace_max_bytes = 14;
+  // Maximum bytes kept per trace body field (request, upstream_request, response, reasoning).
+  // Zero uses the built-in default (128 KiB).
+  uint32 trace_body_cap = 15 [(buf.validate.field).uint32.lte = 4194304];
 }
 
 // Limits for realtime voice conversations. Unset limits are disabled.
@@ -256,6 +265,20 @@ message BenchmarksConfig {
   string nvidia_smi_bin = 2;
 }
 
+// Custom black-box runtime storage and directory watching settings.
+message CustomConfig {
+  // Primary writable directory holding custom runtime definitions (<data_dir>/custom when empty).
+  string dir = 1;
+  // Additional directories watched for dropped runtime definitions.
+  repeated string watch_dirs = 2;
+  // Read-only watched directories (e.g. GitOps / container mounts).
+  repeated string read_only_dirs = 3;
+  // Persistent per-slot state root (<data_dir>/state when empty).
+  string state_dir = 4;
+  // Maximum size of a single file uploaded via API/UI in bytes (default 256 MiB).
+  uint64 max_file_bytes = 5;
+}
+
 // Daemon and client configuration
 message Config {
   reserved 5, 14;
@@ -282,4 +305,5 @@ message Config {
   Metrics metrics = 23;
   Scheduler scheduler = 24;
   BenchmarksConfig benchmarks = 25;
+  CustomConfig custom = 26;
 }

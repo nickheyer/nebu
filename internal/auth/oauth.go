@@ -422,3 +422,28 @@ func (o *OAuth) validResource(r *http.Request, resource string) bool {
 func sameResource(a, b string) bool {
 	return strings.TrimSuffix(a, "/") == strings.TrimSuffix(b, "/")
 }
+
+const oauthPruneEvery = 24 * time.Hour
+
+// Run periodically removes expired OAuth tokens from the database until ctx ends.
+func (o *OAuth) Run(ctx context.Context) {
+	if o == nil || o.db == nil {
+		return
+	}
+	prune := func() {
+		if err := o.db.PruneOAuthTokens(ctx, o.now().Add(-oauthPruneEvery)); err != nil && ctx.Err() == nil && o.log != nil {
+			o.log.Warn("expired oauth tokens not pruned", "err", err)
+		}
+	}
+	prune()
+	tick := time.NewTicker(oauthPruneEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			prune()
+		}
+	}
+}

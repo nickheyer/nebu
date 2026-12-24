@@ -4,6 +4,7 @@ import { AuthService } from '#lib/proto/nebu/v1/auth_pb.js';
 import { BenchmarkService } from '#lib/proto/nebu/v1/benchmark_pb.js';
 import { BotService } from '#lib/proto/nebu/v1/bot_pb.js';
 import { ChatService } from '#lib/proto/nebu/v1/chat_pb.js';
+import { CustomRuntimeService } from '#lib/proto/nebu/v1/custom_pb.js';
 import { EstimateService } from '#lib/proto/nebu/v1/estimate_pb.js';
 import { EventService } from '#lib/proto/nebu/v1/event_pb.js';
 import { GatewayService } from '#lib/proto/nebu/v1/gateway_pb.js';
@@ -47,6 +48,7 @@ export const rpc = {
 	bots: createClient(BotService, transport),
 	build: createClient(BuildService, transport),
 	chat: createClient(ChatService, transport),
+	custom: createClient(CustomRuntimeService, transport),
 	estimate: createClient(EstimateService, transport),
 	events: createClient(EventService, transport),
 	gateway: createClient(GatewayService, transport),

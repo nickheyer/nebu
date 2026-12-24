@@ -97,8 +97,18 @@ Nebu stores model weights, installs inference runtimes, and serves models behind
 
 ## Tool servers
 
-- `list_tool_servers` lists configured tool servers (web search, web fetch, and MCP servers) with their states, tool names, and JSON input schemas.
+- `list_tool_servers` lists configured tool servers (web search, web fetch, MCP servers, and live `route:<name>` bridges from custom runtimes) with their states, tool names, and JSON input schemas.
 - `call_tool` runs one tool from a ready tool server. Pass `arguments` as a JSON object matching the tool's schema.
+
+## Custom runtimes (black-box workloads)
+
+- Nebu supports completely unclassified black-box custom runtimes for any workload — one-off inference forks, workflow servers, media/3D generators, headless workers, containers, or arbitrary TCP/UDP daemons — with zero model classification and unconstrained routing (`http_host` at exact `/`, arbitrary `http_path` with optional `strip_prefix`, dedicated `listen` for root `/` HTTP/WS/h2c or raw L4 TCP/UDP, `model_route` `/v1/*` passthrough, or zero ports for headless workers).
+- `list_custom_runtimes`, `get_custom_runtime`, `put_custom_runtime`, `delete_custom_runtime`, `preview_custom_runtime` manage declarative `<custom_dir>/<id>/runtime.yaml` specs (also watched live on disk).
+- `list_runtime_files`, `read_runtime_file`, `put_runtime_file`, `delete_runtime_file` manage scripts/binaries/configs inside a custom runtime's bundle directory (`{{.BundleDir}}`), while `list_slot_files`, `read_slot_file`, `put_slot_file`, `delete_slot_file` manage persistent per-slot workspace files (`{{.StateDir}}`, e.g., config files, workflows, or persistent application state).
+- Built-in `custom` runtime also launches ad-hoc binaries or OCI containers directly via slot params without creating a YAML spec.
+- Use `pull_model` with `raw: true` to store arbitrary repositories verbatim (`format_id: "raw"`) without weight parsing, or omit `source_id`/`repo`/`group` in `run_model` / `swap_slot` for model-less custom runtimes (`model: none` or `optional`).
+- Use `instance_stdin` to send commands to interactive runtimes (`stdin: true`) and capture output lines; use `invoke_route` to call any HTTP method/path/query/body on any custom or standard route.
+- Custom runtimes declaring `interface.mcp_path`, `interface.openapi_path`, or `interface.operations` (`http`, `stdin`, or `exec`) are automatically bridged as live `route:<name>` tool servers usable by any LLM slot, Discord bot, or `call_tool`. Custom runtimes enabling `inject.gateway`, `inject.tools`, or `inject.blobs` receive an ephemeral scoped `NEBU_RUNTIME_TOKEN` and loopback `/_runtime/*` URLs.
 
 ## More than one node
 

@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	historyMax     = 200
-	logMax         = 2000
-	notifyInterval = 100 * time.Millisecond
+	historyMax      = 200
+	logMax          = 2000
+	persistedLogMax = 4000
+	notifyInterval  = 100 * time.Millisecond
 	// How long log lines wait for company before they are stored together
 	logFlush = 250 * time.Millisecond
 	// Lines that are stored at once rather than waiting for the timer
@@ -77,7 +78,7 @@ func New(base context.Context, log *slog.Logger, store *db.DB, bus *events.Bus) 
 // Whether the daemon is shutting down, so a task started now would be cancelled at once
 func (m *Manager) Closed() bool { return m.base.Err() != nil }
 
-// Marks tasks a previous daemon left unfinished as failed
+// Marks tasks a previous daemon left unfinished as failed and trims oversized task logs
 func (m *Manager) Recover(ctx context.Context) error {
 	n, err := m.store.FailUnfinishedTasks(ctx)
 	if err != nil {
@@ -85,6 +86,11 @@ func (m *Manager) Recover(ctx context.Context) error {
 	}
 	if n > 0 {
 		m.log.Info("marked unfinished tasks from the previous daemon as failed", "tasks", n)
+	}
+	if trimmed, err := m.store.PruneTaskLogs(ctx, persistedLogMax); err != nil {
+		m.log.Warn("oversized task logs not trimmed", "err", err)
+	} else if trimmed > 0 {
+		m.log.Info("trimmed oversized task logs", "lines", trimmed)
 	}
 	return nil
 }
@@ -128,6 +134,14 @@ func (m *Manager) execute(ctx context.Context, e *entry, h *Handle, run func(con
 	m.save(e)
 	err := runSafely(ctx, h, run)
 	e.flushLogs()
+	e.mu.Lock()
+	totalLines := e.dropped + len(e.logs)
+	e.mu.Unlock()
+	if totalLines > persistedLogMax {
+		if _, terr := m.store.TrimTaskLogs(context.Background(), e.task.Id, persistedLogMax); terr != nil {
+			m.log.Warn("task log trim failed", "id", e.task.Id, "err", terr)
+		}
+	}
 	e.update(func(t *v1.Task) {
 		t.FinishedAt = timestamppb.Now()
 		t.Progress.Done = h.done.Load()

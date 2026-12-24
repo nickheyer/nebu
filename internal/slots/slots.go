@@ -2,6 +2,7 @@
 package slots
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1340,6 +1341,9 @@ func (o occupant) model() pools.ModelKey {
 	if o.f != nil {
 		return pools.ModelKey{SourceID: o.f.GetSourceId(), Repo: o.f.GetRepo(), Group: o.f.GetGroup()}
 	}
+	if o.in.GetSourceId() == "" && o.in.GetRepo() == "" && o.in.GetGroup() == "" {
+		return pools.ModelKey{SourceID: "custom", Repo: o.in.GetRuntimeId(), Group: cmp.Or(o.in.GetName(), o.in.GetId())}
+	}
 	return pools.ModelKey{SourceID: o.in.GetSourceId(), Repo: o.in.GetRepo(), Group: o.in.GetGroup()}
 }
 
@@ -1458,8 +1462,15 @@ func (m *Manager) swap(ctx context.Context, req *v1.SwapRequest, title string) (
 		return nil, nil, nil, err
 	}
 	run := proto.Clone(req.GetRun()).(*v1.RunRequest)
-	if run == nil || run.GetRepo() == "" {
-		return nil, nil, nil, fmt.Errorf("%w: swap needs a model to run", ErrSlot)
+	if run == nil {
+		return nil, nil, nil, fmt.Errorf("%w: swap needs a run request", ErrSlot)
+	}
+	if run.GetRepo() == "" {
+		rtID := cmp.Or(run.GetRuntimeId(), s.GetRuntimeId())
+		rt, rtErr := m.Instances.Runtimes.Get(rtID)
+		if rtErr != nil || !runtimes.IsOpaque(rt) {
+			return nil, nil, nil, fmt.Errorf("%w: swap needs a model to run", ErrSlot)
+		}
 	}
 	plan, canary, err := canaryOf(req)
 	switch {
@@ -1524,7 +1535,11 @@ func (m *Manager) swap(ctx context.Context, req *v1.SwapRequest, title string) (
 		run.Name = fmt.Sprintf("%s~%d", s.GetName(), gen)
 	}
 	if title == "" {
-		title = fmt.Sprintf("swap %s to %s %s", s.GetName(), run.GetRepo(), run.GetGroup())
+		target := strings.TrimSpace(run.GetRepo() + " " + run.GetGroup())
+		if target == "" {
+			target = cmp.Or(run.GetRuntimeId(), s.GetRuntimeId(), "custom")
+		}
+		title = fmt.Sprintf("swap %s to %s", s.GetName(), target)
 	}
 	task := m.Tasks.Start(kindSwap, title, map[string]string{"slot": s.GetId(), "name": s.GetName()}, func(ctx context.Context, h *tasks.Handle) error {
 		h.Logf("swap mode %s, plan %s: %s", mode, text.Enum(verdict), detail)
@@ -1816,6 +1831,9 @@ func (m *Manager) Wake(ctx context.Context, owner pools.OwnerRef) error {
 func modelOf(req *v1.RunRequest) string {
 	if req == nil {
 		return ""
+	}
+	if req.GetRepo() == "" && req.GetGroup() == "" {
+		return cmp.Or(req.GetRuntimeId(), "custom")
 	}
 	return req.GetRepo() + ":" + req.GetGroup()
 }

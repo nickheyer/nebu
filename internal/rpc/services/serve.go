@@ -78,6 +78,11 @@ func (s *InstanceService) Logs(ctx context.Context, req *connect.Request[v1.Logs
 	}))
 }
 
+func (s *InstanceService) SendStdin(ctx context.Context, req *connect.Request[v1.SendStdinRequest]) (*connect.Response[v1.SendStdinResponse], error) {
+	lines, matched, err := s.instances.SendStdin(ctx, req.Msg.GetId(), req.Msg.GetInput(), req.Msg.GetWaitMs(), req.Msg.GetUntilRegex())
+	return reply(&v1.SendStdinResponse{Lines: redactLines(lines), Matched: matched}, err)
+}
+
 func redactLines(lines []string) []string {
 	if len(lines) == 0 {
 		return lines

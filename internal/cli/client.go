@@ -46,6 +46,7 @@ type clients struct {
 	settings   nebuv1connect.SettingsServiceClient
 	sources    nebuv1connect.SourceServiceClient
 	runtimes   nebuv1connect.RuntimeServiceClient
+	custom     nebuv1connect.CustomRuntimeServiceClient
 	estimate   nebuv1connect.EstimateServiceClient
 	store      nebuv1connect.StoreServiceClient
 	tasks      nebuv1connect.TaskServiceClient
@@ -217,6 +218,7 @@ func (e *env) clients() (*clients, error) {
 		settings:   nebuv1connect.NewSettingsServiceClient(httpClient, base),
 		sources:    nebuv1connect.NewSourceServiceClient(httpClient, base),
 		runtimes:   nebuv1connect.NewRuntimeServiceClient(httpClient, base),
+		custom:     nebuv1connect.NewCustomRuntimeServiceClient(httpClient, base),
 		estimate:   nebuv1connect.NewEstimateServiceClient(httpClient, base),
 		store:      nebuv1connect.NewStoreServiceClient(httpClient, base),
 		tasks:      nebuv1connect.NewTaskServiceClient(httpClient, base),

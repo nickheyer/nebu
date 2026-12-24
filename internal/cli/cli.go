@@ -71,6 +71,7 @@ func commands() []command {
 			{name: "verify", summary: "rehash stored blobs", run: runStoreVerify, local: true},
 			{name: "export", summary: "copy stored models into a mirror directory", run: runStoreExport, local: true},
 		}},
+		dbCommands(),
 		{name: "tasks", summary: "list, watch, and cancel tasks", run: runTasksList, local: true, sub: []command{
 			{name: "list", summary: "list tasks", run: runTasksList, local: true},
 			{name: "watch", summary: "follow one task", run: runTasksWatch},
@@ -86,6 +87,7 @@ func commands() []command {
 			{name: "remove", summary: "remove an install", run: runRuntimesRemove, local: true},
 			{name: "recipes", summary: "list build recipes and host defaults", run: runRuntimesRecipes, local: true},
 		}},
+		customCommands(),
 		{name: "build", summary: "build a runtime from its recipe", run: runBuild, local: true},
 		{name: "builds", summary: "list, show, and remove builds", run: runBuildsList, local: true, sub: []command{
 			{name: "list", summary: "list builds", run: runBuildsList, local: true},
@@ -138,6 +140,7 @@ func commands() []command {
 		{name: "stop", summary: "stop an instance", run: runStop},
 		{name: "start", summary: "start a stopped or failed instance again", run: runStart},
 		{name: "logs", summary: "show or follow instance output", run: runLogs},
+		{name: "stdin", summary: "write a line to an instance's stdin and print output", run: runStdin},
 		{name: "version", summary: "print version", run: runVersion, local: true},
 	}
 }

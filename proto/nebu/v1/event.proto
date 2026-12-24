@@ -6,6 +6,7 @@ import "buf/validate/validate.proto";
 import "google/protobuf/timestamp.proto";
 import "nebu/v1/benchmark.proto";
 import "nebu/v1/bot.proto";
+import "nebu/v1/custom.proto";
 import "nebu/v1/gateway.proto";
 import "nebu/v1/host.proto";
 import "nebu/v1/instance.proto";
@@ -65,6 +66,8 @@ enum EventKind {
   EVENT_KIND_BENCHMARK = 27;
   // A live Morpheus session created, updated, or closed
   EVENT_KIND_MORPHEUS_SESSION = 28;
+  // A custom runtime definition created, updated, or deleted
+  EVENT_KIND_CUSTOM_RUNTIME = 29;
 }
 
 // How it changed
@@ -111,6 +114,7 @@ message Event {
     Voice voice = 35;
     BenchmarkRun benchmark = 36;
     MorpheusSession morpheus_session = 37;
+    CustomRuntime custom_runtime = 38;
   }
 }
 

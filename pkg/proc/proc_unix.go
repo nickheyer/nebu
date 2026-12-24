@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"strings"
 	"syscall"
 )
 
@@ -37,4 +38,32 @@ func signalGroup(pid int, sig syscall.Signal) {
 func Exists(pid int) bool {
 	err := syscall.Kill(pid, 0)
 	return err == nil || err == syscall.EPERM
+}
+
+// SignalName sends a named POSIX signal to pid's process group, returning false if unknown.
+func SignalName(pid int, name string) bool {
+	if pid <= 0 {
+		return false
+	}
+	var sig syscall.Signal
+	switch strings.ToUpper(strings.TrimPrefix(strings.TrimSpace(name), "SIG")) {
+	case "INT":
+		sig = syscall.SIGINT
+	case "TERM":
+		sig = syscall.SIGTERM
+	case "QUIT":
+		sig = syscall.SIGQUIT
+	case "HUP":
+		sig = syscall.SIGHUP
+	case "USR1":
+		sig = syscall.SIGUSR1
+	case "USR2":
+		sig = syscall.SIGUSR2
+	case "KILL":
+		sig = syscall.SIGKILL
+	default:
+		return false
+	}
+	signalGroup(pid, sig)
+	return true
 }

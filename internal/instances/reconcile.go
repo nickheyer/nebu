@@ -105,6 +105,13 @@ type instance struct {
 	ended string
 	// What triage read of the failed launch being counted and of the one before it, a second launch failing the same way being final
 	failedNow, failedAs string
+	// Active black-box custom runtime state for probes, exposures, graceful stop, and runtime token revocation.
+	customSpec    *v1.CustomRuntimeSpec
+	customPorts   map[string]int
+	customHosts   map[string]string
+	customWorkDir string
+	customEnv     map[string]string
+	customRevoke  func()
 }
 
 func (m *Manager) newInstance(rec *v1.Instance, rt runtimes.Runtime) *instance {
@@ -503,7 +510,7 @@ func (in *instance) launchFailed(err error) bool {
 	in.mu.Unlock()
 	gen := rec.GetGeneration()
 	what := happened(err)
-	if rec.GetSeat() != nil || failures >= maxFailedLaunches || same {
+	if rec.GetSeat() != nil || failures >= maxFailedLaunches || same || customRestartPolicy(in) == v1.CustomRestartPolicy_CUSTOM_RESTART_POLICY_NEVER {
 		reason := what.Error()
 		switch {
 		case rec.GetSeat() != nil:
@@ -696,6 +703,9 @@ func (in *instance) healthInterval() time.Duration {
 
 // Whether each rank answers its health path, or for a hello or process seat whether its process still runs
 func (in *instance) answers() []bool {
+	if runtimes.IsOpaque(in.rt) {
+		return []bool{in.customProbeOnce()}
+	}
 	rec := in.snapshot()
 	refs := rankRefs(rec)
 	health := in.healthOf()
@@ -931,11 +941,19 @@ func (in *instance) stopProcess(h launch.Handle, exit <-chan struct{}, reason st
 	in.update(func(r *v1.Instance) { r.State = v1.InstanceState_INSTANCE_STATE_STOPPING })
 	ctx, cancel := in.stopContext()
 	defer cancel()
-	if err := h.Stop(ctx, in.grace()); err != nil {
-		m.Log.Warn("instance did not stop in time", "instance", in.id(), "err", err)
+	stoppedCleanly := false
+	if runtimes.IsOpaque(in.rt) {
+		stoppedCleanly = in.customStop(ctx, h, exit)
 	}
+	if !stoppedCleanly {
+		if err := h.Stop(ctx, in.grace()); err != nil {
+			m.Log.Warn("instance did not stop in time", "instance", in.id(), "err", err)
+		}
+	}
+	in.revokeCustom()
 	m.unpublish(ctx, in)
 	m.release(in)
+	m.cleanupCustomFiles(in.id())
 	in.update(func(r *v1.Instance) {
 		unhealthy(r)
 		r.Conditions = SetCondition(r.Conditions, CondDraining, false, reason, "", gen)
@@ -962,11 +980,33 @@ func (in *instance) gone(h launch.Handle, detail string) bool {
 	hits, measurements := in.scanLog()
 	ctx, cancel := context.WithTimeout(context.Background(), stopSlack)
 	defer cancel()
+	in.revokeCustom()
 	m.unpublish(ctx, in)
 	m.release(in)
+	m.cleanupCustomFiles(in.id())
 	m.probeHost()
 	rec := in.snapshot()
 	gen := rec.GetGeneration()
+	if policy := customRestartPolicy(in); policy == v1.CustomRestartPolicy_CUSTOM_RESTART_POLICY_NEVER || (policy == v1.CustomRestartPolicy_CUSTOM_RESTART_POLICY_ON_FAILURE && err == nil) {
+		m.dropRoute(ctx, in)
+		state := v1.InstanceState_INSTANCE_STATE_STOPPED
+		reason := ReasonCompleted
+		msg := ""
+		if err != nil {
+			state = v1.InstanceState_INSTANCE_STATE_FAILED
+			reason = ReasonCrashed
+			msg = detail
+		}
+		in.update(func(r *v1.Instance) {
+			r.State, r.StoppedAt, r.DesiredRunning, r.Error, r.Triage = state, timestamppb.Now(), false, msg, hits
+			unhealthy(r)
+			r.Measurements = mergeMeasurements(r.Measurements, measurements)
+			r.Conditions = SetCondition(r.Conditions, CondLaunched, false, reason, msg, gen)
+			r.Conditions = SetCondition(r.Conditions, CondReady, false, reason, msg, gen)
+			r.Conditions = SetCondition(r.Conditions, CondHealthy, false, reason, msg, gen)
+		})
+		return false
+	}
 	m.Log.Warn("instance exited", "name", rec.GetName(), "err", err, "triage", len(hits))
 	record := func(r *v1.Instance) {
 		r.Error, r.Triage = detail, hits
@@ -1028,6 +1068,9 @@ func (in *instance) unload(h launch.Handle, exit <-chan struct{}) unloaded {
 	rec := in.snapshot()
 	gen := rec.GetGeneration()
 	sleeper := sleeperOf(in.rt, rec)
+	if sleeper == nil && runtimes.IsOpaque(in.rt) {
+		sleeper = customSleeperOf(in)
+	}
 	if sleeper == nil {
 		return in.unloadByStop(h, exit, "")
 	}
@@ -1115,7 +1158,11 @@ func (in *instance) sleepThrough(h launch.Handle, exit <-chan struct{}) (cont, a
 		rec := in.snapshot()
 		gen := rec.GetGeneration()
 		ctx, cancel := context.WithTimeout(context.Background(), wakeTimeout)
-		err := sleeperOf(in.rt, rec).Wake(ctx)
+		sl := sleeperOf(in.rt, rec)
+		if sl == nil && runtimes.IsOpaque(in.rt) {
+			sl = customSleeperOf(in)
+		}
+		err := sl.Wake(ctx)
 		if err == nil {
 			err = m.publish(ctx, in)
 		}

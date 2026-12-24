@@ -37,15 +37,25 @@ func checkEnv(variable, value string) error {
 
 // What a slot's argument templates read about a launch
 type ArgScope struct {
-	// The instance's name
-	Name string
-	// The address and port the server binds
+	// The instance's name and ids
+	Name       string
+	InstanceID string
+	SlotID     string
+	// The address and primary port the server binds
 	Host string
 	Port int
+	// All allocated named ports keyed by port name
+	Ports map[string]int
 	// The weights file, or the weights directory of a format served from one
 	Model string
 	// Every stored path by role, weights, weights_dir, mmproj and the rest
 	Artifacts map[string]string
+	// Persistent directories provided to custom runtimes
+	BundleDir string
+	StateDir  string
+	CacheDir  string
+	TmpDir    string
+	WorkDir   string
 	// Every param the command carries, as text
 	Params map[string]string
 	// The ids of the devices the run is pinned to
@@ -54,6 +64,9 @@ type ArgScope struct {
 	// The seat in a formation, nil for a solo run
 	Seat *v1.SeatSpec
 }
+
+// Param returns the string value of a named parameter, or empty when unset.
+func (s ArgScope) Param(name string) string { return s.Params[name] }
 
 // Functions argument templates may call
 var argFuncs = template.FuncMap{"env": os.Getenv, "join": strings.Join}
@@ -76,7 +89,36 @@ func ScopeOf(in Launch, cmd *Command) ArgScope {
 	if cmd.Port != 0 {
 		port = cmd.Port
 	}
-	return ArgScope{Name: in.Name, Host: in.Host, Port: port, Model: model, Artifacts: in.Artifacts, Params: params, Devices: devices, Install: in.Install, Seat: in.Seat}
+	ports := make(map[string]int, len(in.Ports)+len(cmd.Ports))
+	for k, v := range in.Ports {
+		ports[k] = v
+	}
+	for k, v := range cmd.Ports {
+		ports[k] = v
+	}
+	workDir := cmd.WorkDir
+	if workDir == "" {
+		workDir = in.Install.Dir
+	}
+	return ArgScope{
+		Name:       in.Name,
+		InstanceID: in.InstanceID,
+		SlotID:     in.SlotID,
+		Host:       in.Host,
+		Port:       port,
+		Ports:      ports,
+		Model:      model,
+		Artifacts:  in.Artifacts,
+		BundleDir:  in.BundleDir,
+		StateDir:   in.StateDir,
+		CacheDir:   in.CacheDir,
+		TmpDir:     in.TmpDir,
+		WorkDir:    workDir,
+		Params:     params,
+		Devices:    devices,
+		Install:    in.Install,
+		Seat:       in.Seat,
+	}
 }
 
 // Adds to a rendered command what a launch sets by hand: its extra words, one argument each, and the environment
@@ -157,6 +199,22 @@ func RenderArgs(args string, scope ArgScope) ([]string, error) {
 		out = append(out, buf.String())
 	}
 	return out, nil
+}
+
+// RenderTemplate renders a single Go template string against scope using the standard arg functions.
+func RenderTemplate(text string, scope ArgScope) (string, error) {
+	if !strings.Contains(text, "{{") {
+		return text, nil
+	}
+	t, err := argTemplate(text)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	if err := t.Execute(&buf, scope); err != nil {
+		return "", fmt.Errorf("%w: template %q: %v", ErrParam, text, err)
+	}
+	return buf.String(), nil
 }
 
 // One word parsed as a template, unknown fields, keys, and functions refused

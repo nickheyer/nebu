@@ -71,8 +71,12 @@ func MembershipOf(rt runtimes.Runtime, rec *v1.Instance, schedulerConfig, accele
 	if names := rt.Metrics(); kv == 0 && (names.GetSlotsPath() != "" || names.GetStaticCache()) {
 		return pools.Membership{}, fmt.Errorf("%s records no %s and its plan names none, so the size of the KV pool its slots draw from is unknown", rec.GetName(), contextParam(rt))
 	}
+	modelKey := pools.ModelKey{SourceID: rec.GetSourceId(), Repo: rec.GetRepo(), Group: rec.GetGroup()}
+	if modelKey.SourceID == "" && modelKey.Repo == "" && modelKey.Group == "" {
+		modelKey = pools.ModelKey{SourceID: "custom", Repo: rec.GetRuntimeId(), Group: cmp.Or(rec.GetName(), rec.GetId())}
+	}
 	return pools.Membership{
-		Model:           pools.ModelKey{SourceID: rec.GetSourceId(), Repo: rec.GetRepo(), Group: rec.GetGroup()},
+		Model:           modelKey,
 		Runtime:         rec.GetRuntimeId(),
 		Accelerator:     accelerator,
 		Protocol:        protocol,
@@ -209,6 +213,9 @@ func (m *Manager) endpoints(ctx context.Context, in *instance) ([]pools.Publishe
 	refs := rankRefs(rec)
 	var out []pools.Published
 	for _, ref := range refs {
+		if runtimes.IsOpaque(in.rt) && (ref.endpoint == "" || strings.HasPrefix(ref.endpoint, "tcp://") || strings.HasPrefix(ref.endpoint, "udp://")) {
+			continue
+		}
 		http, err := addressOf(ref.endpoint)
 		if err != nil {
 			return nil, err
@@ -263,6 +270,43 @@ func (m *Manager) publish(ctx context.Context, in *instance) error {
 	if rec.GetSeat() != nil {
 		return nil
 	}
+	if runtimes.IsOpaque(in.rt) && m.OnCustomReady != nil {
+		spec, ports, hosts := in.customRuntimeInfo()
+		if spec == nil {
+			spec = customRuntimeSpec(in.rt, rec)
+		}
+		exposures, ops, err := m.OnCustomReady(ctx, rec, spec, ports)
+		if err != nil {
+			return fmt.Errorf("custom exposures for %s: %w", rec.GetName(), err)
+		}
+		in.update(func(r *v1.Instance) {
+			if r.Inventory == nil {
+				r.Inventory = &v1.RuntimeInventory{}
+			}
+			ci := r.Inventory.GetCustom()
+			if ci == nil {
+				bundleDir := ""
+				if o, ok := in.rt.(runtimes.OpaqueRuntime); ok {
+					bundleDir = o.BundleDir()
+				}
+				ci = buildCustomInventory(spec, ports, hosts, bundleDir, m.stateDirFor(r.GetSlotId(), r.GetName(), r.GetId()), spec.GetLaunch().GetStdin(), exposures, ops)
+				r.Inventory.Custom = ci
+			} else {
+				ci.Exposures = exposures
+				ci.Operations = ops
+			}
+			expose := true
+			if spec.GetInterface() != nil && spec.GetInterface().ExposeAsToolServer != nil {
+				expose = spec.GetInterface().GetExposeAsToolServer()
+			}
+			if expose && len(ops) > 0 {
+				ci.ToolServer = "route:" + r.GetName()
+			} else {
+				ci.ToolServer = ""
+			}
+		})
+		rec = in.snapshot()
+	}
 	membership, err := MembershipOf(in.rt, rec, "", m.AcceleratorOf(ctx, rec))
 	if err != nil {
 		return err
@@ -280,6 +324,9 @@ func (m *Manager) publish(ctx context.Context, in *instance) error {
 
 // Removes the instance's endpoints from its pool
 func (m *Manager) unpublish(ctx context.Context, in *instance) {
+	if runtimes.IsOpaque(in.rt) && m.OnCustomStop != nil {
+		m.OnCustomStop(in.id())
+	}
 	if !in.setPublished(false) {
 		return
 	}
